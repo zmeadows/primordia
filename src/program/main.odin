@@ -8,8 +8,7 @@ import rl "vendor:raylib"
 import "core:fmt"
 import "core:time"
 
-// TODO[@zmeadows][P0]: fix issue where just_runner launches a task after vim restart
-// TODO[@zmeadows][P0]: create reference vs. optimized comparison tests
+// TODO[@zmeadows][P0]: flush out presets
 // TODO[@zmeadows][P0]: begin benchmark/performance history (recorded numbers + git tags)
 
 // TODO[@zmeadows][P1]: keyboard shortcuts: clear, reset, pause, resume, screenshot
