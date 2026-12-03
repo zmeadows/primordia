@@ -1,0 +1,38 @@
+# PLAN
+1. overview/montage
+2. math background
+3. transition to computer science / discrete
+4. CPU optimization stages (use naive initial impl as reference speed)
+  A. naive impl with modulo operator
+  A0. compiler speed flags
+  A0. @(fast_math= {...}) options in odin
+  A1. subnormal eliminiation (if not just odin quirk)
+  A2. power-of-two modulo optimization?
+  A3. inline contextless stencil?
+  B. use modulo only on edges
+  C. ghost cells?
+  D. SIMD
+5. Solution families (periodic, chaotic, stable, whatever)
+6. GPU shaders
+7. Run sim on the GPU?
+
+# IDEAS
+  !* title-card "DIFFUSION REACTION SYSTEMS" that surprisingly turns out to be simulation input and morphs/evolves
+  !* time-varying, space-varying f/k or other parameters
+  !* random noise (vs. floating point error) (more life-like?)
+  !* side-by-side video/image of natural phenomena like mitosis/coral/etc
+  * liquid dnb atmoshperic 90's music
+  * Quick montage of cool effects/animations/whatever (sync'd to dnb music)
+  * quick explanation of math (including history)
+  * transition into computer simulation
+  * initial naive implementation (modulo operator?)
+  * GUI for selecting initial conditions, f/k, etc
+  * RKC or Spectral Integration?
+  * Perf overlay (FPS, MCUPS, P, whatever)
+
+# REFERENCES
+* https://www.cs.virginia.edu/~cr4bd/3330/F2021/smooth.html
+* https://www.degruyterbrill.com/document/doi/10.1515/comp-2025-0052/html
+
+# QUESTIONS
+* what are Turing patterns?

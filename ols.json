@@ -1,0 +1,21 @@
+{
+  "$schema": "https://raw.githubusercontent.com/DanielGavin/ols/master/misc/ols.schema.json",
+
+  "collections": [
+    {
+      "name": "primordia",
+      "path": "src"
+    }
+  ],
+
+  "checker_args": "-vet -vet-cast -vet-tabs -vet-using-param -strict-style -debug",
+
+  "enable_checker_on_change": false,
+  "enable_checker_only_saved": true,
+  "enable_comp_lit_signature_help": true,
+  "enable_comp_lit_signature_help_use_docs": true,
+  "enable_inlay_hints_optional_result": true,
+  "enable_overload_resolution": true,
+  "enable_parser_errors": false,
+  "enable_unused_imports_on_change": false
+}

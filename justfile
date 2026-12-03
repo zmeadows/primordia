@@ -1,0 +1,86 @@
+export ODIN_CLANG_PATH := "/usr/bin/clang-22"
+
+# Preserve the boundaries of additional command-line arguments.
+set positional-arguments
+
+vet_flags := "-strict-style -vet -vet-cast -vet-tabs -vet-using-param -warnings-as-errors"
+common_flags := "-collection:primordia=src -microarch:native " + vet_flags
+
+# Release and profiling builds deliberately disable runtime safety checks.
+release_flags := "-o:speed -no-bounds-check -no-type-assert -disable-assert"
+debug_flags := "-debug -o:none"
+profile_flags := release_flags + " -debug"
+
+test_flags := "-define:ODIN_TEST_LOG_LEVEL=warning -define:ODIN_TEST_SHORT_LOGS=true"
+
+# i5-12600K: logical CPUs 0-11 are P-cores; 12-15 are E-cores.
+# Override on the command line, e.g. just default_cpu=2 default_nice=-10 bench rds.
+export default_cpu := "0-11"
+export default_nice := "-10"
+
+# Target sampling frequency in Hz; override with e.g. just profile_freq=999 run-profile.
+export profile_freq := "499"
+
+# Build without scheduling restrictions, then run the optimized application (default recipe).
+run *extra:
+    mkdir -p build
+    odin build src/program {{common_flags}} {{release_flags}} -out:build/primordia "$@"
+    @renice --priority "$default_nice" -p "$$" >/dev/null && \
+        exec taskset -c "$default_cpu" build/primordia
+
+# Run the debug application; optional compiler flags follow the recipe name.
+run-debug *extra:
+    odin run src/program {{common_flags}} {{debug_flags}} "$@"
+
+# Run the optimized application under perf with userspace cycle sampling and DWARF stacks.
+# Only the latest recording is retained; exit the application normally to finish recording.
+run-profile *extra:
+    mkdir -p build
+    odin build src/program {{common_flags}} {{profile_flags}} -out:build/primordia-profile "$@"
+    @renice --priority "$default_nice" -p "$$" >/dev/null && \
+        taskset -pc "$default_cpu" "$$" >/dev/null && \
+        rm -f -- perf.data perf.data.old && \
+        exec perf record --event cycles:u --freq "$profile_freq" --call-graph dwarf --output perf.data -- build/primordia-profile
+
+# Run an optimized simulation benchmark, e.g. `just bench rds`.
+# Add future benchmark packages under benchmarks/<simulation>/; no recipe changes needed.
+# Compile without scheduling restrictions; apply affinity and priority only at execution.
+bench simulation *extra:
+    mkdir -p build/benchmarks
+    simulation="$1"; shift; odin build "benchmarks/$simulation" {{common_flags}} {{release_flags}} "-out:build/benchmarks/$simulation" "$@"
+    @renice --priority "$default_nice" -p "$$" >/dev/null && \
+        exec taskset -c "$default_cpu" "build/benchmarks/$1"
+
+# Run a simulation's debug tests, e.g. `just test rds`.
+# Add future test packages under tests/<simulation>/; no recipe changes needed.
+test simulation *extra:
+    simulation="$1"; shift; odin test "tests/$simulation" {{common_flags}} {{debug_flags}} {{test_flags}} "$@"
+
+# Check the application and its imported packages without generating an executable.
+check:
+    odin check src/program {{common_flags}} -debug
+
+# Build a persistent release executable.
+build *extra:
+    mkdir -p build
+    odin build src/program {{common_flags}} {{release_flags}} -out:build/primordia "$@"
+
+# Build a persistent debug executable for a debugger.
+build-debug *extra:
+    mkdir -p build
+    odin build src/program {{common_flags}} {{debug_flags}} -out:build/primordia-debug "$@"
+
+# Build an optimized executable with debug symbols (also enables ODIN_DEBUG).
+build-profile *extra:
+    mkdir -p build
+    odin build src/program {{common_flags}} {{profile_flags}} -out:build/primordia-profile "$@"
+
+# Format all project source files recursively using the root configuration.
+fmt:
+    odinfmt -w -config odinfmt.json src
+    odinfmt -w -config odinfmt.json benchmarks
+    odinfmt -w -config odinfmt.json tests
+
+# Remove persistent build artifacts.
+clean:
+    rm -rf -- build
