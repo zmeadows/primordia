@@ -9,6 +9,46 @@ import "core:slice"
 MAX_DT: f32 : 1.0
 WALL_TIME_SF: f32 : MAX_DT * 3000
 
+Diffusion_Preset :: enum u8 {
+	Null,
+	Equal,
+	A_Double,
+	A_Double_Slow,
+	A_Triple,
+	B_Double,
+}
+
+Diffusion_Explicit :: struct {
+	r: f32,
+	s: f32,
+}
+
+Diffusion_Parameters :: union {
+	Diffusion_Explicit,
+	Diffusion_Preset,
+}
+
+extract_diffusion_params :: proc "contextless" (params: Diffusion_Parameters) -> [2]f32 {
+	@(rodata, static)
+	DIFFUSION_PARAM_PRESET_VALUES := [Diffusion_Preset][2]f32 {
+		.Null          = {1.0, 0.0},
+		.Equal         = {1.0, 1.0},
+		.A_Double      = {2.0, 1.0},
+		.A_Double_Slow = {2.0, 0.5},
+		.A_Triple      = {3.0, 1.0},
+		.B_Double      = {0.5, 0.5},
+	}
+
+	switch p in params {
+	case Diffusion_Explicit:
+		return {p.r, p.s}
+	case Diffusion_Preset:
+		return DIFFUSION_PARAM_PRESET_VALUES[p]
+	}
+
+	unreachable()
+}
+
 Feed_Kill_Rate_Preset :: enum u8 {
 	Null,
 	Mitosis,
@@ -128,20 +168,19 @@ extract_initial_condition :: proc(init_cond: Reaction_Diffusion_InitCond) -> Ini
 }
 
 Reaction_Diffusion_Settings :: struct #all_or_none {
-	r:    f32, // diffusion ratio
-	s:    f32, // spatial scale
-	fk:   Feed_Kill_Rates,
-	init: Reaction_Diffusion_InitCond,
-	dims: cmn.Grid_Dimensions,
+	diffusion: Diffusion_Parameters,
+	fk:        Feed_Kill_Rates,
+	init:      Reaction_Diffusion_InitCond,
+	dims:      cmn.Grid_Dimensions,
 	// NOTE: D_A = s^2, D_B = s^2 / r => r = D_A / D_B
 }
 
+// TODO[@zmeadows][P0]: make presets.odin file
 REACTION_DIFFUSION_SETTINGS_DEFAULT :: Reaction_Diffusion_Settings {
-	r    = 3,
-	s    = 1,
-	fk   = .Coral,
-	dims = .Square_256,
-	init = .SingleSquare_Small,
+	diffusion = .A_Double,
+	fk        = .Coral,
+	dims      = .Square_256,
+	init      = .SingleSquare_Small,
 }
 
 Reaction_Diffusion_Sim :: struct #all_or_none {
@@ -158,9 +197,9 @@ sim_create :: proc(
 	H := dims[1]
 	N := W * H
 
-	// TODO[@zmeadows][P0]: make presets for these values
-	S := settings.s
-	R := settings.r
+	diffusion := extract_diffusion_params(settings.diffusion)
+	R := diffusion[0]
+	S := diffusion[1]
 
 	rates := extract_feed_kill_rates(settings.fk)
 	F := rates[0]
