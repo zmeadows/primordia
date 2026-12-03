@@ -13,6 +13,9 @@ TEST_DT :: 0.5
 @(test)
 homogeneous_trivial :: proc(t: ^testing.T) {
 	NSTEPS :: 200
+	TOL :: f64(0)
+	EXPECTED_A :: f64(1)
+	EXPECTED_B :: f64(0)
 
 	settings := rds.REACTION_DIFFUSION_SETTINGS_DEFAULT
 	settings.init = .Homogeneous_Trivial
@@ -20,19 +23,41 @@ homogeneous_trivial :: proc(t: ^testing.T) {
 	rsim: rds.Reaction_Diffusion_Sim_Ref = rds.ref_sim_create(settings)
 	defer rds.ref_sim_destroy(&rsim)
 
-	for _ in 0 ..< NSTEPS {
+	for step in 1 ..= NSTEPS {
 		rds.ref_sim_integrate(&rsim, TEST_DT)
 
 		for index in 0 ..< len(rsim.A) {
-			testing.expect(t, rsim.A[index] == 1.0)
-			testing.expect(t, rsim.B[index] == 0.0)
+			actual_a := rsim.A[index]
+			if actual_a != EXPECTED_A {
+				testing.expectf(
+					t, false,
+					"[%s] A mismatch: step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
+					#procedure, step, index, actual_a, EXPECTED_A, abs(actual_a - EXPECTED_A), TOL,
+				)
+				return
+			}
+
+			actual_b := rsim.B[index]
+			if actual_b != EXPECTED_B {
+				testing.expectf(
+					t, false,
+					"[%s] B mismatch: step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
+					#procedure, step, index, actual_b, EXPECTED_B, abs(actual_b - EXPECTED_B), TOL,
+				)
+				return
+			}
 		}
 	}
+
+	log.infof("[%s] steps=%i, equilibrium preserved exactly", #procedure, NSTEPS)
 }
 
 @(test)
 homogeneous_nontrivial :: proc(t: ^testing.T) {
 	NSTEPS :: 200
+	TOL :: f64(0)
+	EXPECTED_A :: f64(0.5)
+	EXPECTED_B :: f64(0.25)
 
 	settings := rds.REACTION_DIFFUSION_SETTINGS_DEFAULT
 
@@ -46,14 +71,33 @@ homogeneous_nontrivial :: proc(t: ^testing.T) {
 	rsim: rds.Reaction_Diffusion_Sim_Ref = rds.ref_sim_create(settings)
 	defer rds.ref_sim_destroy(&rsim)
 
-	for _ in 0 ..< NSTEPS {
+	for step in 1 ..= NSTEPS {
 		rds.ref_sim_integrate(&rsim, TEST_DT)
 
 		for index in 0 ..< len(rsim.A) {
-			testing.expect(t, rsim.A[index] == 0.5)
-			testing.expect(t, rsim.B[index] == 0.25)
+			actual_a := rsim.A[index]
+			if actual_a != EXPECTED_A {
+				testing.expectf(
+					t, false,
+					"[%s] A mismatch: step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
+					#procedure, step, index, actual_a, EXPECTED_A, abs(actual_a - EXPECTED_A), TOL,
+				)
+				return
+			}
+
+			actual_b := rsim.B[index]
+			if actual_b != EXPECTED_B {
+				testing.expectf(
+					t, false,
+					"[%s] B mismatch: step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
+					#procedure, step, index, actual_b, EXPECTED_B, abs(actual_b - EXPECTED_B), TOL,
+				)
+				return
+			}
 		}
 	}
+
+	log.infof("[%s] steps=%i, equilibrium preserved exactly", #procedure, NSTEPS)
 }
 
 @(test)
@@ -74,22 +118,49 @@ homogeneous_exponential_relaxation :: proc(t: ^testing.T) {
 
 	F := rsim.f
 
-	success := true
+	max_error: f64 = 0.
+	max_error_step := 1
+	max_error_index := 0
 
-	for n in 1 ..= NSTEPS {
+	for step in 1 ..= NSTEPS {
 		rds.ref_sim_integrate(&rsim, TEST_DT)
-		Atest := 1. + (A0 - 1) * math.pow(1 - F * TEST_DT, f64(n))
+		Atest := 1. + (A0 - 1) * math.pow(1 - F * TEST_DT, f64(step))
 
 		for index in 0 ..< len(rsim.A) {
-			success &&= abs(rsim.A[index] - Atest) < TOL
-			success &&= rsim.B[index] == 0.
-		}
+			Aactual := rsim.A[index]
+			error := abs(Aactual - Atest)
 
-		if !success {
-			testing.expectf(t, false, "A[0] = %.9f, Atest = %.9f", rsim.A[0], Atest)
-			return
+			if !(error <= TOL) {
+				testing.expectf(
+					t, false,
+					"[%s] A mismatch: step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
+					#procedure, step, index, Aactual, Atest, error, TOL,
+				)
+				return
+			}
+
+			Bactual := rsim.B[index]
+			if Bactual != 0. {
+				testing.expectf(
+					t, false,
+					"[%s] B mismatch: step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
+					#procedure, step, index, Bactual, f64(0), abs(Bactual), f64(0),
+				)
+				return
+			}
+
+			if error > max_error {
+				max_error = error
+				max_error_step = step
+				max_error_index = index
+			}
 		}
 	}
+
+	log.infof(
+		"[%s] steps=%i, max_error=%.6e, tol=%.1e, max_error_step=%i, max_error_index=%i",
+		#procedure, NSTEPS, max_error, TOL, max_error_step, max_error_index,
+	)
 }
 
 @(test)
@@ -137,6 +208,8 @@ sinusoidal_diffusion :: proc(t: ^testing.T) {
 
 	amplitude := f64(K)
 	max_error: f64 = 0.
+	max_error_step := 0
+	max_error_index := 0
 
 	for step in 0 ..= NSTEPS {
 		if step > 0 {
@@ -155,28 +228,35 @@ sinusoidal_diffusion :: proc(t: ^testing.T) {
 
 			if !(error <= TOL) {
 				testing.expectf(
-					t,
-					false,
-					"A mismatch: step=%i, i=%i, actual=%.12f, expected=%.12f, error=%.6e",
-					step,
-					i,
-					Aactual,
-					Atest,
-					error,
+					t, false,
+					"[%s] A mismatch: step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
+					#procedure, step, i, Aactual, Atest, error, TOL,
 				)
 				return
 			}
 
-			if rsim.B[i] != 0. {
-				testing.expectf(t, false, "B mismatch: step=%i, i=%i, actual=%.12f, expected=0", step, i, rsim.B[i])
+			Bactual := rsim.B[i]
+			if Bactual != 0. {
+				testing.expectf(
+					t, false,
+					"[%s] B mismatch: step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
+					#procedure, step, i, Bactual, f64(0), abs(Bactual), f64(0),
+				)
 				return
 			}
 
-			max_error = max(max_error, error)
+			if error > max_error {
+				max_error = error
+				max_error_step = step
+				max_error_index = i
+			}
 		}
 	}
 
-	log.infof("Maximum absolute error: %.6e", max_error)
+	log.infof(
+		"[%s] steps=%i, max_error=%.6e, tol=%.1e, max_error_step=%i, max_error_index=%i",
+		#procedure, NSTEPS, max_error, TOL, max_error_step, max_error_index,
+	)
 }
 
 @(test)
@@ -213,6 +293,7 @@ conservation_of_concentration :: proc(t: ^testing.T) {
 
 	expected := mean_concentration(rsim.A, rsim.B)
 	max_error: f64 = 0.
+	max_error_step := 1
 
 	for step in 1 ..= NSTEPS {
 		rds.ref_sim_integrate(&rsim, TEST_DT)
@@ -222,20 +303,21 @@ conservation_of_concentration :: proc(t: ^testing.T) {
 
 		if !(error <= TOL) {
 			testing.expectf(
-				t,
-				false,
-				"Concentration mismatch: step=%i, actual=%.12f, expected=%.12f, error=%.6e",
-				step,
-				actual,
-				expected,
-				error,
+				t, false,
+				"[%s] mean(A+B) mismatch: step=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
+				#procedure, step, actual, expected, error, TOL,
 			)
 			return
 		}
 
-		max_error = max(max_error, error)
+		if error > max_error {
+			max_error = error
+			max_error_step = step
+		}
 	}
 
-	log.infof("Initial mean concentration: %.12f", expected)
-	log.infof("Maximum absolute error: %.6e", max_error)
+	log.infof(
+		"[%s] steps=%i, max_error=%.6e, tol=%.1e, max_error_step=%i, initial_mean=%.12f",
+		#procedure, NSTEPS, max_error, TOL, max_error_step, expected,
+	)
 }
