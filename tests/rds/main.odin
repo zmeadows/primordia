@@ -400,3 +400,117 @@ conservation_of_concentration :: proc(t: ^testing.T) {
 		expected,
 	)
 }
+
+@(test)
+reference_vs_optimized :: proc(t: ^testing.T) {
+	NSTEPS :: 200
+	TEST_DT :: 0.5
+	SINGLE_STEP_TOL :: 1e-6
+	MULTI_STEP_TOL :: 1e-5
+
+	CONFIGURATIONS := [?]rds.Reaction_Diffusion_Settings{rds.REACTION_DIFFUSION_SETTINGS_DEFAULT}
+	MODES := [?]bool{true, false}
+
+	for settings, config_index in CONFIGURATIONS {
+		for single_step in MODES {
+			mode := "multi-step"
+			tol: f64 = MULTI_STEP_TOL
+
+			if single_step {
+				mode = "single-step"
+				tol = SINGLE_STEP_TOL
+			}
+
+			sim := rds.sim_create(settings)
+			defer rds.sim_destroy(&sim)
+
+			rsim := rds.ref_sim_from(&sim)
+			defer rds.ref_sim_destroy(&rsim)
+
+			max_A_err: f64 = 0.
+			max_A_err_step := 0
+			max_A_err_index := 0
+
+			max_B_err: f64 = 0.
+			max_B_err_step := 0
+			max_B_err_index := 0
+
+			for step in 0 ..< NSTEPS {
+				if single_step {
+					rds.ref_sim_sync(&rsim, &sim)
+				}
+
+				rds.sim_integrate(&sim, TEST_DT)
+				rds.ref_sim_integrate(&rsim, TEST_DT)
+
+				for i in 0 ..< len(sim.A) {
+					A_err := abs(rsim.A[i] - f64(sim.A[i]))
+					B_err := abs(rsim.B[i] - f64(sim.B[i]))
+
+					if !(A_err <= tol) {
+						testing.expectf(
+							t,
+							false,
+							"[%s] %s: A mismatch: config=%i, step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
+							#procedure,
+							mode,
+							config_index,
+							step,
+							i,
+							f64(sim.A[i]),
+							rsim.A[i],
+							A_err,
+							tol,
+						)
+						return
+					}
+
+					if !(B_err <= tol) {
+						testing.expectf(
+							t,
+							false,
+							"[%s] %s: B mismatch: config=%i, step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
+							#procedure,
+							mode,
+							config_index,
+							step,
+							i,
+							f64(sim.B[i]),
+							rsim.B[i],
+							B_err,
+							tol,
+						)
+						return
+					}
+
+					if A_err > max_A_err {
+						max_A_err = A_err
+						max_A_err_step = step
+						max_A_err_index = i
+					}
+
+					if B_err > max_B_err {
+						max_B_err = B_err
+						max_B_err_step = step
+						max_B_err_index = i
+					}
+				}
+			}
+
+			log.infof(
+				"[%s] %s: config=%i, steps=%i, tol=%.1e, max_A_err=%.6e (step=%i, index=%i), max_B_err=%.6e (step=%i, index=%i)",
+				#procedure,
+				mode,
+				config_index,
+				NSTEPS,
+				tol,
+				max_A_err,
+				max_A_err_step,
+				max_A_err_index,
+				max_B_err,
+				max_B_err_step,
+				max_B_err_index,
+			)
+		}
+	}
+}
