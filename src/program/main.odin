@@ -15,45 +15,37 @@ import "core:time"
 
 // TODO[@zmeadows][P2]: separate render vs sim threads
 
-SCREEN_DIMS: [2]i32 : {1024, 1024}
-SIM_DIMS: [2]i32 : {256, 256}
-
-SCREEN_RECT := rl.Rectangle {
-	width  = f32(SCREEN_DIMS[0]),
-	height = f32(SCREEN_DIMS[1]),
-	x      = 0,
-	y      = 0,
-}
-
-SIM_RECT := rl.Rectangle {
-	width  = f32(SIM_DIMS[0]),
-	height = f32(SIM_DIMS[1]),
-	x      = 0,
-	y      = 0,
-}
-
-#assert(SCREEN_DIMS[0] % SIM_DIMS[0] == 0)
-#assert(SCREEN_DIMS[1] % SIM_DIMS[1] == 0)
-
-#assert(SCREEN_DIMS[0] % 8 == 0)
-#assert(SCREEN_DIMS[1] % 8 == 0)
-#assert(SIM_DIMS[0] % 8 == 0)
-#assert(SIM_DIMS[1] % 8 == 0)
 
 main :: proc() {
-	rl.SetTraceLogLevel(.ERROR)
+	settings := rds.REACTION_DIFFUSION_SETTINGS_DEFAULT
+	sim: rds.Reaction_Diffusion_Sim = rds.sim_create(settings)
+	defer rds.sim_destroy(&sim)
 
+	WIN_DIMS := cmn.suggested_window_resolution(settings.dims)
+
+	SCREEN_RECT := rl.Rectangle {
+		width  = f32(WIN_DIMS[0]),
+		height = f32(WIN_DIMS[1]),
+		x      = 0,
+		y      = 0,
+	}
+
+	SIM_RECT := rl.Rectangle {
+		width  = f32(sim.width),
+		height = f32(sim.height),
+		x      = 0,
+		y      = 0,
+	}
+
+	rl.SetTraceLogLevel(.ERROR)
 	//rl.SetConfigFlags({.VSYNC_HINT})
 	rl.SetTargetFPS(0)
 
-	rl.InitWindow(SCREEN_DIMS[0], SCREEN_DIMS[1], "primordia")
+	rl.InitWindow(WIN_DIMS[0], WIN_DIMS[1], "primordia")
 	defer rl.CloseWindow()
 
-	texture := cmn.texture_create(SIM_DIMS[0], SIM_DIMS[1], .UNCOMPRESSED_R32)
+	texture := cmn.texture_create(i32(sim.width), i32(sim.height), .UNCOMPRESSED_R32)
 	defer rl.UnloadTexture(texture)
-
-	sim: rds.Reaction_Diffusion_Sim = rds.sim_create()
-	defer rds.sim_destroy(&sim)
 
 	time_prev: time.Tick = time.tick_now()
 	time_start := time_prev

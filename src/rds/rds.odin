@@ -7,7 +7,7 @@ import "core:mem"
 import "core:slice"
 
 // TODO[@zmeadows][P2]: will disappear after separate simulation / rendering threads implemented
-MAX_DT: f32 : 0.25
+MAX_DT: f32 : 1
 WALL_TIME_SF: f32 : MAX_DT * 3000.
 
 Feed_Kill_Rate_Preset :: enum u8 {
@@ -48,64 +48,6 @@ extract_feed_kill_rates :: proc "contextless" (rates: Feed_Kill_Rates) -> [2]f32
 	unreachable()
 }
 
-Grid_Dimensions :: enum {
-	Square_256,
-	Square_384,
-	Square_576,
-	Square_768,
-	Square_960,
-	Square_1152,
-	Square_1440,
-	Square_1536,
-	Square_1920,
-	Square_2304,
-	Square_2688,
-	Square_2880,
-	Landscape_384,
-	Landscape_512,
-	Landscape_768,
-	Landscape_1024,
-	Landscape_1280,
-	Landscape_1536,
-	Landscape_1920,
-	Landscape_2048,
-	Landscape_2560,
-	Landscape_3072,
-	Landscape_3584,
-	Landscape_3840,
-}
-
-extract_dimensions :: proc(res: Grid_Dimensions) -> [2]int {
-	@(static, rodata)
-	RESOLUTION_DIMENSIONS := [Grid_Dimensions][2]int {
-		.Square_256     = {256, 256},
-		.Square_384     = {384, 384},
-		.Square_576     = {576, 576},
-		.Square_768     = {768, 768},
-		.Square_960     = {960, 960},
-		.Square_1152    = {1152, 1152},
-		.Square_1440    = {1440, 1440},
-		.Square_1536    = {1536, 1536},
-		.Square_1920    = {1920, 1920},
-		.Square_2304    = {2304, 2304},
-		.Square_2688    = {2688, 2688},
-		.Square_2880    = {2880, 2880},
-		.Landscape_384  = {384, 216},
-		.Landscape_512  = {512, 288},
-		.Landscape_768  = {768, 432},
-		.Landscape_1024 = {1024, 576},
-		.Landscape_1280 = {1280, 720},
-		.Landscape_1536 = {1536, 864},
-		.Landscape_1920 = {1920, 1080},
-		.Landscape_2048 = {2048, 1152},
-		.Landscape_2560 = {2560, 1440},
-		.Landscape_3072 = {3072, 1728},
-		.Landscape_3584 = {3584, 2016},
-		.Landscape_3840 = {3840, 2160},
-	}
-
-	return RESOLUTION_DIMENSIONS[res]
-}
 
 InitCond_Apply_Fn :: proc(w, h: int, A, B: []f32)
 
@@ -182,7 +124,7 @@ Reaction_Diffusion_Settings :: struct #all_or_none {
 	s:    f32, // spatial scale
 	fk:   Feed_Kill_Rates,
 	init: Reaction_Diffusion_InitCond,
-	dims: Grid_Dimensions,
+	dims: cmn.Grid_Dimensions,
 	// NOTE: D_A = s^2, D_B = s^2 / r => r = D_A / D_B
 }
 
@@ -203,7 +145,7 @@ Reaction_Diffusion_Sim :: struct #all_or_none {
 sim_create :: proc(
 	settings: Reaction_Diffusion_Settings = REACTION_DIFFUSION_SETTINGS_DEFAULT,
 ) -> Reaction_Diffusion_Sim {
-	dims := extract_dimensions(settings.dims)
+	dims := cmn.extract_dimensions(settings.dims)
 	W := dims[0]
 	H := dims[1]
 	N := W * H

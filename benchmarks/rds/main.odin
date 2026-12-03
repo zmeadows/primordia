@@ -9,7 +9,7 @@ main :: proc() {
 	WARMUP_STEPS :: 1000
 	BENCHMARK_STEPS :: 20000
 
-	sim: rds.Reaction_Diffusion_Sim = rds.sim_create({256, 256})
+	sim: rds.Reaction_Diffusion_Sim = rds.sim_create()
 
 	for _ in 0 ..< WARMUP_STEPS {
 		rds.sim_integrate(&sim, rds.MAX_DT)

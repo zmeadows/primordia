@@ -54,7 +54,7 @@ bench simulation *extra:
 # Run a simulation's debug tests, e.g. `just test rds`.
 # Add future test packages under tests/<simulation>/; no recipe changes needed.
 test simulation *extra:
-    simulation="$1"; shift; odin test "tests/$simulation" {{common_flags}} {{debug_flags}} {{test_flags}} "$@"
+    simulation="$1"; shift; odin test "tests/$simulation" {{common_flags}} {{release_flags}} {{test_flags}} "$@"
 
 # Check the application and its imported packages without generating an executable.
 check:
