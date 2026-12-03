@@ -8,8 +8,10 @@ import rl "vendor:raylib"
 import "core:fmt"
 import "core:time"
 
-// TODO[@zmeadows][P0]: add rds test
-// TODO[@zmeadows][P0]: push to github
+// TODO[@zmeadows][P0]: create separate test_flags in justfile, same as release but include bounds checks and asserts
+// TODO[@zmeadows][P0]: flush out five total core rds tests
+// TODO[@zmeadows][P0]: fully self-contained reference integration proc for testing (sim as input, converts to f64)
+// TODO[@zmeadows][P0]: begin benchmark/performance history (recorded numbers + git tags)
 
 // TODO[@zmeadows][P1]: keyboard shortcuts: clear, reset, pause, resume, screenshot
 

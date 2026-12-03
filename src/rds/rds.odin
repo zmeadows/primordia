@@ -6,11 +6,11 @@ import "core:math"
 import "core:mem"
 import "core:slice"
 
-// TODO[@zmeadows][P2]: will disappear after separate simulation / rendering threads implemented
-MAX_DT: f32 : 1
-WALL_TIME_SF: f32 : MAX_DT * 3000.
+MAX_DT: f32 : 1.0
+WALL_TIME_SF: f32 : MAX_DT * 3000
 
 Feed_Kill_Rate_Preset :: enum u8 {
+	Null,
 	Mitosis,
 	Coral,
 	Spots,
@@ -31,6 +31,7 @@ Feed_Kill_Rates :: union {
 extract_feed_kill_rates :: proc "contextless" (rates: Feed_Kill_Rates) -> [2]f32 {
 	@(rodata, static) // NOTE: these may not work perfectly outside r = 2
 	FEED_KILL_RATE_PRESET_VALUES := [Feed_Kill_Rate_Preset][2]f32 {
+		.Null    = {0., 0.},
 		.Mitosis = {0.0367, 0.0649},
 		.Coral   = {0.0545, 0.0620},
 		.Spots   = {0.0300, 0.0620},
@@ -53,6 +54,7 @@ InitCond_Apply_Fn :: proc(w, h: int, A, B: []f32)
 
 InitCond_Preset :: enum u8 {
 	Homogeneous_Trivial,
+	Homogeneous_NotOne,
 	Homogeneous_NonTrivial,
 	SingleSquare_Small,
 	SingleSquare_Medium,
@@ -99,6 +101,12 @@ extract_initial_condition :: proc(init_cond: Reaction_Diffusion_InitCond) -> Ini
 					slice.fill(B, 0.)
 				}
 
+		case .Homogeneous_NotOne:
+			return proc(w, h: int, A, B: []f32) {
+					slice.fill(A, 0.5)
+					slice.fill(B, 0.)
+				}
+
 		case .Homogeneous_NonTrivial:
 			return proc(w, h: int, A, B: []f32) {
 					slice.fill(A, 0.5)
@@ -129,9 +137,9 @@ Reaction_Diffusion_Settings :: struct #all_or_none {
 }
 
 REACTION_DIFFUSION_SETTINGS_DEFAULT :: Reaction_Diffusion_Settings {
-	r    = 2,
+	r    = 3,
 	s    = 1,
-	fk   = .Spots,
+	fk   = .Coral,
 	dims = .Square_256,
 	init = .SingleSquare_Small,
 }
@@ -195,6 +203,7 @@ sim_destroy :: proc(sim: ^Reaction_Diffusion_Sim) {
 
 @(fast_math = {.Allow_Reassoc, .Allow_Contract, .Allow_Reciprocal, .No_Signed_Zeros})
 sim_integrate :: #force_inline proc "contextless" (sim: ^Reaction_Diffusion_Sim, dt: f32) {
+	// TODO[@zmeadows][P0]: optimization: weighted difference method from ref impl
 	mehrstellen_stencil :: #force_inline proc "contextless" (M: []f32, i, ix, iy, W, H: int) -> f32 {
 		L: f32 = 0.
 

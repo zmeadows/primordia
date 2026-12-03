@@ -21,7 +21,8 @@
   !* time-varying, space-varying f/k or other parameters
   !* random noise (vs. floating point error) (more life-like?)
   !* side-by-side video/image of natural phenomena like mitosis/coral/etc
-  * liquid dnb atmoshperic 90's music
+  !* systematic discovery of new phenomena?
+  * liquid dnb atmoshperic 90's music, or deep drone music?
   * Quick montage of cool effects/animations/whatever (sync'd to dnb music)
   * quick explanation of math (including history)
   * transition into computer simulation
