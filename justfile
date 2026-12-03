@@ -6,12 +6,16 @@ set positional-arguments
 vet_flags := "-strict-style -vet -vet-cast -vet-tabs -vet-using-param -warnings-as-errors"
 common_flags := "-collection:primordia=src -microarch:native " + vet_flags
 
+# Share the optimization level between release, profiling and test builds.
+optimized_flags := "-o:speed"
+
 # Release and profiling builds deliberately disable runtime safety checks.
-release_flags := "-o:speed -no-bounds-check -no-type-assert -disable-assert"
+release_flags := optimized_flags + " -no-bounds-check -no-type-assert -disable-assert"
 debug_flags := "-debug -o:none"
 profile_flags := release_flags + " -debug"
 
-test_flags := "-define:ODIN_TEST_LOG_LEVEL=info -define:ODIN_TEST_SHORT_LOGS=true"
+# Tests retain bounds checks, type assertions and ordinary assertions.
+test_flags := optimized_flags + " -define:ODIN_TEST_LOG_LEVEL=info -define:ODIN_TEST_SHORT_LOGS=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 
 # i5-12600K: logical CPUs 0-11 are P-cores; 12-15 are E-cores.
 # Override on the command line, e.g. just default_cpu=2 default_nice=-10 bench rds.
@@ -51,10 +55,10 @@ bench simulation *extra:
     @renice --priority "$default_nice" -p "$$" >/dev/null && \
         exec taskset -c "$default_cpu" "build/benchmarks/$1"
 
-# Run a simulation's debug tests, e.g. `just test rds`.
+# Run a simulation's optimized, safety-checked tests, e.g. `just test rds`.
 # Add future test packages under tests/<simulation>/; no recipe changes needed.
 test simulation *extra:
-    simulation="$1"; shift; odin test "tests/$simulation" {{common_flags}} {{release_flags}} {{test_flags}} "$@"
+    simulation="$1"; shift; odin test "tests/$simulation" {{common_flags}} {{test_flags}} "$@"
 
 # Check the application and its imported packages without generating an executable.
 check:
