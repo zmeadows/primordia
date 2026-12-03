@@ -8,6 +8,7 @@ import rl "vendor:raylib"
 import "core:fmt"
 import "core:time"
 
+// TODO[@zmeadows][P0]: fix issue where just_runner launches a task after vim restart
 // TODO[@zmeadows][P0]: create separate test_flags in justfile, same as release but include bounds checks and asserts
 // TODO[@zmeadows][P0]: flush out five total core rds tests
 // TODO[@zmeadows][P0]: fully self-contained reference integration proc for testing (sim as input, converts to f64)

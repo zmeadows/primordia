@@ -3,6 +3,8 @@ package common
 import rl "vendor:raylib"
 import rlgl "vendor:raylib/rlgl"
 
+import "base:intrinsics"
+
 flatten :: #force_inline proc "contextless" (ix, iy, W, H: int) -> int {
 	return (iy %% H) * W + (ix %% W)
 }
@@ -105,4 +107,28 @@ suggested_window_resolution :: proc(res: Grid_Dimensions) -> [2]i32 {
 	}
 
 	return WINDOW_DIMENSIONS[res]
+}
+
+Kahan_Sum :: struct($FP: typeid) where intrinsics.type_is_float(FP) {
+	sum: FP,
+	c:   FP,
+}
+
+@(fast_math = {})
+kahan_add :: #force_inline proc "contextless" (kahan: ^Kahan_Sum($FP), x: FP) {
+	y := x - kahan.c
+	t := kahan.sum + y
+	kahan.c = (t - kahan.sum) - y
+	kahan.sum = t
+}
+
+@(fast_math = {})
+kahan_sum :: #force_inline proc "contextless" (xs: []$T) -> T {
+	kahan := Kahan_Sum(T)
+
+	for x in xs {
+		kahan_add(&kahan, x)
+	}
+
+	return kahan.sum
 }

@@ -1,5 +1,6 @@
 package rds_tests
 
+import cmn "primordia:common"
 import "primordia:rds"
 
 import "core:log"
@@ -30,9 +31,16 @@ homogeneous_trivial :: proc(t: ^testing.T) {
 			actual_a := rsim.A[index]
 			if actual_a != EXPECTED_A {
 				testing.expectf(
-					t, false,
+					t,
+					false,
 					"[%s] A mismatch: step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
-					#procedure, step, index, actual_a, EXPECTED_A, abs(actual_a - EXPECTED_A), TOL,
+					#procedure,
+					step,
+					index,
+					actual_a,
+					EXPECTED_A,
+					abs(actual_a - EXPECTED_A),
+					TOL,
 				)
 				return
 			}
@@ -40,9 +48,16 @@ homogeneous_trivial :: proc(t: ^testing.T) {
 			actual_b := rsim.B[index]
 			if actual_b != EXPECTED_B {
 				testing.expectf(
-					t, false,
+					t,
+					false,
 					"[%s] B mismatch: step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
-					#procedure, step, index, actual_b, EXPECTED_B, abs(actual_b - EXPECTED_B), TOL,
+					#procedure,
+					step,
+					index,
+					actual_b,
+					EXPECTED_B,
+					abs(actual_b - EXPECTED_B),
+					TOL,
 				)
 				return
 			}
@@ -78,9 +93,16 @@ homogeneous_nontrivial :: proc(t: ^testing.T) {
 			actual_a := rsim.A[index]
 			if actual_a != EXPECTED_A {
 				testing.expectf(
-					t, false,
+					t,
+					false,
 					"[%s] A mismatch: step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
-					#procedure, step, index, actual_a, EXPECTED_A, abs(actual_a - EXPECTED_A), TOL,
+					#procedure,
+					step,
+					index,
+					actual_a,
+					EXPECTED_A,
+					abs(actual_a - EXPECTED_A),
+					TOL,
 				)
 				return
 			}
@@ -88,9 +110,16 @@ homogeneous_nontrivial :: proc(t: ^testing.T) {
 			actual_b := rsim.B[index]
 			if actual_b != EXPECTED_B {
 				testing.expectf(
-					t, false,
+					t,
+					false,
 					"[%s] B mismatch: step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
-					#procedure, step, index, actual_b, EXPECTED_B, abs(actual_b - EXPECTED_B), TOL,
+					#procedure,
+					step,
+					index,
+					actual_b,
+					EXPECTED_B,
+					abs(actual_b - EXPECTED_B),
+					TOL,
 				)
 				return
 			}
@@ -132,9 +161,16 @@ homogeneous_exponential_relaxation :: proc(t: ^testing.T) {
 
 			if !(error <= TOL) {
 				testing.expectf(
-					t, false,
+					t,
+					false,
 					"[%s] A mismatch: step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
-					#procedure, step, index, Aactual, Atest, error, TOL,
+					#procedure,
+					step,
+					index,
+					Aactual,
+					Atest,
+					error,
+					TOL,
 				)
 				return
 			}
@@ -142,9 +178,16 @@ homogeneous_exponential_relaxation :: proc(t: ^testing.T) {
 			Bactual := rsim.B[index]
 			if Bactual != 0. {
 				testing.expectf(
-					t, false,
+					t,
+					false,
 					"[%s] B mismatch: step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
-					#procedure, step, index, Bactual, f64(0), abs(Bactual), f64(0),
+					#procedure,
+					step,
+					index,
+					Bactual,
+					f64(0),
+					abs(Bactual),
+					f64(0),
 				)
 				return
 			}
@@ -159,7 +202,12 @@ homogeneous_exponential_relaxation :: proc(t: ^testing.T) {
 
 	log.infof(
 		"[%s] steps=%i, max_error=%.6e, tol=%.1e, max_error_step=%i, max_error_index=%i",
-		#procedure, NSTEPS, max_error, TOL, max_error_step, max_error_index,
+		#procedure,
+		NSTEPS,
+		max_error,
+		TOL,
+		max_error_step,
+		max_error_index,
 	)
 }
 
@@ -228,9 +276,16 @@ sinusoidal_diffusion :: proc(t: ^testing.T) {
 
 			if !(error <= TOL) {
 				testing.expectf(
-					t, false,
+					t,
+					false,
 					"[%s] A mismatch: step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
-					#procedure, step, i, Aactual, Atest, error, TOL,
+					#procedure,
+					step,
+					i,
+					Aactual,
+					Atest,
+					error,
+					TOL,
 				)
 				return
 			}
@@ -238,9 +293,16 @@ sinusoidal_diffusion :: proc(t: ^testing.T) {
 			Bactual := rsim.B[i]
 			if Bactual != 0. {
 				testing.expectf(
-					t, false,
+					t,
+					false,
 					"[%s] B mismatch: step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
-					#procedure, step, i, Bactual, f64(0), abs(Bactual), f64(0),
+					#procedure,
+					step,
+					i,
+					Bactual,
+					f64(0),
+					abs(Bactual),
+					f64(0),
 				)
 				return
 			}
@@ -255,7 +317,12 @@ sinusoidal_diffusion :: proc(t: ^testing.T) {
 
 	log.infof(
 		"[%s] steps=%i, max_error=%.6e, tol=%.1e, max_error_step=%i, max_error_index=%i",
-		#procedure, NSTEPS, max_error, TOL, max_error_step, max_error_index,
+		#procedure,
+		NSTEPS,
+		max_error,
+		TOL,
+		max_error_step,
+		max_error_index,
 	)
 }
 
@@ -266,13 +333,14 @@ conservation_of_concentration :: proc(t: ^testing.T) {
 	SEED :: 42
 
 	mean_concentration :: proc(A, B: []f64) -> f64 {
-		total: f64 = 0.
+		kahan: cmn.Kahan_Sum(f64) = {}
 
 		for i in 0 ..< len(A) {
-			total += A[i] + B[i]
+			cmn.kahan_add(&kahan, A[i])
+			cmn.kahan_add(&kahan, B[i])
 		}
 
-		return total / f64(len(A))
+		return kahan.sum / f64(len(A))
 	}
 
 	settings := rds.REACTION_DIFFUSION_SETTINGS_DEFAULT
@@ -303,9 +371,15 @@ conservation_of_concentration :: proc(t: ^testing.T) {
 
 		if !(error <= TOL) {
 			testing.expectf(
-				t, false,
+				t,
+				false,
 				"[%s] mean(A+B) mismatch: step=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
-				#procedure, step, actual, expected, error, TOL,
+				#procedure,
+				step,
+				actual,
+				expected,
+				error,
+				TOL,
 			)
 			return
 		}
@@ -318,6 +392,11 @@ conservation_of_concentration :: proc(t: ^testing.T) {
 
 	log.infof(
 		"[%s] steps=%i, max_error=%.6e, tol=%.1e, max_error_step=%i, initial_mean=%.12f",
-		#procedure, NSTEPS, max_error, TOL, max_error_step, expected,
+		#procedure,
+		NSTEPS,
+		max_error,
+		TOL,
+		max_error_step,
+		expected,
 	)
 }
