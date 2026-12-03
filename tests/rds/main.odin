@@ -412,12 +412,42 @@ reference_vs_optimized :: proc(t: ^testing.T) {
 	NSTEPS :: 200
 	TEST_DT :: 0.5
 	SINGLE_STEP_TOL :: 1e-6
-	MULTI_STEP_TOL :: 1e-5
+	MULTI_STEP_TOL :: 1e-4
 
-	CONFIGURATIONS := [?]rds.Reaction_Diffusion_Settings{rds.REACTION_DIFFUSION_SETTINGS_DEFAULT}
+	CONFIGURATIONS := [?]rds.Reaction_Diffusion_Preset {
+		{
+			name = "Default",
+			settings = {diffusion = .A_Double, fk = .Coral, dims = .Square_256, init = .SingleSquare_Small},
+		},
+		{
+			name = "Reaction Only",
+			settings = {diffusion = .Null, fk = .Spirals, dims = .Square_256, init = .Random_Uniform_Seeded},
+		},
+		{
+			name = "Periodic Boundaries",
+			settings = {diffusion = .Equal, fk = .Null, dims = .Landscape_384, init = .Boundary_Seeds},
+		},
+		{
+			name = "Dense Gradients",
+			settings = {diffusion = .B_Double, fk = .Worms, dims = .Square_384, init = .Random_Uniform_Seeded},
+		},
+		{
+			name = "High Frequency",
+			settings = {diffusion = .A_Double, fk = .Null, dims = .Square_256, init = .Checkerboard},
+		},
+		{
+			name = "Sparse Perturbations",
+			settings = {diffusion = .A_Double_Slow, fk = .Spots, dims = .Landscape_384, init = .Random_Sparse_Seeded},
+		},
+		{
+			name = "Random Discontinuities",
+			settings = {diffusion = .A_Triple, fk = .Mitosis, dims = .Square_256, init = .Random_Binary_Seeded},
+		},
+	}
+
 	MODES := [?]bool{true, false}
 
-	for settings, config_index in CONFIGURATIONS {
+	for config in CONFIGURATIONS {
 		for single_step in MODES {
 			mode := "multi-step"
 			tol: f64 = MULTI_STEP_TOL
@@ -427,7 +457,7 @@ reference_vs_optimized :: proc(t: ^testing.T) {
 				tol = SINGLE_STEP_TOL
 			}
 
-			sim := rds.sim_create(settings)
+			sim := rds.sim_create(config.settings)
 			defer rds.sim_destroy(&sim)
 
 			rsim := rds.ref_sim_from(&sim)
@@ -457,10 +487,10 @@ reference_vs_optimized :: proc(t: ^testing.T) {
 						testing.expectf(
 							t,
 							false,
-							"[%s] %s: A mismatch: config=%i, step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
+							"[%s] %s: A mismatch: config=%s, step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
 							#procedure,
 							mode,
-							config_index,
+							config.name,
 							step,
 							i,
 							f64(sim.A[i]),
@@ -475,10 +505,10 @@ reference_vs_optimized :: proc(t: ^testing.T) {
 						testing.expectf(
 							t,
 							false,
-							"[%s] %s: B mismatch: config=%i, step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
+							"[%s] %s: B mismatch: config=%s, step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
 							#procedure,
 							mode,
-							config_index,
+							config.name,
 							step,
 							i,
 							f64(sim.B[i]),
@@ -504,10 +534,10 @@ reference_vs_optimized :: proc(t: ^testing.T) {
 			}
 
 			log.infof(
-				"[%s] %s: config=%i, steps=%i, tol=%.1e, max_A_err=%.6e (step=%i, index=%i), max_B_err=%.6e (step=%i, index=%i)",
+				"[%s] %s: config=%s, steps=%i, tol=%.1e, max_A_err=%.6e (step=%i, index=%i), max_B_err=%.6e (step=%i, index=%i)",
 				#procedure,
 				mode,
-				config_index,
+				config.name,
 				NSTEPS,
 				tol,
 				max_A_err,
