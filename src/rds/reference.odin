@@ -6,7 +6,15 @@ Reaction_Diffusion_Sim_Ref :: struct #all_or_none {
 	width, height:        int,
 }
 
-ref_sim_create :: proc(sim: ^Reaction_Diffusion_Sim) -> Reaction_Diffusion_Sim_Ref {
+ref_sim_create :: proc(settings: Reaction_Diffusion_Settings) -> Reaction_Diffusion_Sim_Ref {
+	sim: Reaction_Diffusion_Sim = sim_create(settings)
+	defer sim_destroy(&sim)
+
+	rsim: Reaction_Diffusion_Sim_Ref = ref_sim_from(&sim)
+	return rsim
+}
+
+ref_sim_from :: proc(sim: ^Reaction_Diffusion_Sim) -> Reaction_Diffusion_Sim_Ref {
 	make_f64_array_copy :: proc(xs: []f32) -> []f64 {
 		new_data := make([]f64, len(xs))
 		for x, i in xs {
