@@ -19,7 +19,10 @@ homogeneous_trivial :: proc(t: ^testing.T) {
 	EXPECTED_B :: f64(0)
 
 	settings := rds.REACTION_DIFFUSION_SETTINGS_DEFAULT
-	settings.init = .Homogeneous_Trivial
+	settings.init = proc(w, h: int, A, B: []f32) {
+		slice.fill(A, 1.)
+		slice.fill(B, 0.)
+	}
 
 	rsim: rds.Reaction_Diffusion_Sim_Ref = rds.ref_sim_create(settings)
 	defer rds.ref_sim_destroy(&rsim)
@@ -81,7 +84,10 @@ homogeneous_nontrivial :: proc(t: ^testing.T) {
 		k = .0625,
 	}
 
-	settings.init = .Homogeneous_NonTrivial
+	settings.init = proc(w, h: int, A, B: []f32) {
+		slice.fill(A, 0.5)
+		slice.fill(B, 0.25)
+	}
 
 	rsim: rds.Reaction_Diffusion_Sim_Ref = rds.ref_sim_create(settings)
 	defer rds.ref_sim_destroy(&rsim)

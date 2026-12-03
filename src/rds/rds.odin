@@ -4,7 +4,6 @@ package rds
 
 import "core:math"
 import "core:mem"
-import "core:slice"
 
 MAX_DT: f32 : 1.0
 WALL_TIME_SF: f32 : MAX_DT * 3000
@@ -89,98 +88,12 @@ extract_feed_kill_rates :: proc "contextless" (rates: Feed_Kill_Rates) -> [2]f32
 	unreachable()
 }
 
-
-InitCond_Apply_Fn :: proc(w, h: int, A, B: []f32)
-
-InitCond_Preset :: enum u8 {
-	Homogeneous_Trivial,
-	Homogeneous_NotOne,
-	Homogeneous_NonTrivial,
-	SingleSquare_Small,
-	SingleSquare_Medium,
-	SingleSquare_Large,
-}
-
-Reaction_Diffusion_InitCond :: union {
-	InitCond_Preset,
-	InitCond_Apply_Fn,
-}
-
-extract_initial_condition :: proc(init_cond: Reaction_Diffusion_InitCond) -> InitCond_Apply_Fn {
-	make_square_apply_fn :: proc($RATIO: f32) -> InitCond_Apply_Fn {
-		apply :: proc(w, h: int, A, B: []f32) {
-			blob_width := int(RATIO * f32(min(w, h)))
-
-			start_index_x := int(w / 2 - blob_width / 2)
-			end_index_x := int(w / 2 + blob_width / 2 - 1)
-
-			start_index_y := int(h / 2 - blob_width / 2)
-			end_index_y := int(h / 2 + blob_width / 2 - 1)
-
-			for ix in start_index_x ..= end_index_x {
-				for iy in start_index_y ..= end_index_y {
-					i := cmn.flatten(ix, iy, w, h)
-					A[i] = 0.5
-					B[i] = 0.25
-				}
-			}
-		}
-
-		return apply
-	}
-
-	switch init in init_cond {
-	case InitCond_Apply_Fn:
-		return init
-
-	case InitCond_Preset:
-		switch init {
-		case .Homogeneous_Trivial:
-			return proc(w, h: int, A, B: []f32) {
-					slice.fill(A, 1.)
-					slice.fill(B, 0.)
-				}
-
-		case .Homogeneous_NotOne:
-			return proc(w, h: int, A, B: []f32) {
-					slice.fill(A, 0.5)
-					slice.fill(B, 0.)
-				}
-
-		case .Homogeneous_NonTrivial:
-			return proc(w, h: int, A, B: []f32) {
-					slice.fill(A, 0.5)
-					slice.fill(B, 0.25)
-				}
-
-		case .SingleSquare_Small:
-			return make_square_apply_fn(1 / 15.)
-
-		case .SingleSquare_Medium:
-			return make_square_apply_fn(1 / 7.)
-
-		case .SingleSquare_Large:
-			return make_square_apply_fn(1 / 2.)
-		}
-	}
-
-	unreachable()
-}
-
 Reaction_Diffusion_Settings :: struct #all_or_none {
 	diffusion: Diffusion_Parameters,
 	fk:        Feed_Kill_Rates,
 	init:      Reaction_Diffusion_InitCond,
 	dims:      cmn.Grid_Dimensions,
 	// NOTE: D_A = s^2, D_B = s^2 / r => r = D_A / D_B
-}
-
-// TODO[@zmeadows][P0]: make presets.odin file
-REACTION_DIFFUSION_SETTINGS_DEFAULT :: Reaction_Diffusion_Settings {
-	diffusion = .A_Double,
-	fk        = .Coral,
-	dims      = .Square_256,
-	init      = .SingleSquare_Small,
 }
 
 Reaction_Diffusion_Sim :: struct #all_or_none {
@@ -205,20 +118,17 @@ sim_create :: proc(
 	F := rates[0]
 	K := rates[1]
 
-	alloc_f32_array :: proc(n: int, fill: Maybe(f32) = nil) -> []f32 {
+	alloc_f32_array :: proc(n: int) -> []f32 {
 		data, err := mem.make_aligned([]f32, n, 64)
 		assert(err == .None)
-		if fval, ok := fill.?; ok {
-			slice.fill(data, fval)
-		}
 		return data
 	}
 
 	rds := Reaction_Diffusion_Sim {
-		A      = alloc_f32_array(N, 1.),
-		B      = alloc_f32_array(N, 0.),
-		A_next = alloc_f32_array(N, 0.),
-		B_next = alloc_f32_array(N, 0.),
+		A      = alloc_f32_array(N),
+		B      = alloc_f32_array(N),
+		A_next = alloc_f32_array(N),
+		B_next = alloc_f32_array(N),
 		D_A    = S * S,
 		D_B    = S * S / R,
 		f      = F,
