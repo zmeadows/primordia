@@ -11,7 +11,8 @@ import "core:testing"
 
 TEST_DT :: f64(rds.MAX_DT)
 
-// TODO[@zmeadows][P0]: hard-core default testing preset (don't use application default)
+// TODO[@zmeadows][P0]: check that this is running multi-threaded, perhaps split up reference_vs_optimized
+// TODO[@zmeadows][P0]: hard-code ALL testing presets (don't let application defaults/presets change test results?)
 // TODO[@zmeadows][P1]: B-only diffusion: Your analytical diffusion test only exercises diffusion of A. A configuration with A identically zero and feed and kill disabled would isolate diffusion of B.
 // TODO[@zmeadows][P1]: Corner impulse: An independently calculated one-step result from a single perturbed corner cell would directly validate periodic wrapping and stencil weights.
 // TODO[@zmeadows][P1]: Production equilibrium and conservation: Currently, the analytical tests directly validate only the reference implementation. Checking these properties independently in the production implementation would help detect systematic numerical drift.
@@ -421,33 +422,33 @@ reference_vs_optimized :: proc(t: ^testing.T) {
 	SINGLE_STEP_TOL :: 1e-6
 	MULTI_STEP_TOL :: 1e-4
 
-	CONFIGURATIONS := [?]rds.Reaction_Diffusion_Preset {
+	CONFIGURATIONS :: []rds.Reaction_Diffusion_Preset {
 		{
-			name = "Default",
+			name = "default",
 			settings = {diffusion = .A_Double, fk = .Coral, dims = .Square_256, init = .SingleSquare_Small},
 		},
 		{
-			name = "Reaction Only",
+			name = "reaction_only",
 			settings = {diffusion = .Null, fk = .Spirals, dims = .Square_256, init = .Random_Uniform_Seeded},
 		},
 		{
-			name = "Periodic Boundaries",
+			name = "periodic_boundaries",
 			settings = {diffusion = .Equal, fk = .Null, dims = .Landscape_384, init = .Boundary_Seeds},
 		},
 		{
-			name = "Dense Gradients",
+			name = "dense_gradients",
 			settings = {diffusion = .B_Double, fk = .Worms, dims = .Square_384, init = .Random_Uniform_Seeded},
 		},
 		{
-			name = "High Frequency",
+			name = "high_frequency",
 			settings = {diffusion = .A_Double, fk = .Null, dims = .Square_256, init = .Checkerboard},
 		},
 		{
-			name = "Sparse Perturbations",
+			name = "sparse_perturbations",
 			settings = {diffusion = .A_Double_Slow, fk = .Spots, dims = .Landscape_384, init = .Random_Sparse_Seeded},
 		},
 		{
-			name = "Random Discontinuities",
+			name = "random_discontinuities",
 			settings = {diffusion = .A_Triple, fk = .Mitosis, dims = .Square_256, init = .Random_Binary_Seeded},
 		},
 	}

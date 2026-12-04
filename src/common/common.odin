@@ -22,6 +22,8 @@ texture_create :: proc(width, height: i32, format: rl.PixelFormat) -> rl.Texture
 }
 
 Grid_Dimensions :: enum {
+	Square_32,
+	Square_64,
 	Square_256,
 	Square_384,
 	Square_576,
@@ -52,6 +54,8 @@ Grid_Dimensions :: enum {
 extract_dimensions :: proc(res: Grid_Dimensions) -> [2]int {
 	@(static, rodata)
 	RESOLUTION_DIMENSIONS := [Grid_Dimensions][2]int {
+		.Square_32      = {32, 32},
+		.Square_64      = {64, 64},
 		.Square_256     = {256, 256},
 		.Square_384     = {384, 384},
 		.Square_576     = {576, 576},
@@ -83,6 +87,8 @@ extract_dimensions :: proc(res: Grid_Dimensions) -> [2]int {
 
 suggested_window_resolution :: proc(res: Grid_Dimensions) -> [2]i32 {
 	WINDOW_DIMENSIONS := [Grid_Dimensions][2]i32 {
+		.Square_32      = {1152, 1152},
+		.Square_64      = {1152, 1152},
 		.Square_256     = {1152, 1152},
 		.Square_384     = {1152, 1152},
 		.Square_576     = {1152, 1152},

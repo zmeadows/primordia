@@ -19,7 +19,7 @@ test_flags := optimized_flags + " -define:ODIN_TEST_LOG_LEVEL=info -define:ODIN_
 
 # i5-12600K: logical CPUs 0-11 are P-cores; 12-15 are E-cores.
 # Override on the command line, e.g. just default_cpu=2 default_nice=-10 bench rds.
-export default_cpu := "0-11"
+export default_cpu := "2"
 export default_nice := "-10"
 
 # Target sampling frequency in Hz; override with e.g. just profile_freq=999 run-profile.

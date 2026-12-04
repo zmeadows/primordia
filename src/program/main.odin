@@ -8,13 +8,12 @@ import rl "vendor:raylib"
 import "core:fmt"
 import "core:time"
 
-// TODO[@zmeadows][P0]: begin benchmark/performance history (recorded numbers + git tags)
+// TODO[@zmeadows][P0]: flush out benchmark setup before optimization efforts begin
 // TODO[@zmeadows][P1]: keyboard shortcuts: clear, reset, pause, resume, screenshot
 // TODO[@zmeadows][P2]: separate render vs sim threads
 
 main :: proc() {
 	settings := rds.REACTION_DIFFUSION_SETTINGS_DEFAULT
-	settings.dims = .Square_384
 	sim: rds.Reaction_Diffusion_Sim = rds.sim_create(settings)
 	defer rds.sim_destroy(&sim)
 

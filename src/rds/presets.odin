@@ -8,13 +8,13 @@ Reaction_Diffusion_Preset :: struct {
 }
 
 REACTION_DIFFUSION_PRESETS := [?]Reaction_Diffusion_Preset {
-	{name = "Default", settings = REACTION_DIFFUSION_SETTINGS_DEFAULT},
+	{name = "default", settings = REACTION_DIFFUSION_SETTINGS_DEFAULT},
 	// TODO[@zmeadows][P0]: more interesting configurations...
 }
 
 REACTION_DIFFUSION_SETTINGS_DEFAULT :: Reaction_Diffusion_Settings {
-	diffusion = .A_Triple,
+	diffusion = .A_Double,
 	fk        = .Coral,
-	dims      = .Square_256,
-	init      = .SingleSquare_Small,
+	dims      = .Square_384,
+	init      = .Boundary_Seeds,
 }
