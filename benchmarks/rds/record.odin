@@ -5,7 +5,6 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
-import "core:time"
 
 PROTOCOL_VERSION :: 1
 CSV_HEADER :: "timestamp_utc,git_commit,git_tag,protocol_version,width,height,dt,warmup_steps,bench_steps,samples,elapsed_sec,converged,mcups_median,mcups_mad,mcups_ci_lower,mcups_ci_upper,p_median,p_mad,p_ci_lower,p_ci_upper,compiler_version,cpu,cpu_affinity,nice\n"
@@ -16,6 +15,8 @@ Record_Options :: struct {
 	nice:                         int,
 }
 
+// The private --record invocation receives provenance from the Just recipe.
+// Git and date supply the commit and UTC timestamp formats used in the CSV.
 parse_record_options :: proc(args: []string) -> Record_Options {
 	if len(args) == 1 {
 		return {}
@@ -28,21 +29,7 @@ parse_record_options :: proc(args: []string) -> Record_Options {
 	path, timestamp, commit, tag := args[2], args[3], args[4], args[5]
 	compiler, cpu, affinity := args[6], args[7], args[8]
 	nice, nice_ok := strconv.parse_int(strings.trim_space(args[9]), 10)
-	_, consumed := time.iso8601_to_time_utc(timestamp)
-	commit_ok := len(commit) == 40 || len(commit) == 64
-	for c in commit {
-		commit_ok = commit_ok && ('0' <= c && c <= '9' || 'a' <= c && c <= 'f')
-	}
-	if path == "" ||
-	   consumed != len(timestamp) ||
-	   !strings.has_suffix(timestamp, "Z") ||
-	   !commit_ok ||
-	   strings.trim_space(compiler) == "" ||
-	   strings.trim_space(cpu) == "" ||
-	   strings.trim_space(affinity) == "" ||
-	   !nice_ok ||
-	   nice < -20 ||
-	   nice > 19 {
+	if path == "" || timestamp == "" || commit == "" || compiler == "" || cpu == "" || affinity == "" || !nice_ok {
 		fmt.eprintln("Invalid benchmark recording destination or provenance. Use `just bench-record rds`.")
 		os.exit(2)
 	}

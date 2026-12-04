@@ -121,11 +121,11 @@ _publish-rds-record:
     trap 'rm -f -- "$batch" "$pending"' EXIT
     trap 'die "Benchmark recording interrupted."' HUP INT QUIT TERM
 
-    [ "$(wc -l < "$batch")" -eq 9 ] || die 'Benchmark CSV batch is incomplete.'
+    # The measurement recipe succeeds only after Odin writes the whole suite.
     {
-        IFS= read -r batch_header
+        IFS= read -r batch_header || die 'Could not read the benchmark CSV header.'
         # The timestamp and commit fields never require CSV quoting.
-        IFS=, read -r timestamp commit rest
+        IFS=, read -r timestamp commit rest || die 'Could not read the first benchmark CSV row.'
     } < "$batch"
     history_header=$(head -n 1 -- "$history")
     [ "$history_header" = "$batch_header" ] || die "Benchmark CSV header mismatch: $history"

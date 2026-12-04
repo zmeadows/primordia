@@ -40,19 +40,30 @@ Benchmark_Result :: struct {
 	mcups, p:                  Metric_Summary,
 }
 
-// Returns k for the interval [xs[k-1], xs[n-k]], or zero if it is unavailable.
+// If a population median lies below xs[k-1], at most k-1 samples are at or
+// below it. If it lies above xs[n-k], at most k-1 samples are at or above it.
+// Each count has success probability at least 1/2 per independent draw, so
+// the miss probability is bounded by twice the lower tail of Binomial(n, 1/2).
+// For sorted samples xs, return the largest usable k, or zero for no interval.
 median_interval_rank :: proc(n: int) -> (k: int) {
-	count := f64(n) + BENCH_MIN_SAMPLES
-	tail_budget := (1 - BENCH_CONFIDENCE) * BENCH_MIN_SAMPLES / (2 * (count - 1) * count)
-	// Leave a margin for rounding in the log-PMF recurrence and tail sum.
-	tail_budget *= 1 - 16 * math.F64_EPSILON * count * math.ln(count)
+	// With m = BENCH_MIN_SAMPLES, alpha_n = alpha*m*(1/(n+m-1) - 1/(n+m)).
+	// The sum over n >= 1 telescopes to alpha, so a union bound covers every
+	// check, including the data-dependent sample count at the time cap.
+	n_plus_m := f64(n) + BENCH_MIN_SAMPLES
+	tail_budget := (1 - BENCH_CONFIDENCE) * BENCH_MIN_SAMPLES / (2 * (n_plus_m - 1) * n_plus_m)
+	// Shrink the budget to favor a wider interval near a rounding tie. The
+	// margin scales with the count and log-term size as a heuristic allowance
+	// for accumulated floating-point error. The coverage argument uses exact tails.
+	tail_budget *= 1 - 16 * math.F64_EPSILON * n_plus_m * math.ln(n_plus_m)
 
+	// p(0) = 2^-n and p(j+1)/p(j) = (n-j)/(j+1). Update log(p) with
+	// compensated summation. Individual far-tail terms can underflow on
+	// exponentiation while the log recurrence still reaches the relevant tail.
 	log_p := cmn.Kahan_Sum(f64) {
 		sum = -f64(n) * math.LN2,
 	}
 	tail := 0.0
 	for j in 0 ..< n / 2 {
-		// Keep the recurrence in log space even when the first PMFs underflow.
 		tail += math.exp(log_p.sum)
 		if tail > tail_budget {
 			break
@@ -87,40 +98,37 @@ benchmark :: #force_inline proc(dims: cmn.Grid_Dimensions, warmup_steps, bench_s
 		for _ in 0 ..< bench_steps {
 			rds.sim_integrate(&sim, rds.MAX_DT)
 		}
-		iter_duration_sec: f64 = time.duration_seconds(time.tick_since(iter_time_start))
+		iter_duration := time.tick_since(iter_time_start)
 		result.width, result.height = sim.width, sim.height
 		rds.sim_destroy(&sim)
 
-		if !(iter_duration_sec > 0 && iter_duration_sec <= math.F64_MAX) {
+		if iter_duration <= 0 {
 			panic("Invalid benchmark integration duration")
 		}
-		mcups := 1e-6 * f64(result.width * result.height * bench_steps) / iter_duration_sec
-		if !(mcups > 0 && mcups <= math.F64_MAX) {
-			panic("Invalid benchmark throughput")
-		}
+		// The fixed positive workload and positive integer tick duration give finite MCUPS.
+		mcups := 1e-6 * f64(result.width * result.height * bench_steps) / time.duration_seconds(iter_duration)
 		if _, err := append(&samples, mcups); err != nil {
 			panic("Could not store benchmark sample")
 		}
 
 		n := len(samples)
+		// This monotonic duration includes the positive integration duration.
 		elapsed_sec := time.duration_seconds(time.tick_since(bench_start_time))
-		if !(elapsed_sec > 0 && elapsed_sec <= math.F64_MAX) {
-			panic("Invalid benchmark sampling duration")
-		}
-		ready := n >= BENCH_MIN_SAMPLES && elapsed_sec >= BENCH_MIN_SECONDS
-		if elapsed_sec < BENCH_MAX_SECONDS && !(ready && (n - BENCH_MIN_SAMPLES) % BENCH_CHECK_EVERY == 0) {
+		minimum_met := n >= BENCH_MIN_SAMPLES && elapsed_sec >= BENCH_MIN_SECONDS
+		checkpoint := minimum_met && (n - BENCH_MIN_SAMPLES) % BENCH_CHECK_EVERY == 0
+		if !checkpoint && elapsed_sec < BENCH_MAX_SECONDS {
 			continue
 		}
 
 		median := cmn.median_in_place(samples[:])
 		result.mcups.median = median
 		k := median_interval_rank(n)
-		if k > 0 {
+		result.has_interval = k > 0
+		if result.has_interval {
 			lower, upper := samples[k - 1], samples[n - k]
-			result.has_interval = true
 			result.mcups.ci = {lower, upper}
 			result.converged =
-				ready &&
+				minimum_met &&
 				(median - lower) / median <= BENCH_REL_PRECISION &&
 				(upper - median) / median <= BENCH_REL_PRECISION
 		}

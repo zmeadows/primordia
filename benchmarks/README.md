@@ -6,8 +6,8 @@ just bench rds <additional Odin compiler flags>
 just bench-record rds
 ```
 
-`bench` prints the suite and accepts extra Odin compiler flags. `bench-record`
-prints the same statistics and appends one eight-row suite to
+`bench` prints the suite from any working tree and accepts extra Odin compiler
+flags. `bench-record` prints the same statistics and appends one eight-row suite to
 `benchmarks/history/rds.csv`. Recording uses the fixed release flags and a clean
 Git source tree. Staged, unstaged, and untracked non-ignored changes are checked
 before the build and after the run. The exact history CSV may have local changes.
@@ -17,7 +17,9 @@ Both commands use `ODIN_CLANG_PATH=/usr/bin/clang-22` and compile with
 The build runs before `renice` and `taskset` apply the execution settings. The
 defaults are logical CPU 2 and nice −10. Override them with Just variables such as
 `just default_cpu=2 default_nice=0 bench-record rds`. For comparisons, match the
-CPU, affinity, priority, compiler, and protocol.
+CPU, affinity, priority, compiler, and protocol. Keep the full suite and its
+call order when comparing throughput. The compilation context can change the
+generated integration code even when the integrator source is identical.
 
 ## Workload
 
@@ -51,18 +53,20 @@ Each configuration requires at least five monotonic seconds and 32 samples
 to converge. Check at sample 32 and every 16 samples after that once the minimum
 time is reached. Stop when both median interval endpoints are within 0.5% of
 the median, or at the 60-second cap. An in-progress sample finishes, and the cap
-triggers a final check at the actual sample count. Configuration elapsed time
+triggers a final check at the actual sample count. Allow 40–480 seconds for
+sampling the suite, plus any final-sample overrun. Configuration elapsed time
 includes setup, warmup, timed integration, destruction, and convergence checks.
 Final MAD calculation and output take place after sampling.
 
 The sequentially adjusted 95% median interval uses sorted sample values at
-one-based ranks `k` and `n+1-k`. The largest usable `k` satisfies
+one-based ranks `k` and `n+1-k`. The largest usable `k` in `1..floor(n/2)` satisfies
 `2 × Pr(Binomial(n, 0.5) ≤ k−1) ≤ 0.05 × 32 / ((n+31) × (n+32))`. These per-count
-error budgets sum to 0.05, including counts between scheduled checks. The
-coverage applies per configuration under approximately independent draws from
-a stable timing distribution. CPU frequency drift and serial correlation can
-affect the results. The interval does not account for systematic measurement
-error or provide simultaneous coverage across resolutions or commits.
+error budgets telescope to 0.05. Spending across all counts covers the
+data-dependent final look, which can fall between scheduled checkpoints. The
+bound also holds with ties. Coverage applies to repeated looks within one
+configuration under approximately independent draws from a stable timing
+distribution. CPU frequency drift and serial correlation can affect the results.
+Treat measured precision as conditional on the run's timing conditions.
 
 MAD is the unscaled median absolute deviation. The relative MAD shown in the
 console measures sample dispersion. A configuration that reaches the cap can
@@ -72,19 +76,23 @@ are available.
 ## History CSV
 
 The header in `history/rds.csv` defines column order. Each suite shares a UTC
-ISO 8601 start timestamp, full Git commit ID, lexicographically first exact tag
-at HEAD if present, and integer protocol version. Rows report logical
-dimensions, actual `dt`, the two step counts, sample count, elapsed seconds, and
-`true` or `false` convergence. MCUPS and P each have a median, absolute MAD, and
-two interval endpoints in their respective units. Float fields use 17
+ISO 8601 start timestamp captured before the build, full Git commit ID,
+lexicographically first exact tag at HEAD if present, and integer protocol
+version. Rows report logical dimensions, actual `dt`, the two step counts,
+sample count, elapsed seconds, and `true` or `false` convergence. MCUPS and P
+each have a median, absolute MAD, and two interval endpoints in their respective
+units. Float fields use 17
 significant digits. Missing tags and unavailable bounds are empty fields. The
 last columns contain the single-line `odin version`, CPU model, requested
 affinity specification, and applied nice value.
 
-Run one recording at a time. The recipe collects the complete suite, verifies
-the source revision and CSV header, and renames a temporary sibling file over
-the existing history. It preserves old bytes and allows multiple records at a
-single revision. The rename makes publication atomic during ordinary operation.
+Run one recording at a time. Odin writes the complete, CSV-escaped batch after
+all configurations finish. Just runs publication only after successful
+measurement. It verifies the source revision and matching CSV header, then
+renames a temporary sibling file over the existing history. The rename
+publishes the batch atomically, preserving old bytes and allowing repeated
+records at one revision.
+
 To cancel, interrupt the process group (for example, with Ctrl-C). Just 1.40
 can let sampling finish if only the launcher receives SIGTERM. In that case
 Just skips publication and can leave a CSV batch under the ignored
