@@ -17,9 +17,10 @@
 7. Run sim on the GPU?
 
 # IDEAS
+  !* visualize different functions of A/B (e.g. sqrt(B), log(A))
   !* title-card "DIFFUSION REACTION SYSTEMS" that surprisingly turns out to be simulation input and morphs/evolves
   !* time-varying, space-varying f/k or other parameters
-  !* random noise (vs. floating point error) (more life-like?)
+  !* random noise (vs. floating point error) (more organic/life-like?)
   !* side-by-side video/image of natural phenomena like mitosis/coral/etc
   !* systematic discovery of new phenomena?
   * liquid dnb atmoshperic 90's music, or deep drone music?

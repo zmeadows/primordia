@@ -59,6 +59,7 @@ ref_sim_sync :: proc(rsim: ^Reaction_Diffusion_Sim_Ref, sim: ^Reaction_Diffusion
 	rsim.k = f64(sim.k)
 }
 
+@(fast_math = {})
 ref_sim_integrate :: #force_inline proc "contextless" (rsim: ^Reaction_Diffusion_Sim_Ref, dt: f64) {
 	flatten :: #force_inline proc "contextless" (ix, iy, W, H: int) -> int {
 		return (iy %% H) * W + (ix %% W)

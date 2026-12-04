@@ -8,7 +8,6 @@ import rl "vendor:raylib"
 import "core:fmt"
 import "core:time"
 
-// TODO[@zmeadows][P0]: flush out presets
 // TODO[@zmeadows][P0]: begin benchmark/performance history (recorded numbers + git tags)
 
 // TODO[@zmeadows][P1]: keyboard shortcuts: clear, reset, pause, resume, screenshot
@@ -18,6 +17,7 @@ import "core:time"
 
 main :: proc() {
 	settings := rds.REACTION_DIFFUSION_SETTINGS_DEFAULT
+	settings.dims = .Square_384
 	sim: rds.Reaction_Diffusion_Sim = rds.sim_create(settings)
 	defer rds.sim_destroy(&sim)
 
@@ -38,8 +38,11 @@ main :: proc() {
 	}
 
 	rl.SetTraceLogLevel(.ERROR)
-	//rl.SetConfigFlags({.VSYNC_HINT})
-	rl.SetTargetFPS(0)
+	rl.SetConfigFlags({.VSYNC_HINT})
+
+	FPS: int = 60
+	FRAME_BUDGET := time.Duration(1. / f64(FPS) * 0.75 * f64(time.Second))
+	rl.SetTargetFPS(i32(FPS))
 
 	rl.InitWindow(WIN_DIMS[0], WIN_DIMS[1], "primordia")
 	defer rl.CloseWindow()
@@ -50,14 +53,17 @@ main :: proc() {
 	time_prev: time.Tick = time.tick_now()
 	time_start := time_prev
 	mcup: f64 = 0.
+	nframes := 0
 
 	for !rl.WindowShouldClose() {
 		time_now := time.tick_now()
-		frame_time := time.duration_seconds(time.tick_diff(time_prev, time_now))
 		time_prev = time_now
 
-		ncells := rds.sim_update(&sim, f32(frame_time))
-		mcup += 1e-6 * f64(ncells)
+		nsteps := rds.sim_update_budgeted(&sim, FRAME_BUDGET)
+		if nframes % 100 == 0 {
+			fmt.println(nsteps)
+		}
+		mcup += 1e-6 * f64(nsteps * sim.width * sim.height)
 
 		rl.UpdateTexture(texture, rds.sim_pixels(&sim))
 
@@ -65,6 +71,8 @@ main :: proc() {
 		rl.DrawTexturePro(texture, SIM_RECT, SCREEN_RECT, 0, 0, rl.WHITE)
 		rl.DrawFPS(10, 10)
 		rl.EndDrawing()
+
+		nframes += 1
 	}
 
 	time_elapsed_sec: f64 = time.duration_seconds(time.tick_since(time_start))

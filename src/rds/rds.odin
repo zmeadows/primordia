@@ -2,11 +2,10 @@ package rds
 
 @(require) import cmn "primordia:common"
 
-import "core:math"
 import "core:mem"
+import "core:time"
 
-MAX_DT: f32 : 1.0
-WALL_TIME_SF: f32 : MAX_DT * 3000
+MAX_DT: f32 : 1.
 
 Diffusion_Preset :: enum u8 {
 	Null,
@@ -194,17 +193,16 @@ sim_integrate :: #force_inline proc "contextless" (sim: ^Reaction_Diffusion_Sim,
 	sim.B, sim.B_next = sim.B_next, sim.B
 }
 
-// returns number of cells updated
-sim_update :: proc(sim: ^Reaction_Diffusion_Sim, dt_wall: f32) -> int {
-	sim_duration := WALL_TIME_SF * dt_wall
-	nsteps := int(math.ceil(sim_duration / MAX_DT))
-	dt_sim := sim_duration / f32(nsteps)
+sim_update_budgeted :: proc(sim: ^Reaction_Diffusion_Sim, budget: time.Duration) -> int {
+	start := time.tick_now()
+	steps := 0
 
-	for _ in 0 ..< nsteps {
-		sim_integrate(sim, dt_sim)
+	for time.tick_since(start) < budget {
+		sim_integrate(sim, MAX_DT)
+		steps += 1
 	}
 
-	return nsteps * sim.width * sim.height
+	return steps
 }
 
 sim_pixels :: proc(sim: ^Reaction_Diffusion_Sim) -> [^]f32 {

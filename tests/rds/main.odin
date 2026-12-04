@@ -9,7 +9,7 @@ import "core:math/rand"
 import "core:slice"
 import "core:testing"
 
-TEST_DT :: 0.5
+TEST_DT :: f64(rds.MAX_DT)
 
 @(test)
 homogeneous_trivial :: proc(t: ^testing.T) {
