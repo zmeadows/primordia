@@ -25,7 +25,8 @@ export default_nice := "-10"
 # Target sampling frequency in Hz; override with e.g. just profile_freq=999 run-profile.
 export profile_freq := "499"
 
-# Build without scheduling restrictions, then run the optimized application (default recipe).
+# Build the optimized application without scheduling restrictions (default recipe).
+# Apply affinity and priority when running it.
 run *extra:
     mkdir -p build
     odin build src/program {{common_flags}} {{release_flags}} -out:build/primordia "$@"
@@ -46,7 +47,7 @@ run-profile *extra:
         rm -f -- perf.data perf.data.old && \
         exec perf record --event cycles:u --freq "$profile_freq" --call-graph dwarf --output perf.data -- build/primordia-profile
 
-# Run an optimized simulation benchmark, e.g. `just bench rds`.
+# Run an exploratory benchmark, e.g. `just bench rds`, with optional compiler flags.
 # Add future benchmark packages under benchmarks/<simulation>/; no recipe changes needed.
 # Compile without scheduling restrictions; apply affinity and priority only at execution.
 bench simulation *extra:
@@ -54,6 +55,72 @@ bench simulation *extra:
     simulation="$1"; shift; odin build "benchmarks/$simulation" {{common_flags}} {{release_flags}} "-out:build/benchmarks/$simulation" "$@"
     @renice --priority "$default_nice" -p "$$" >/dev/null && \
         exec taskset -c "$default_cpu" "build/benchmarks/$1"
+
+# Record a Git-associated RDS suite with the standard release flags and scheduling.
+bench-record simulation:
+    #!/bin/sh
+    set -eu
+    export LC_ALL=C
+
+    die() {
+        printf '%s\n' "$*" >&2
+        exit 1
+    }
+
+    [ "$1" = rds ] || die 'Only `just bench-record rds` is supported.'
+    root=$(git rev-parse --show-toplevel)
+    cd "$root"
+    history=benchmarks/history/rds.csv
+
+    require_clean_source() {
+        status=$(git status --porcelain=v1 --untracked-files=all --no-renames -- . ":(exclude,top,literal)$history")
+        [ -z "$status" ] || die "Benchmark recording requires a clean source tree. Changed paths:
+    $status"
+    }
+
+    require_clean_source
+    [ -f "$history" ] || die "Benchmark history file is missing or invalid: $history"
+    commit=$(git rev-parse --verify HEAD)
+    tags=$(git tag --points-at "$commit" --sort=refname)
+    tag=$(printf '%s\n' "$tags" | head -n 1)
+    compiler=$(odin version)
+    compiler=$(printf '%s' "$compiler" | tr '\r\n' '  ')
+    cpu=$(awk '/^model name[[:space:]]*:/ { sub(/^[^:]*:[[:space:]]*/, ""); print; exit }' /proc/cpuinfo)
+    [ -n "$compiler" ] && [ -n "$cpu" ] || die 'Could not determine the Odin version or CPU model.'
+    timestamp=$(date -u '+%Y-%m-%dT%H:%M:%S.%NZ')
+
+    mkdir -p build/benchmarks
+    odin build benchmarks/rds {{common_flags}} {{release_flags}} -out:build/benchmarks/rds
+
+    batch= pending=
+    trap 'rm -f -- "$batch" "$pending"' EXIT
+    trap 'die "Benchmark recording interrupted."' HUP INT TERM
+    batch=$(mktemp build/benchmarks/rds-batch.XXXXXXXX)
+
+    renice --priority "$default_nice" -p "$$" >/dev/null
+    nice=$(ps -o ni= -p "$$")
+    taskset -c "$default_cpu" build/benchmarks/rds --record \
+        "$batch" "$timestamp" "$commit" "$tag" "$compiler" "$cpu" "$default_cpu" "$nice"
+
+    [ "$(wc -l < "$batch")" -eq 9 ] || die 'Benchmark CSV batch is incomplete.'
+    batch_header=$(head -n 1 -- "$batch")
+    history_header=$(head -n 1 -- "$history")
+    [ "$history_header" = "$batch_header" ] || die "Benchmark CSV header mismatch: $history"
+    require_clean_source
+    [ "$(git rev-parse --verify HEAD)" = "$commit" ] || die 'Git HEAD changed during benchmark recording.'
+
+    pending=$(mktemp "${history}.XXXXXXXX")
+    last_byte=$(tail -c 1 -- "$history")
+    {
+        cat -- "$history"
+        if [ -n "$last_byte" ]; then
+            printf '\n'
+        fi
+        tail -n +2 -- "$batch"
+    } > "$pending"
+    chmod --reference="$history" "$pending"
+    mv -fT -- "$pending" "$history"
+    printf 'Recorded RDS benchmark suite in %s at %s%s\n' "$history" "$commit" "${tag:+ ($tag)}"
 
 # Run a simulation's optimized, safety-checked tests, e.g. `just test rds`.
 # Add future test packages under tests/<simulation>/; no recipe changes needed.

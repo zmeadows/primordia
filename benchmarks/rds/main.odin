@@ -5,12 +5,11 @@ import "primordia:rds"
 
 import "core:fmt"
 import "core:math"
+import "core:os"
 import "core:reflect"
 import "core:time"
 
 // TODO[@zmeadows][P0]: switch profiler to run benchmark executable (just profile then takes sim arg)
-
-// TODO[@zmeadows][P1]: Add a way to cache/compare against some history/baseline of benchmark results
 
 BENCH_MIN_SECONDS :: 5.0
 BENCH_MAX_SECONDS :: 60.0
@@ -171,12 +170,18 @@ report :: proc(dims: cmn.Grid_Dimensions, result: Benchmark_Result) {
 }
 
 main :: proc() {
-	benchmark(.Square_32, 2048, 8192)
-	benchmark(.Square_64, 512, 2048)
-	benchmark(.Square_256, 32, 128)
-	benchmark(.Square_384, 16, 64)
-	benchmark(.Square_960, 4, 12)
-	benchmark(.Square_1536, 2, 5)
-	benchmark(.Landscape_2048, 2, 5)
-	benchmark(.Landscape_3840, 1, 2)
+	record := parse_record_options(os.args)
+	results: [8]Benchmark_Result
+	results[0] = benchmark(.Square_32, 2048, 8192)
+	results[1] = benchmark(.Square_64, 512, 2048)
+	results[2] = benchmark(.Square_256, 32, 128)
+	results[3] = benchmark(.Square_384, 16, 64)
+	results[4] = benchmark(.Square_960, 4, 12)
+	results[5] = benchmark(.Square_1536, 2, 5)
+	results[6] = benchmark(.Landscape_2048, 2, 5)
+	results[7] = benchmark(.Landscape_3840, 1, 2)
+
+	if record.path != "" {
+		write_batch(record, results[:])
+	}
 }

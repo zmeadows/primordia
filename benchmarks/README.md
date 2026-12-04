@@ -1,0 +1,91 @@
+# RDS benchmark protocol v1
+
+```sh
+just bench rds
+just bench rds <additional Odin compiler flags>
+just bench-record rds
+```
+
+`bench` prints the suite and accepts extra Odin compiler flags. `bench-record`
+prints the same statistics and appends one eight-row suite to
+`benchmarks/history/rds.csv`. Recording uses the fixed release flags and a clean
+Git source tree. Staged, unstaged, and untracked non-ignored changes are checked
+before the build and after the run. The exact history CSV may have local changes.
+
+Both commands use `ODIN_CLANG_PATH=/usr/bin/clang-22` and compile with
+`-collection:primordia=src -microarch:native -strict-style -vet -vet-cast -vet-tabs -vet-using-param -warnings-as-errors -o:speed -no-bounds-check -no-type-assert -disable-assert`.
+The build runs before `renice` and `taskset` apply the execution settings. The
+defaults are logical CPU 2 and nice −10. Override them with Just variables such as
+`just default_cpu=2 default_nice=0 bench-record rds`. For comparisons, match the
+CPU, affinity, priority, compiler, and protocol.
+
+## Workload
+
+Each sample creates a fresh production `f32` simulation with `.A_Double`,
+`.Coral`, and the deterministic `.Boundary_Seeds` initializer. The simulation
+uses a periodic nine-point Mehrstellen stencil, forward Euler at `rds.MAX_DT`
+(currently 1), and the common package's FTZ/DAZ initialization. Only the timed
+steps enter the throughput measurement.
+
+| Preset | Logical grid | Warmup steps | Timed steps |
+| --- | ---: | ---: | ---: |
+| Square_32 | 32×32 | 2048 | 8192 |
+| Square_64 | 64×64 | 512 | 2048 |
+| Square_256 | 256×256 | 32 | 128 |
+| Square_384 | 384×384 | 16 | 64 |
+| Square_960 | 960×960 | 4 | 12 |
+| Square_1536 | 1536×1536 | 2 | 5 |
+| Landscape_2048 | 2048×1152 | 2 | 5 |
+| Landscape_3840 | 3840×2160 | 1 | 2 |
+
+For a sample taking `t` seconds to integrate `S` steps on a `W × H` grid,
+`MCUPS = 1e-6 × W × H × S / t`. A logical cell update advances both species by
+one complete step. `P = S × dt / t` measures simulation-time units per wall-clock
+second. Fixed `dt` makes every P statistic the corresponding MCUPS statistic
+scaled by `1e6 × dt / (W × H)`. When comparing different step sizes or methods,
+interpret P alongside numerical accuracy and the work performed per step.
+
+## Stopping and uncertainty
+
+Each configuration requires at least five monotonic seconds and 32 samples
+to converge. Check at sample 32 and every 16 samples after that once the minimum
+time is reached. Stop when both median interval endpoints are within 0.5% of
+the median, or at the 60-second cap. An in-progress sample finishes, and the cap
+triggers a final check at the actual sample count. Configuration elapsed time
+includes setup, warmup, timed integration, destruction, and convergence checks.
+Final MAD calculation and output take place after sampling.
+
+The sequentially adjusted 95% median interval uses sorted sample values at
+one-based ranks `k` and `n+1-k`. The largest usable `k` satisfies
+`2 × Pr(Binomial(n, 0.5) ≤ k−1) ≤ 0.05 × 32 / ((n+31) × (n+32))`. These per-count
+error budgets sum to 0.05, including counts between scheduled checks. The
+coverage applies per configuration under approximately independent draws from
+a stable timing distribution. CPU frequency drift and serial correlation can
+affect the results. The interval does not account for systematic measurement
+error or provide simultaneous coverage across resolutions or commits.
+
+MAD is the unscaled median absolute deviation. The relative MAD shown in the
+console measures sample dispersion. A configuration that reaches the cap can
+still be recorded. Its row includes the achieved interval when finite bounds
+are available.
+
+## History CSV
+
+The header in `history/rds.csv` defines column order. Each suite shares a UTC
+ISO 8601 start timestamp, full Git commit ID, lexicographically first exact tag
+at HEAD if present, and integer protocol version. Rows report logical
+dimensions, actual `dt`, the two step counts, sample count, elapsed seconds, and
+`true` or `false` convergence. MCUPS and P each have a median, absolute MAD, and
+two interval endpoints in their respective units. Float fields use 17
+significant digits. Missing tags and unavailable bounds are empty fields. The
+last columns contain the single-line `odin version`, CPU model, requested
+affinity specification, and applied nice value.
+
+Run one recording at a time. The recipe collects the complete suite, verifies
+the source revision and CSV header, and renames a temporary sibling file over
+the existing history. It preserves old bytes and allows multiple records at a
+single revision. The rename makes publication atomic during ordinary operation.
+Power-loss durability is unspecified. Keep the CSV tracked and commit results
+when desired. Increment the protocol version when the measurement methodology
+changes materially. Integrator optimizations within the same measurement
+contract use the existing version.

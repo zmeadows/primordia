@@ -1,0 +1,1 @@
+timestamp_utc,git_commit,git_tag,protocol_version,width,height,dt,warmup_steps,bench_steps,samples,elapsed_sec,converged,mcups_median,mcups_mad,mcups_ci_lower,mcups_ci_upper,p_median,p_mad,p_ci_lower,p_ci_upper,compiler_version,cpu,cpu_affinity,nice
