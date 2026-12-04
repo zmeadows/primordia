@@ -85,6 +85,10 @@ Run one recording at a time. The recipe collects the complete suite, verifies
 the source revision and CSV header, and renames a temporary sibling file over
 the existing history. It preserves old bytes and allows multiple records at a
 single revision. The rename makes publication atomic during ordinary operation.
+To cancel, interrupt the process group (for example, with Ctrl-C). Just 1.40
+can let sampling finish if only the launcher receives SIGTERM. In that case
+Just skips publication and can leave a CSV batch under the ignored
+`build/benchmarks` directory. `just clean` removes build artifacts.
 Power-loss durability is unspecified. Keep the CSV tracked and commit results
 when desired. Increment the protocol version when the measurement methodology
 changes materially. Integrator optimizations within the same measurement

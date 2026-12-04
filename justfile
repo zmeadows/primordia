@@ -57,7 +57,7 @@ bench simulation *extra:
         exec taskset -c "$default_cpu" "build/benchmarks/$1"
 
 # Record a Git-associated RDS suite with the standard release flags and scheduling.
-bench-record simulation:
+bench-record simulation: && _publish-rds-record
     #!/bin/sh
     set -eu
     export LC_ALL=C
@@ -72,13 +72,9 @@ bench-record simulation:
     cd "$root"
     history=benchmarks/history/rds.csv
 
-    require_clean_source() {
-        status=$(git status --porcelain=v1 --untracked-files=all --no-renames -- . ":(exclude,top,literal)$history")
-        [ -z "$status" ] || die "Benchmark recording requires a clean source tree. Changed paths:
+    status=$(git status --porcelain=v1 --untracked-files=all --no-renames -- . ":(exclude,top,literal)$history")
+    [ -z "$status" ] || die "Benchmark recording requires a clean source tree. Changed paths:
     $status"
-    }
-
-    require_clean_source
     [ -f "$history" ] || die "Benchmark history file is missing or invalid: $history"
     commit=$(git rev-parse --verify HEAD)
     tags=$(git tag --points-at "$commit" --sort=refname)
@@ -90,23 +86,53 @@ bench-record simulation:
     timestamp=$(date -u '+%Y-%m-%dT%H:%M:%S.%NZ')
 
     mkdir -p build/benchmarks
-    odin build benchmarks/rds {{common_flags}} {{release_flags}} -out:build/benchmarks/rds
+    batch=build/benchmarks/rds-batch.{{just_pid()}}
+    binary="$batch.bin"
+    (set -C; : > "$batch") || die "Could not reserve benchmark CSV batch: $batch"
+    trap 'rm -f -- "$batch" "$binary"' EXIT
+    trap 'die "Benchmark recording interrupted."' HUP INT QUIT TERM
 
-    batch= pending=
-    trap 'rm -f -- "$batch" "$pending"' EXIT
-    trap 'die "Benchmark recording interrupted."' HUP INT TERM
-    batch=$(mktemp build/benchmarks/rds-batch.XXXXXXXX)
-
+    odin build benchmarks/rds {{common_flags}} {{release_flags}} "-out:$binary"
     renice --priority "$default_nice" -p "$$" >/dev/null
     nice=$(ps -o ni= -p "$$")
-    taskset -c "$default_cpu" build/benchmarks/rds --record \
+    printf 'Measuring RDS for %s at %s%s\n' "$history" "$commit" "${tag:+ ($tag)}"
+    taskset -c "$default_cpu" "$binary" --record \
         "$batch" "$timestamp" "$commit" "$tag" "$compiler" "$cpu" "$default_cpu" "$nice"
+    rm -f -- "$binary"
+    trap - EXIT
+
+# Just skips this step if the measurement recipe fails or Just is interrupted.
+[private]
+_publish-rds-record:
+    #!/bin/sh
+    set -eu
+    export LC_ALL=C
+
+    die() {
+        printf '%s\n' "$*" >&2
+        exit 1
+    }
+
+    root=$(git rev-parse --show-toplevel)
+    cd "$root"
+    history=benchmarks/history/rds.csv
+    batch=build/benchmarks/rds-batch.{{just_pid()}}
+    pending=''
+    trap 'rm -f -- "$batch" "$pending"' EXIT
+    trap 'die "Benchmark recording interrupted."' HUP INT QUIT TERM
 
     [ "$(wc -l < "$batch")" -eq 9 ] || die 'Benchmark CSV batch is incomplete.'
-    batch_header=$(head -n 1 -- "$batch")
+    {
+        IFS= read -r batch_header
+        # The timestamp and commit fields never require CSV quoting.
+        IFS=, read -r timestamp commit rest
+    } < "$batch"
     history_header=$(head -n 1 -- "$history")
     [ "$history_header" = "$batch_header" ] || die "Benchmark CSV header mismatch: $history"
-    require_clean_source
+
+    status=$(git status --porcelain=v1 --untracked-files=all --no-renames -- . ":(exclude,top,literal)$history")
+    [ -z "$status" ] || die "Benchmark recording requires a clean source tree. Changed paths:
+    $status"
     [ "$(git rev-parse --verify HEAD)" = "$commit" ] || die 'Git HEAD changed during benchmark recording.'
 
     pending=$(mktemp "${history}.XXXXXXXX")
@@ -120,7 +146,7 @@ bench-record simulation:
     } > "$pending"
     chmod --reference="$history" "$pending"
     mv -fT -- "$pending" "$history"
-    printf 'Recorded RDS benchmark suite in %s at %s%s\n' "$history" "$commit" "${tag:+ ($tag)}"
+    printf 'Recorded RDS benchmark suite in %s at %s\n' "$history" "$commit"
 
 # Run a simulation's optimized, safety-checked tests, e.g. `just test rds`.
 # Add future test packages under tests/<simulation>/; no recipe changes needed.
