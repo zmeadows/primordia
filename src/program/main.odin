@@ -9,11 +9,8 @@ import "core:fmt"
 import "core:time"
 
 // TODO[@zmeadows][P0]: begin benchmark/performance history (recorded numbers + git tags)
-
 // TODO[@zmeadows][P1]: keyboard shortcuts: clear, reset, pause, resume, screenshot
-
 // TODO[@zmeadows][P2]: separate render vs sim threads
-
 
 main :: proc() {
 	settings := rds.REACTION_DIFFUSION_SETTINGS_DEFAULT

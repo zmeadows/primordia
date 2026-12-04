@@ -11,6 +11,13 @@ import "core:testing"
 
 TEST_DT :: f64(rds.MAX_DT)
 
+// TODO[@zmeadows][P0]: hard-core default testing preset (don't use application default)
+// TODO[@zmeadows][P1]: B-only diffusion: Your analytical diffusion test only exercises diffusion of A. A configuration with A identically zero and feed and kill disabled would isolate diffusion of B.
+// TODO[@zmeadows][P1]: Corner impulse: An independently calculated one-step result from a single perturbed corner cell would directly validate periodic wrapping and stencil weights.
+// TODO[@zmeadows][P1]: Production equilibrium and conservation: Currently, the analytical tests directly validate only the reference implementation. Checking these properties independently in the production implementation would help detect systematic numerical drift.
+// TODO[@zmeadows][P1]: Longer integration comparison: Keep the current 200-step comparisons, but optionally run a longer comparison of several thousand steps. Do not require close pointwise agreement indefinitely for sensitive nonlinear configurations.
+// TODO[@zmeadows][P2]: Run test suite in standard release mode as well, to catch issues in fully optimized builds
+
 @(test)
 homogeneous_trivial :: proc(t: ^testing.T) {
 	NSTEPS :: 200

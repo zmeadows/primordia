@@ -5,6 +5,8 @@ package rds
 import "core:mem"
 import "core:time"
 
+// TODO[@zmeadows][P0]: separate logical sim state from pixel array storage
+
 MAX_DT: f32 : 1.
 
 Diffusion_Preset :: enum u8 {
@@ -87,6 +89,7 @@ extract_feed_kill_rates :: proc "contextless" (rates: Feed_Kill_Rates) -> [2]f32
 	unreachable()
 }
 
+// TODO[@zmeadows][P0]: validate explicit inputs when given, replace invalid inputs with known good defaults
 Reaction_Diffusion_Settings :: struct #all_or_none {
 	diffusion: Diffusion_Parameters,
 	fk:        Feed_Kill_Rates,
@@ -119,7 +122,9 @@ sim_create :: proc(
 
 	alloc_f32_array :: proc(n: int) -> []f32 {
 		data, err := mem.make_aligned([]f32, n, 64)
-		assert(err == .None)
+		if err != .None {
+			panic("out of memory.")
+		}
 		return data
 	}
 

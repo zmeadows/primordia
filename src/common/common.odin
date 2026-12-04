@@ -1,5 +1,7 @@
 package common
 
+// TODO[@zmeadows][P0]: separate render package from common (no raylib/graphics in common)
+
 import rl "vendor:raylib"
 import rlgl "vendor:raylib/rlgl"
 
@@ -46,6 +48,7 @@ Grid_Dimensions :: enum {
 	Landscape_3840,
 }
 
+// TODO[@zmeadows][P1]: need careful SIMD rules/consideration (especially w/ halo cells, alternate strides, etc)
 extract_dimensions :: proc(res: Grid_Dimensions) -> [2]int {
 	@(static, rodata)
 	RESOLUTION_DIMENSIONS := [Grid_Dimensions][2]int {

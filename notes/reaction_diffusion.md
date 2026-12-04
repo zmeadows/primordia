@@ -23,6 +23,7 @@
   !* random noise (vs. floating point error) (more organic/life-like?)
   !* side-by-side video/image of natural phenomena like mitosis/coral/etc
   !* systematic discovery of new phenomena?
+  * choose timestep based on sim input parameters?
   * liquid dnb atmoshperic 90's music, or deep drone music?
   * Quick montage of cool effects/animations/whatever (sync'd to dnb music)
   * quick explanation of math (including history)
