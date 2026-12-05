@@ -176,23 +176,22 @@ sim_destroy :: proc(sim: ^Reaction_Diffusion_Sim) {
 
 @(fast_math = {.Allow_Reassoc, .Allow_Contract, .Allow_Reciprocal, .No_Signed_Zeros})
 sim_integrate :: #force_no_inline proc "contextless" (sim: ^Reaction_Diffusion_Sim, dt: f32) {
-	// TODO[@zmeadows][P0]: first optimization: weighted difference method from ref impl
 	mehrstellen_stencil :: #force_inline proc "contextless" (M: []f32, i, ix, iy, W, H: int) -> f32 {
-		L: f32 = 0.
+		C := M[i]
 
-		L += 5e-2 * M[cmn.flatten(ix - 1, iy - 1, W, H)]
-		L += 0.2 * M[cmn.flatten(ix, iy - 1, W, H)]
-		L += 5e-2 * M[cmn.flatten(ix + 1, iy - 1, W, H)]
+		axial :=
+			(M[cmn.flatten(ix, iy - 1, W, H)] - C) +
+			(M[cmn.flatten(ix - 1, iy, W, H)] - C) +
+			(M[cmn.flatten(ix + 1, iy, W, H)] - C) +
+			(M[cmn.flatten(ix, iy + 1, W, H)] - C)
 
-		L += 0.2 * M[cmn.flatten(ix - 1, iy, W, H)]
-		L += -1 * M[i]
-		L += 0.2 * M[cmn.flatten(ix + 1, iy, W, H)]
+		diagonal :=
+			(M[cmn.flatten(ix - 1, iy - 1, W, H)] - C) +
+			(M[cmn.flatten(ix + 1, iy - 1, W, H)] - C) +
+			(M[cmn.flatten(ix - 1, iy + 1, W, H)] - C) +
+			(M[cmn.flatten(ix + 1, iy + 1, W, H)] - C)
 
-		L += 5e-2 * M[cmn.flatten(ix - 1, iy + 1, W, H)]
-		L += 0.2 * M[cmn.flatten(ix, iy + 1, W, H)]
-		L += 5e-2 * M[cmn.flatten(ix + 1, iy + 1, W, H)]
-
-		return L
+		return 0.2 * axial + 0.05 * diagonal
 	}
 
 	W := sim.width
