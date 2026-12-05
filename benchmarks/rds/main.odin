@@ -9,6 +9,8 @@ import "core:os"
 import "core:reflect"
 import "core:time"
 
+import "base:intrinsics"
+
 // Total sampling target for the quick suite, in seconds. Reference timing is independent.
 QUICK_BENCH_SECONDS :: 20.0
 QUICK_MIN_SAMPLES :: 8
@@ -17,7 +19,7 @@ BENCH_MIN_SECONDS :: 5.0
 BENCH_MAX_SECONDS :: 200.0
 BENCH_MIN_SAMPLES :: 32
 BENCH_CONFIDENCE :: 0.95
-BENCH_REL_PRECISION :: 0.005
+BENCH_REL_PRECISION :: 0.001
 BENCH_CHECK_EVERY :: 16
 
 BENCH_SIM_SETTINGS :: rds.Reaction_Diffusion_Settings {
@@ -83,6 +85,18 @@ median_interval_rank :: proc(n: int) -> (k: int) {
 	return
 }
 
+consume_sim_state :: proc(sim: ^rds.Reaction_Diffusion_Sim) {
+	@(static) sink: f64
+	checksum: f64
+
+	for i in 0 ..< sim.width * sim.height {
+		cell := rds.sim_get_cell_flat(sim, i)
+		checksum += f64(cell.A) + f64(cell.B)
+	}
+
+	intrinsics.volatile_store(&sink, checksum)
+}
+
 benchmark :: #force_inline proc(
 	dims: cmn.Grid_Dimensions,
 	warmup_steps, bench_steps: int,
@@ -112,6 +126,8 @@ benchmark :: #force_inline proc(
 			rds.sim_integrate(&sim, rds.MAX_DT)
 		}
 		iter_duration := time.tick_since(iter_time_start)
+
+		consume_sim_state(&sim)
 		result.width, result.height = sim.width, sim.height
 		rds.sim_destroy(&sim)
 
