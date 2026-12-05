@@ -134,3 +134,5 @@ The agent may freely create and run temporary tests, scripts, diagnostic program
 ## Before completing a change
 
 Review the result for unnecessary abstractions, indirection, state, defensive complexity, and incidental changes. Check that the code follows the surrounding human-written style, that relevant validation has been performed where possible, and that temporary artifacts have been removed. Report material assumptions, tradeoffs, and unverified behavior. When in doubt, prefer the simpler design that satisfies the actual requirement.
+
+When creating a Git commit, follow the repository's Conventional Commits style. Use an unscoped `<type>: <summary>` subject with a concise summary that starts with a lowercase imperative verb. Match the type to the change, as in `fix: publish benchmark history after the measurement recipe`.
