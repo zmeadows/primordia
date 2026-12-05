@@ -51,12 +51,36 @@ Treat requirements expressed as "must", "do not", or "require approval" as bindi
 
 ## Comments and documentation
 
-- Document non-obvious intent, mathematical assumptions, invariants, ownership requirements, numerical behavior, and consequential design or performance decisions.
-- Describe important interface contracts that a caller cannot reasonably infer from the signature alone.
-- Explain why a decision was made when that information would otherwise be lost. Do not narrate obvious statements or translate code into English.
-- Prefer simplifying an unnecessarily complicated implementation over adding comments to explain it.
-- Avoid boilerplate documentation, redundant descriptions, speculative TODO lists, and commentary that adds no useful information.
-- Keep relevant existing comments and documentation accurate when modifying the associated code. Preserve user-authored TODOs unless they have been resolved or the user approves their removal.
+| Location | Responsibility |
+| --- | --- |
+| `AGENTS.md` | How agents should work |
+| Source code | What the software does |
+| Source comments | Why local implementation decisions exist |
+| `README.md` | How humans use the software |
+| `.agents/` | Engineering knowledge not readily recoverable elsewhere |
+| Git history | How and when the software changed |
+
+Source code is authoritative for current behavior. Inspect the relevant implementation and investigate discrepancies before changing code or prose. Supplemental docs must never become a parallel specification.
+
+Documentation carries a lifetime maintenance cost. Keep a document only when it serves a concrete purpose better than readable code, a local comment, or existing documentation.
+
+### Source comments
+
+Keep non-obvious intent, mathematical assumptions, invariants, ownership requirements, numerical behavior, consequential decisions, and important interface contracts near the code they concern. Explain the rationale and keep it accurate. Avoid restating the code, and simplify unnecessary complexity before commenting on it. Preserve user-authored TODOs unless resolved or approved for removal.
+
+### Human-facing documentation
+
+Keep READMEs exceptionally concise. Assume a technically competent maintainer with access to the source. Cover usage, essential concepts, important constraints, and non-obvious operational requirements. Point to configuration at its source. Omit walkthroughs, exhaustive feature lists, file inventories, and redundant tables. Add prose only when usage calls for it, and remove redundant or obsolete material when updating docs.
+
+### Persistent agent knowledge
+
+Keep concise, consolidated engineering knowledge by topic in the Git-tracked `.agents/` directory at the repository root. Consult relevant notes and verify claims about current behavior against the implementation.
+
+Retain consequential rationale that does not fit in local comments, costly experimental findings, subtle failure modes, tooling limitations, and approaches whose reinvestigation would waste substantial effort. Distinguish observations from hypotheses and prune obsolete material. Omit source summaries, duplicated user docs, routine change reports, speculative designs, and exhaustive subsystem coverage. A topic needs a file only when there is knowledge worth retaining.
+
+### Temporary documentation
+
+Treat plans, progress logs, investigation notes, and validation reports as temporary. Before finishing, keep only enduring findings and remove agent-created temporary docs. Use final responses and Git history for routine summaries. Preserve user-authored documents and notes unless the user authorizes changes.
 
 ## Correctness, invariants, and error handling
 
