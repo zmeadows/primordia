@@ -16,7 +16,7 @@ QUICK_BENCH_SECONDS :: 20.0
 QUICK_MIN_SAMPLES :: 8
 
 BENCH_MIN_SECONDS :: 5.0
-BENCH_MAX_SECONDS :: 60.0
+BENCH_MAX_SECONDS :: 200.0
 BENCH_MIN_SAMPLES :: 32
 BENCH_CONFIDENCE :: 0.95
 BENCH_REL_PRECISION :: 0.005
@@ -201,7 +201,9 @@ report_quick :: proc(dims: cmn.Grid_Dimensions, result: Benchmark_Result, quick:
 			}
 		}
 		if delta_text == "N/A" && !quick.warned {
-			fmt.eprintln("Warning: N/A deltas indicate missing, duplicate, invalid, or incompatible reference grid data.")
+			fmt.eprintln(
+				"Warning: N/A deltas indicate missing, duplicate, invalid, or incompatible reference grid data.",
+			)
 			quick.warned = true
 		}
 	}
@@ -214,7 +216,12 @@ report_quick :: proc(dims: cmn.Grid_Dimensions, result: Benchmark_Result, quick:
 	}
 	fmt.printfln(
 		"%-16s %8.2f ± %6.2f MCUPS  %s%8s%s",
-		reflect.enum_string(dims), result.mcups.median, result.mcups.mad, color, delta_text, reset,
+		reflect.enum_string(dims),
+		result.mcups.median,
+		result.mcups.mad,
+		color,
+		delta_text,
+		reset,
 	)
 }
 
@@ -255,9 +262,9 @@ main :: proc() {
 		quick_settings = {
 			seconds_per_grid = QUICK_BENCH_SECONDS / len(results),
 			reference_rows   = read_reference(),
-			color            = os.is_tty(os.stdout) &&
-				os.get_env("NO_COLOR", context.temp_allocator) == "" &&
-				os.get_env("TERM", context.temp_allocator) != "dumb",
+			color            = os.is_tty(
+				os.stdout,
+			) && os.get_env("NO_COLOR", context.temp_allocator) == "" && os.get_env("TERM", context.temp_allocator) != "dumb",
 		}
 		quick = &quick_settings
 	}

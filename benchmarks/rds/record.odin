@@ -9,7 +9,10 @@ import "core:strconv"
 import "core:strings"
 import sysinfo "core:sys/info"
 
+// Increment when the measurement methodology changes materially,
+// not for integrator optimizations under the same measurement contract.
 PROTOCOL_VERSION :: 1
+
 CSV_HEADER :: "timestamp_utc,git_commit,git_tag,protocol_version,width,height,dt,warmup_steps,bench_steps,samples,elapsed_sec,converged,mcups_median,mcups_mad,mcups_ci_lower,mcups_ci_upper,p_median,p_mad,p_ci_lower,p_ci_upper,compiler_version,cpu,cpu_affinity,nice\n"
 
 // Quick comparisons only use these columns, after validating CSV_HEADER.
@@ -24,7 +27,7 @@ Column :: enum {
 	Warmup_Steps,
 	Bench_Steps,
 	MCUPS_Median = 12,
-	Compiler     = 20,
+	Compiler = 20,
 	CPU,
 	Affinity,
 	Nice,
@@ -132,12 +135,17 @@ read_reference :: proc() -> [][]string {
 	}
 	process, _ := os.process_info(os.get_pid(), {.Priority}, context.allocator)
 	defer os.free_process_info(process, context.allocator)
-	if !compiler_matches || cpu != sysinfo.cpu_name() ||
+	if !compiler_matches ||
+	   cpu != sysinfo.cpu_name() ||
 	   affinity != os.get_env("default_cpu", context.allocator) ||
-	   .Priority not_in process.fields || nice != process.priority {
+	   .Priority not_in process.fields ||
+	   nice != process.priority {
 		fmt.eprintfln(
 			"Warning: reference environment differs or could not be verified (%s, %s, affinity %s, nice %d).",
-			compiler, cpu, affinity, nice,
+			compiler,
+			cpu,
+			affinity,
+			nice,
 		)
 	}
 	return latest
@@ -167,8 +175,15 @@ reference_median :: proc(rows: [][]string, result: Benchmark_Result) -> f64 {
 	warmup, warmup_ok := strconv.parse_int(match[Column.Warmup_Steps], 10)
 	steps, steps_ok := strconv.parse_int(match[Column.Bench_Steps], 10)
 	median, median_ok := strconv.parse_f64(match[Column.MCUPS_Median])
-	if dt_ok && dt == result.dt && warmup_ok && warmup == result.warmup_steps &&
-	   steps_ok && steps == result.bench_steps && median_ok && median > 0 && median <= math.F64_MAX {
+	if dt_ok &&
+	   dt == result.dt &&
+	   warmup_ok &&
+	   warmup == result.warmup_steps &&
+	   steps_ok &&
+	   steps == result.bench_steps &&
+	   median_ok &&
+	   median > 0 &&
+	   median <= math.F64_MAX {
 		return median
 	}
 	return 0
