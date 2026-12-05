@@ -9,8 +9,6 @@ import "core:os"
 import "core:reflect"
 import "core:time"
 
-// TODO[@zmeadows][P0]: switch profiler to run benchmark executable (just profile then takes sim arg)
-
 // Total sampling target for the quick suite, in seconds. Reference timing is independent.
 QUICK_BENCH_SECONDS :: 20.0
 QUICK_MIN_SAMPLES :: 8

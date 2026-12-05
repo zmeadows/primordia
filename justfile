@@ -22,7 +22,7 @@ test_flags := optimized_flags + " -define:ODIN_TEST_LOG_LEVEL=info -define:ODIN_
 export default_cpu := "2"
 export default_nice := "-10"
 
-# Target sampling frequency in Hz; override with e.g. just profile_freq=999 run-profile.
+# Target sampling frequency in Hz; override with e.g. just profile_freq=999 profile rds.
 export profile_freq := "499"
 
 # Build the optimized application without scheduling restrictions (default recipe).
@@ -37,15 +37,16 @@ run *extra:
 run-debug *extra:
     odin run src/program {{common_flags}} {{debug_flags}} "$@"
 
-# Run the optimized application under perf with userspace cycle sampling and DWARF stacks.
-# Only the latest recording is retained; exit the application normally to finish recording.
-run-profile *extra:
-    mkdir -p build
-    odin build src/program {{common_flags}} {{profile_flags}} -out:build/primordia-profile "$@"
+# Profile an exploratory benchmark using userspace cycle sampling and DWARF stacks.
+# Only the latest recording is retained.
+profile simulation *extra:
+    @mkdir -p build/benchmarks
+    @simulation="$1"; shift; \
+        odin build "benchmarks/$simulation" {{common_flags}} {{profile_flags}} "-out:build/benchmarks/$simulation-profile" "$@"
     @renice --priority "$default_nice" -p "$$" >/dev/null && \
         taskset -pc "$default_cpu" "$$" >/dev/null && \
         rm -f -- perf.data perf.data.old && \
-        exec perf record --event cycles:u --freq "$profile_freq" --call-graph dwarf --output perf.data -- build/primordia-profile
+        exec perf record --event cycles:u --freq "$profile_freq" --call-graph dwarf --output perf.data -- "build/benchmarks/$1-profile"
 
 # Run an exploratory benchmark, e.g. `just bench rds`, with optional compiler flags.
 # Add future benchmark packages under benchmarks/<simulation>/; no recipe changes needed.
