@@ -26,8 +26,8 @@ main :: proc() {
 	}
 
 	SIM_RECT := rl.Rectangle {
-		width  = f32(sim.width),
-		height = f32(sim.height),
+		width  = f32(sim.width_logical),
+		height = f32(sim.height_logical),
 		x      = 0,
 		y      = 0,
 	}
@@ -42,7 +42,7 @@ main :: proc() {
 	rl.InitWindow(WIN_DIMS[0], WIN_DIMS[1], "primordia")
 	defer rl.CloseWindow()
 
-	texture := cmn.texture_create(i32(sim.width), i32(sim.height), .UNCOMPRESSED_R32)
+	texture := cmn.texture_create(i32(sim.width_logical), i32(sim.height_logical), .UNCOMPRESSED_R32)
 	defer rl.UnloadTexture(texture)
 
 	time_prev: time.Tick = time.tick_now()
@@ -58,7 +58,7 @@ main :: proc() {
 		if nframes % 100 == 0 {
 			fmt.println(nsteps)
 		}
-		mcup += 1e-6 * f64(nsteps * sim.width * sim.height)
+		mcup += 1e-6 * f64(nsteps * sim.N_logical)
 
 		rl.UpdateTexture(texture, rds.sim_pixels(&sim))
 

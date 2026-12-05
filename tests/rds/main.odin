@@ -11,6 +11,7 @@ import "core:testing"
 
 TEST_DT :: f64(rds.MAX_DT)
 
+// TODO[@zmeadows][P1]: set up a just task for running tests in debug/sanitizer modes?
 // TODO[@zmeadows][P1]: hard-code ALL testing presets (don't let application defaults/presets change test results?)
 
 // TODO[@zmeadows][P2]: B-only diffusion: Your analytical diffusion test only exercises diffusion of A. A configuration with A identically zero and feed and kill disabled would isolate diffusion of B.
@@ -455,8 +456,8 @@ compare_reference_and_optimized :: proc(t: ^testing.T, settings: rds.Reaction_Di
 			rds.sim_integrate(&sim, TEST_DT)
 			rds.ref_sim_integrate(&rsim, TEST_DT)
 
-			for i in 0 ..< sim.width * sim.height {
-				cell := rds.sim_get_cell_flat(&sim, i)
+			for i in 0 ..< sim.N_logical {
+				cell := rds.cell_from_logical_index(&sim, i)
 				A_err := abs(rsim.A[i] - f64(cell.A))
 				B_err := abs(rsim.B[i] - f64(cell.B))
 

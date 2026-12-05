@@ -15,14 +15,14 @@ ref_sim_create :: proc(settings: Reaction_Diffusion_Settings) -> Reaction_Diffus
 }
 
 ref_sim_from :: proc(sim: ^Reaction_Diffusion_Sim) -> Reaction_Diffusion_Sim_Ref {
-	N := sim.width * sim.height
+	N := sim.N_logical
 	rsim: Reaction_Diffusion_Sim_Ref
 	rsim.A = make([]f64, N)
 	rsim.B = make([]f64, N)
 	rsim.A_next = make([]f64, N)
 	rsim.B_next = make([]f64, N)
-	rsim.width = sim.width
-	rsim.height = sim.height
+	rsim.width = sim.width_logical
+	rsim.height = sim.height_logical
 
 	ref_sim_sync(&rsim, sim)
 	return rsim
@@ -36,11 +36,11 @@ ref_sim_destroy :: proc(rsim: ^Reaction_Diffusion_Sim_Ref) {
 }
 
 ref_sim_sync :: proc(rsim: ^Reaction_Diffusion_Sim_Ref, sim: ^Reaction_Diffusion_Sim) {
-	assert(rsim.width == sim.width)
-	assert(rsim.height == sim.height)
+	assert(rsim.width == sim.width_logical)
+	assert(rsim.height == sim.height_logical)
 
-	for i in 0 ..< sim.width * sim.height {
-		cell := sim_get_cell_flat(sim, i)
+	for i in 0 ..< sim.N_logical {
+		cell := cell_from_logical_index(sim, i)
 		rsim.A[i] = f64(cell.A)
 		rsim.B[i] = f64(cell.B)
 	}

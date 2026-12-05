@@ -119,8 +119,8 @@ consume_sim_state :: proc(sim: ^rds.Reaction_Diffusion_Sim) {
 	@(static) sink: f64
 	checksum: f64
 
-	for i in 0 ..< sim.width * sim.height {
-		cell := rds.sim_get_cell_flat(sim, i)
+	for i in 0 ..< sim.N_logical {
+		cell := rds.cell_from_logical_index(sim, i)
 		checksum += f64(cell.A) + f64(cell.B)
 	}
 
@@ -140,7 +140,7 @@ benchmark :: proc(
 		bench_steps  = bench_steps,
 	}
 	bench_start_time := time.tick_now()
-	samples := make([dynamic]f64, 0, 256)
+	samples := make([dynamic]f64, 0, 1024)
 	defer delete(samples)
 
 	for {
@@ -159,7 +159,7 @@ benchmark :: proc(
 		iter_duration := time.tick_since(iter_time_start)
 
 		consume_sim_state(&sim)
-		result.width, result.height = sim.width, sim.height
+		result.width, result.height = sim.width_logical, sim.height_logical
 		rds.sim_destroy(&sim)
 
 		if iter_duration <= 0 {
