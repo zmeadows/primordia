@@ -6,7 +6,7 @@ import "primordia:rds"
 import "core:fmt"
 import "core:math"
 import "core:os"
-import "core:reflect"
+import "core:slice"
 import "core:time"
 
 import "base:intrinsics"
@@ -22,11 +22,41 @@ BENCH_CONFIDENCE :: 0.95
 BENCH_REL_PRECISION :: 0.001
 BENCH_CHECK_EVERY :: 16
 
+// Keep benchmark settings independent of application presets to preserve historical comparability.
+BENCH_DT: f32 : 0.5
 BENCH_SIM_SETTINGS :: rds.Reaction_Diffusion_Settings {
-	diffusion = .A_Double,
-	fk        = .Coral,
-	dims      = .Square_384,
-	init      = .Boundary_Seeds,
+	diffusion = rds.Diffusion_Explicit{r = 2.0, s = 1.0},
+	fk = rds.Feed_Kill_Rate_Explicit{f = 0.0545, k = 0.0620},
+	dims = [2]int{384, 384},
+	init = bench_init_boundary_seeds,
+}
+
+bench_init_boundary_seeds :: proc(w, h: int, A, B: []f32) {
+	slice.fill(A, 1.)
+	slice.fill(B, 0.)
+
+	seed_width := max(1, min(w, h) / 32)
+	origins := [?][2]int {
+		{0, 0},
+		{w - seed_width, 0},
+		{0, h - seed_width},
+		{w - seed_width, h - seed_width},
+		{w / 3, 0},
+		{0, h / 3},
+		{w - seed_width, 2 * h / 3},
+		{2 * w / 3, h - seed_width},
+	}
+
+	for origin, seed_index in origins {
+		b := 0.125 + f32(seed_index) * 0.03125
+		for iy in origin[1] ..< origin[1] + seed_width {
+			for ix in origin[0] ..< origin[0] + seed_width {
+				i := iy * w + ix
+				A[i] = 0.5
+				B[i] = b
+			}
+		}
+	}
 }
 
 Metric_Summary :: struct {
@@ -97,14 +127,15 @@ consume_sim_state :: proc(sim: ^rds.Reaction_Diffusion_Sim) {
 	intrinsics.volatile_store(&sink, checksum)
 }
 
-benchmark :: #force_inline proc(
-	dims: cmn.Grid_Dimensions,
+benchmark :: proc(
+	name: string,
+	dims: [2]int,
 	warmup_steps, bench_steps: int,
 	quick: ^Quick_Benchmark,
 ) -> Benchmark_Result {
-	#assert(rds.MAX_DT > 0 && f64(rds.MAX_DT) <= math.F64_MAX)
+	#assert(BENCH_DT > 0 && f64(BENCH_DT) <= math.F64_MAX)
 	result := Benchmark_Result {
-		dt           = f64(rds.MAX_DT),
+		dt           = f64(BENCH_DT),
 		warmup_steps = warmup_steps,
 		bench_steps  = bench_steps,
 	}
@@ -118,12 +149,12 @@ benchmark :: #force_inline proc(
 		sim: rds.Reaction_Diffusion_Sim = rds.sim_create(settings)
 
 		for _ in 0 ..< warmup_steps {
-			rds.sim_integrate(&sim, rds.MAX_DT)
+			rds.sim_integrate(&sim, BENCH_DT)
 		}
 
 		iter_time_start := time.tick_now()
 		for _ in 0 ..< bench_steps {
-			rds.sim_integrate(&sim, rds.MAX_DT)
+			rds.sim_integrate(&sim, BENCH_DT)
 		}
 		iter_duration := time.tick_since(iter_time_start)
 
@@ -181,17 +212,17 @@ benchmark :: #force_inline proc(
 	result.samples = len(samples)
 	result.mcups.mad = cmn.mad_in_place(samples[:], result.mcups.median)
 	if quick != nil {
-		report_quick(dims, result, quick)
+		report_quick(name, result, quick)
 	} else {
 		// Fixed dt and logical cell count give every sample the same positive scale.
 		scale := 1e6 * result.dt / f64(result.width * result.height)
 		result.p = {result.mcups.median * scale, result.mcups.mad * scale, result.mcups.ci * scale}
-		report_reference(dims, result)
+		report_reference(name, result)
 	}
 	return result
 }
 
-report_quick :: proc(dims: cmn.Grid_Dimensions, result: Benchmark_Result, quick: ^Quick_Benchmark) {
+report_quick :: proc(name: string, result: Benchmark_Result, quick: ^Quick_Benchmark) {
 	delta_text := "N/A"
 	color := "\x1b[90m"
 	if len(quick.reference_rows) > 0 {
@@ -230,7 +261,7 @@ report_quick :: proc(dims: cmn.Grid_Dimensions, result: Benchmark_Result, quick:
 	}
 	fmt.printfln(
 		"%-16s %8.2f ± %6.2f MCUPS  %s%8s%s",
-		reflect.enum_string(dims),
+		name,
 		result.mcups.median,
 		result.mcups.mad,
 		color,
@@ -239,10 +270,10 @@ report_quick :: proc(dims: cmn.Grid_Dimensions, result: Benchmark_Result, quick:
 	)
 }
 
-report_reference :: proc(dims: cmn.Grid_Dimensions, result: Benchmark_Result) {
+report_reference :: proc(name: string, result: Benchmark_Result) {
 	fmt.printfln(
 		"%s (%dx%d), %d samples in %.3f s, converged=%t",
-		reflect.enum_string(dims),
+		name,
 		result.width,
 		result.height,
 		result.samples,
@@ -269,18 +300,19 @@ report_reference :: proc(dims: cmn.Grid_Dimensions, result: Benchmark_Result) {
 
 main :: proc() {
 	configs := [?]struct {
-		dims:         cmn.Grid_Dimensions,
+		name:         string,
+		dims:         [2]int,
 		warmup_steps: int,
 		bench_steps:  int,
 	} {
-		{.Square_32, 2048, 8192},
-		{.Square_64, 512, 2048},
-		{.Square_256, 32, 128},
-		{.Square_384, 16, 64},
-		{.Square_960, 4, 12},
-		{.Square_1536, 2, 5},
-		{.Landscape_2048, 2, 5},
-		{.Landscape_3840, 1, 2},
+		{"Square_32", {32, 32}, 2048, 8192},
+		{"Square_64", {64, 64}, 512, 2048},
+		{"Square_256", {256, 256}, 32, 128},
+		{"Square_384", {384, 384}, 16, 64},
+		{"Square_960", {960, 960}, 4, 12},
+		{"Square_1536", {1536, 1536}, 2, 5},
+		{"Landscape_2048", {2048, 1152}, 2, 5},
+		{"Landscape_3840", {3840, 2160}, 1, 2},
 	}
 
 	results: [len(configs)]Benchmark_Result
@@ -290,18 +322,22 @@ main :: proc() {
 
 	record := parse_record_options(os.args)
 	if record.path == "" {
+		is_color_term :=
+			os.is_tty(os.stdout) &&
+			os.get_env("NO_COLOR", context.temp_allocator) == "" &&
+			os.get_env("TERM", context.temp_allocator) != "dumb"
+
 		quick_settings = {
 			seconds_per_grid = QUICK_BENCH_SECONDS / len(results),
 			reference_rows   = read_reference(),
-			color            = os.is_tty(
-				os.stdout,
-			) && os.get_env("NO_COLOR", context.temp_allocator) == "" && os.get_env("TERM", context.temp_allocator) != "dumb",
+			color            = is_color_term,
 		}
+
 		quick = &quick_settings
 	}
 
 	for config, i in configs {
-		results[i] = benchmark(config.dims, config.warmup_steps, config.bench_steps, quick)
+		results[i] = benchmark(config.name, config.dims, config.warmup_steps, config.bench_steps, quick)
 	}
 
 	if record.path != "" {

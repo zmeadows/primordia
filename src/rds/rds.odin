@@ -175,7 +175,7 @@ sim_destroy :: proc(sim: ^Reaction_Diffusion_Sim) {
 }
 
 @(fast_math = {.Allow_Reassoc, .Allow_Contract, .Allow_Reciprocal, .No_Signed_Zeros})
-sim_integrate :: #force_inline proc "contextless" (sim: ^Reaction_Diffusion_Sim, dt: f32) {
+sim_integrate :: #force_no_inline proc "contextless" (sim: ^Reaction_Diffusion_Sim, dt: f32) {
 	// TODO[@zmeadows][P0]: first optimization: weighted difference method from ref impl
 	mehrstellen_stencil :: #force_inline proc "contextless" (M: []f32, i, ix, iy, W, H: int) -> f32 {
 		L: f32 = 0.

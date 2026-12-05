@@ -5,6 +5,8 @@ package common
 import rl "vendor:raylib"
 import rlgl "vendor:raylib/rlgl"
 
+import "core:math"
+
 import "base:intrinsics"
 
 flatten :: #force_inline proc "contextless" (ix, iy, W, H: int) -> int {
@@ -21,7 +23,7 @@ texture_create :: proc(width, height: i32, format: rl.PixelFormat) -> rl.Texture
 	}
 }
 
-Grid_Dimensions :: enum {
+Grid_Dimensions_Preset :: enum {
 	Square_32,
 	Square_64,
 	Square_256,
@@ -50,10 +52,15 @@ Grid_Dimensions :: enum {
 	Landscape_3840,
 }
 
+Grid_Dimensions :: union {
+	[2]int,
+	Grid_Dimensions_Preset,
+}
+
 // TODO[@zmeadows][P1]: need careful SIMD rules/consideration (especially w/ halo cells, alternate strides, etc)
 extract_dimensions :: proc(res: Grid_Dimensions) -> [2]int {
 	@(static, rodata)
-	RESOLUTION_DIMENSIONS := [Grid_Dimensions][2]int {
+	RESOLUTION_DIMENSIONS := [Grid_Dimensions_Preset][2]int {
 		.Square_32      = {32, 32},
 		.Square_64      = {64, 64},
 		.Square_256     = {256, 256},
@@ -82,40 +89,25 @@ extract_dimensions :: proc(res: Grid_Dimensions) -> [2]int {
 		.Landscape_3840 = {3840, 2160},
 	}
 
-	return RESOLUTION_DIMENSIONS[res]
+	switch dims in res {
+	case [2]int:
+		width, height := dims[0], dims[1]
+		if width <= 0 || height <= 0 || width > max(int) / height {
+			panic("Invalid grid dimensions")
+		}
+		return dims
+	case Grid_Dimensions_Preset:
+		return RESOLUTION_DIMENSIONS[dims]
+	}
+
+	panic("Missing grid dimensions")
 }
 
 suggested_window_resolution :: proc(res: Grid_Dimensions) -> [2]i32 {
-	WINDOW_DIMENSIONS := [Grid_Dimensions][2]i32 {
-		.Square_32      = {1152, 1152},
-		.Square_64      = {1152, 1152},
-		.Square_256     = {1152, 1152},
-		.Square_384     = {1152, 1152},
-		.Square_576     = {1152, 1152},
-		.Square_768     = {1152, 1152},
-		.Square_960     = {1152, 1152},
-		.Square_1152    = {1152, 1152},
-		.Square_1440    = {1152, 1152},
-		.Square_1536    = {1152, 1152},
-		.Square_1920    = {1152, 1152},
-		.Square_2304    = {1152, 1152},
-		.Square_2688    = {1152, 1152},
-		.Square_2880    = {1152, 1152},
-		.Landscape_384  = {2048, 1152},
-		.Landscape_512  = {2048, 1152},
-		.Landscape_768  = {2048, 1152},
-		.Landscape_1024 = {2048, 1152},
-		.Landscape_1280 = {2048, 1152},
-		.Landscape_1536 = {2048, 1152},
-		.Landscape_1920 = {2048, 1152},
-		.Landscape_2048 = {2048, 1152},
-		.Landscape_2560 = {2048, 1152},
-		.Landscape_3072 = {2048, 1152},
-		.Landscape_3584 = {2048, 1152},
-		.Landscape_3840 = {2048, 1152},
-	}
-
-	return WINDOW_DIMENSIONS[res]
+	dims := extract_dimensions(res)
+	width, height := f64(dims[0]), f64(dims[1])
+	scale := min(2048 / width, 1152 / height)
+	return {max(1, i32(math.round(width * scale))), max(1, i32(math.round(height * scale)))}
 }
 
 Kahan_Sum :: struct($FP: typeid) where intrinsics.type_is_float(FP) {
