@@ -254,10 +254,27 @@ report_reference :: proc(dims: cmn.Grid_Dimensions, result: Benchmark_Result) {
 }
 
 main :: proc() {
-	record := parse_record_options(os.args)
-	results: [8]Benchmark_Result
+	configs := [?]struct {
+		dims:         cmn.Grid_Dimensions,
+		warmup_steps: int,
+		bench_steps:  int,
+	} {
+		{.Square_32, 2048, 8192},
+		{.Square_64, 512, 2048},
+		{.Square_256, 32, 128},
+		{.Square_384, 16, 64},
+		{.Square_960, 4, 12},
+		{.Square_1536, 2, 5},
+		{.Landscape_2048, 2, 5},
+		{.Landscape_3840, 1, 2},
+	}
+
+	results: [len(configs)]Benchmark_Result
+
 	quick_settings: Quick_Benchmark
 	quick: ^Quick_Benchmark
+
+	record := parse_record_options(os.args)
 	if record.path == "" {
 		quick_settings = {
 			seconds_per_grid = QUICK_BENCH_SECONDS / len(results),
@@ -269,15 +286,9 @@ main :: proc() {
 		quick = &quick_settings
 	}
 
-	// Keep the full suite and its call sites when comparing generated integration code.
-	results[0] = benchmark(.Square_32, 2048, 8192, quick)
-	results[1] = benchmark(.Square_64, 512, 2048, quick)
-	results[2] = benchmark(.Square_256, 32, 128, quick)
-	results[3] = benchmark(.Square_384, 16, 64, quick)
-	results[4] = benchmark(.Square_960, 4, 12, quick)
-	results[5] = benchmark(.Square_1536, 2, 5, quick)
-	results[6] = benchmark(.Landscape_2048, 2, 5, quick)
-	results[7] = benchmark(.Landscape_3840, 1, 2, quick)
+	for config, i in configs {
+		results[i] = benchmark(config.dims, config.warmup_steps, config.bench_steps, quick)
+	}
 
 	if record.path != "" {
 		write_batch(record, results[:])
