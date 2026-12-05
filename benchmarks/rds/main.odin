@@ -12,7 +12,7 @@ import "core:time"
 import "base:intrinsics"
 
 // Total sampling target for the quick suite, in seconds. Reference timing is independent.
-QUICK_BENCH_SECONDS :: 20.0
+QUICK_BENCH_SECONDS :: 30.0
 QUICK_MIN_SAMPLES :: 8
 
 BENCH_MIN_SECONDS :: 5.0

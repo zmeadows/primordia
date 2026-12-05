@@ -7,7 +7,7 @@ import "core:time"
 
 MAX_DT: f32 : 0.5
 
-// TODO[@zmeadows][P1]: speed improvement with non-aliasing versions of memcpy, or #no_alias tags in args?
+// TODO[@zmeadows][P1]: speed improvement with non-aliasing versions of copy?
 
 Diffusion_Preset :: enum u8 {
 	Null,
@@ -169,11 +169,10 @@ sim_halo_refresh :: proc "contextless" (sim: ^Reaction_Diffusion_Sim) {
 	bottom_logical := (H - 2) * W
 	bottom_halo := (H - 1) * W
 
-	copy(sim.A[:W], sim.A[bottom_logical:bottom_logical + W])
-	copy(sim.B[:W], sim.B[bottom_logical:bottom_logical + W])
-
-	copy(sim.A[bottom_halo:], sim.A[W:2 * W])
-	copy(sim.B[bottom_halo:], sim.B[W:2 * W])
+	cmn.copy_non_overlapping(sim.A[:W], sim.A[bottom_logical:bottom_logical + W])
+	cmn.copy_non_overlapping(sim.B[:W], sim.B[bottom_logical:bottom_logical + W])
+	cmn.copy_non_overlapping(sim.A[bottom_halo:], sim.A[W:2 * W])
+	cmn.copy_non_overlapping(sim.B[bottom_halo:], sim.B[W:2 * W])
 }
 
 sim_create :: proc(
@@ -251,8 +250,8 @@ sim_create :: proc(
 
 		start_physical, end_physical := logical_row_to_physical_span(&sim, irow)
 
-		copy(sim.A[start_physical:end_physical], A_init[start_logical:end_logical])
-		copy(sim.B[start_physical:end_physical], B_init[start_logical:end_logical])
+		cmn.copy_non_overlapping(sim.A[start_physical:end_physical], A_init[start_logical:end_logical])
+		cmn.copy_non_overlapping(sim.B[start_physical:end_physical], B_init[start_logical:end_logical])
 	}
 
 	sim_halo_refresh(&sim)
@@ -350,7 +349,7 @@ sim_pixels :: proc(sim: ^Reaction_Diffusion_Sim) -> [^]f32 {
 		from_start, from_end := logical_row_to_physical_span(sim, irow)
 		to_start := irow * sim.width_logical
 		to_end := to_start + sim.width_logical
-		copy(sim.pixels[to_start:to_end], sim.B[from_start:from_end])
+		cmn.copy_non_overlapping(sim.pixels[to_start:to_end], sim.B[from_start:from_end])
 	}
 
 	return raw_data(sim.pixels)

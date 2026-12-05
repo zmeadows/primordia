@@ -6,6 +6,8 @@ import rl "vendor:raylib"
 import rlgl "vendor:raylib/rlgl"
 
 import "core:math"
+import "core:mem"
+_ :: mem
 
 import "base:intrinsics"
 
@@ -53,7 +55,7 @@ Grid_Dimensions :: union {
 	Grid_Dimensions_Preset,
 }
 
-// TODO[@zmeadows][P1]: need careful SIMD rules/consideration (especially w/ halo cells, alternate strides, etc)
+// TODO[@zmeadows][P1]: might need careful SIMD rules/consideration (especially w/ halo cells, alternate strides, etc)
 extract_dimensions :: proc(res: Grid_Dimensions) -> [2]int {
 	@(static, rodata)
 	RESOLUTION_DIMENSIONS := [Grid_Dimensions_Preset][2]int {
@@ -129,4 +131,9 @@ kahan_sum :: #force_inline proc "contextless" (xs: []$T) -> T {
 	}
 
 	return kahan.sum
+}
+
+copy_non_overlapping :: #force_inline proc "contextless" (dst, src: []$T) {
+	assert_contextless(len(dst) >= len(src))
+	mem.copy_non_overlapping(raw_data(dst), raw_data(src), len(src) * size_of(T))
 }
