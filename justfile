@@ -51,8 +51,10 @@ run-profile *extra:
 # Add future benchmark packages under benchmarks/<simulation>/; no recipe changes needed.
 # Compile without scheduling restrictions; apply affinity and priority only at execution.
 bench simulation *extra:
-    mkdir -p build/benchmarks
-    simulation="$1"; shift; odin build "benchmarks/$simulation" {{common_flags}} {{release_flags}} "-out:build/benchmarks/$simulation" "$@"
+    @mkdir -p build/benchmarks
+    @simulation="$1"; shift; \
+        if [ "$#" -gt 0 ]; then printf '%s\n' 'Warning: extra Odin compiler flags may affect comparability.' >&2; fi; \
+        odin build "benchmarks/$simulation" {{common_flags}} {{release_flags}} "-out:build/benchmarks/$simulation" "$@"
     @renice --priority "$default_nice" -p "$$" >/dev/null && \
         exec taskset -c "$default_cpu" "build/benchmarks/$1"
 

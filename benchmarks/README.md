@@ -1,4 +1,4 @@
-# RDS benchmark protocol v1
+# RDS benchmarks
 
 ```sh
 just bench rds
@@ -6,11 +6,12 @@ just bench rds <additional Odin compiler flags>
 just bench-record rds
 ```
 
-`bench` prints the suite from any working tree and accepts extra Odin compiler
-flags. `bench-record` prints the same statistics and appends one eight-row suite to
-`benchmarks/history/rds.csv`. Recording uses the fixed release flags and a clean
-Git source tree. Staged, unstaged, and untracked non-ignored changes are checked
-before the build and after the run. The exact history CSV may have local changes.
+`bench` runs the quick suite from any working tree and accepts extra Odin
+compiler flags. `bench-record` runs the reference suite with detailed statistics
+and appends one eight-row suite to `benchmarks/history/rds.csv`. Recording uses
+the fixed release flags and a clean Git source tree. Staged, unstaged, and
+untracked non-ignored changes are checked before the build and after the run.
+The history CSV may have local changes.
 
 Both commands use `ODIN_CLANG_PATH=/usr/bin/clang-22` and compile with
 `-collection:primordia=src -microarch:native -strict-style -vet -vet-cast -vet-tabs -vet-using-param -warnings-as-errors -o:speed -no-bounds-check -no-type-assert -disable-assert`.
@@ -20,6 +21,35 @@ defaults are logical CPU 2 and nice −10. Override them with Just variables suc
 CPU, affinity, priority, compiler, and protocol. Keep the full suite and its
 call order when comparing throughput. The compilation context can change the
 generated integration code even when the integrator source is identical.
+
+## Quick mode
+
+`QUICK_BENCH_SECONDS` in `rds/main.odin` sets the total sampling target, currently
+20 seconds. Each of the eight grids gets an equal share and runs for at least
+eight complete samples. The monotonic clock includes sample setup, warmup,
+integration, and destruction. A grid can overrun its share to finish a sample
+or meet the minimum. Build time, history reading, and final statistics and
+output are outside the target.
+
+Each grid prints its median MCUPS, unscaled median absolute deviation (MAD), and
+percentage change in median MCUPS as it completes. Positive changes mean higher
+throughput. Quick mode opens the history CSV read-only and uses the last appended
+batch, grouped by timestamp and commit. The grid dimensions, time step, warmup
+steps, timed steps, and reference protocol must match. Missing or unusable
+reference data produces `N/A`. A reference that reached the time cap is usable.
+Quick deltas describe observed throughput and carry no significance estimate.
+
+Delta colors follow the unrounded change. Changes at or below −10% are bright
+red, changes between −10% and −2% are red, and changes from −2% to +2% inclusive
+are gray, as is `N/A`. Changes between +2% and +10% are green, and changes at
+or above +10% are bright green. Redirected stdout, a nonempty `NO_COLOR`, or
+`TERM=dumb` gives plain text.
+
+Quick mode warns when the recorded compiler build, CPU model, requested
+affinity, or applied nice differs from the current run or cannot be verified.
+The compiler check uses the build hash when available. The affinity check
+compares the requested Just setting. Extra compiler flags can affect
+comparability and are absent from history.
 
 ## Workload
 
@@ -47,7 +77,7 @@ second. Fixed `dt` makes every P statistic the corresponding MCUPS statistic
 scaled by `1e6 × dt / (W × H)`. When comparing different step sizes or methods,
 interpret P alongside numerical accuracy and the work performed per step.
 
-## Stopping and uncertainty
+## Reference mode (protocol v1)
 
 Each configuration requires at least five monotonic seconds and 32 samples
 to converge. Check at sample 32 and every 16 samples after that once the minimum
@@ -81,10 +111,9 @@ lexicographically first exact tag at HEAD if present, and integer protocol
 version. Rows report logical dimensions, actual `dt`, the two step counts,
 sample count, elapsed seconds, and `true` or `false` convergence. MCUPS and P
 each have a median, absolute MAD, and two interval endpoints in their respective
-units. Float fields use 17
-significant digits. Missing tags and unavailable bounds are empty fields. The
-last columns contain the single-line `odin version`, CPU model, requested
-affinity specification, and applied nice value.
+units. Float fields use 17 significant digits. Missing tags and unavailable
+bounds are empty fields. The last columns contain the single-line `odin version`,
+CPU model, requested affinity specification, and applied nice value.
 
 Run one recording at a time. Odin writes the complete, CSV-escaped batch after
 all configurations finish. Just runs publication only after successful

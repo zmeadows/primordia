@@ -11,6 +11,10 @@ import "core:time"
 
 // TODO[@zmeadows][P0]: switch profiler to run benchmark executable (just profile then takes sim arg)
 
+// Total sampling target for the quick suite, in seconds. Reference timing is independent.
+QUICK_BENCH_SECONDS :: 20.0
+QUICK_MIN_SAMPLES :: 8
+
 BENCH_MIN_SECONDS :: 5.0
 BENCH_MAX_SECONDS :: 60.0
 BENCH_MIN_SAMPLES :: 32
@@ -38,6 +42,13 @@ Benchmark_Result :: struct {
 	elapsed_sec:               f64,
 	converged, has_interval:   bool,
 	mcups, p:                  Metric_Summary,
+}
+
+Quick_Benchmark :: struct {
+	seconds_per_grid: f64,
+	reference_rows:   [][]string,
+	color:            bool,
+	warned:           bool,
 }
 
 // If a population median lies below xs[k-1], at most k-1 samples are at or
@@ -74,7 +85,11 @@ median_interval_rank :: proc(n: int) -> (k: int) {
 	return
 }
 
-benchmark :: #force_inline proc(dims: cmn.Grid_Dimensions, warmup_steps, bench_steps: int) -> Benchmark_Result {
+benchmark :: #force_inline proc(
+	dims: cmn.Grid_Dimensions,
+	warmup_steps, bench_steps: int,
+	quick: ^Quick_Benchmark,
+) -> Benchmark_Result {
 	#assert(rds.MAX_DT > 0 && f64(rds.MAX_DT) <= math.F64_MAX)
 	result := Benchmark_Result {
 		dt           = f64(rds.MAX_DT),
@@ -114,6 +129,15 @@ benchmark :: #force_inline proc(dims: cmn.Grid_Dimensions, warmup_steps, bench_s
 		n := len(samples)
 		// This monotonic duration includes the positive integration duration.
 		elapsed_sec := time.duration_seconds(time.tick_since(bench_start_time))
+		if quick != nil {
+			if n >= QUICK_MIN_SAMPLES && elapsed_sec >= quick.seconds_per_grid {
+				result.elapsed_sec = elapsed_sec
+				result.mcups.median = cmn.median_in_place(samples[:])
+				break
+			}
+			continue
+		}
+
 		minimum_met := n >= BENCH_MIN_SAMPLES && elapsed_sec >= BENCH_MIN_SECONDS
 		checkpoint := minimum_met && (n - BENCH_MIN_SAMPLES) % BENCH_CHECK_EVERY == 0
 		if !checkpoint && elapsed_sec < BENCH_MAX_SECONDS {
@@ -142,14 +166,59 @@ benchmark :: #force_inline proc(dims: cmn.Grid_Dimensions, warmup_steps, bench_s
 
 	result.samples = len(samples)
 	result.mcups.mad = cmn.mad_in_place(samples[:], result.mcups.median)
-	// Fixed dt and logical cell count give every sample the same positive scale.
-	scale := 1e6 * result.dt / f64(result.width * result.height)
-	result.p = {result.mcups.median * scale, result.mcups.mad * scale, result.mcups.ci * scale}
-	report(dims, result)
+	if quick != nil {
+		report_quick(dims, result, quick)
+	} else {
+		// Fixed dt and logical cell count give every sample the same positive scale.
+		scale := 1e6 * result.dt / f64(result.width * result.height)
+		result.p = {result.mcups.median * scale, result.mcups.mad * scale, result.mcups.ci * scale}
+		report_reference(dims, result)
+	}
 	return result
 }
 
-report :: proc(dims: cmn.Grid_Dimensions, result: Benchmark_Result) {
+report_quick :: proc(dims: cmn.Grid_Dimensions, result: Benchmark_Result, quick: ^Quick_Benchmark) {
+	delta_text := "N/A"
+	color := "\x1b[90m"
+	if len(quick.reference_rows) > 0 {
+		median := reference_median(quick.reference_rows, result)
+		if median > 0 {
+			ratio := result.mcups.median / median
+			delta := 100 * (ratio - 1)
+			if abs(delta) <= math.F64_MAX {
+				delta_text = fmt.tprintf("%+.2f%%", delta)
+				// Compare the raw ratio so subtraction does not move exact boundaries.
+				switch {
+				case ratio <= 0.90:
+					color = "\x1b[91m"
+				case ratio < 0.98:
+					color = "\x1b[31m"
+				case ratio >= 1.10:
+					color = "\x1b[92m"
+				case ratio > 1.02:
+					color = "\x1b[32m"
+				}
+			}
+		}
+		if delta_text == "N/A" && !quick.warned {
+			fmt.eprintln("Warning: N/A deltas indicate missing, duplicate, invalid, or incompatible reference grid data.")
+			quick.warned = true
+		}
+	}
+
+	reset := ""
+	if quick.color {
+		reset = "\x1b[0m"
+	} else {
+		color = ""
+	}
+	fmt.printfln(
+		"%-16s %8.2f ± %6.2f MCUPS  %s%8s%s",
+		reflect.enum_string(dims), result.mcups.median, result.mcups.mad, color, delta_text, reset,
+	)
+}
+
+report_reference :: proc(dims: cmn.Grid_Dimensions, result: Benchmark_Result) {
 	fmt.printfln(
 		"%s (%dx%d), %d samples in %.3f s, converged=%t",
 		reflect.enum_string(dims),
@@ -180,14 +249,28 @@ report :: proc(dims: cmn.Grid_Dimensions, result: Benchmark_Result) {
 main :: proc() {
 	record := parse_record_options(os.args)
 	results: [8]Benchmark_Result
-	results[0] = benchmark(.Square_32, 2048, 8192)
-	results[1] = benchmark(.Square_64, 512, 2048)
-	results[2] = benchmark(.Square_256, 32, 128)
-	results[3] = benchmark(.Square_384, 16, 64)
-	results[4] = benchmark(.Square_960, 4, 12)
-	results[5] = benchmark(.Square_1536, 2, 5)
-	results[6] = benchmark(.Landscape_2048, 2, 5)
-	results[7] = benchmark(.Landscape_3840, 1, 2)
+	quick_settings: Quick_Benchmark
+	quick: ^Quick_Benchmark
+	if record.path == "" {
+		quick_settings = {
+			seconds_per_grid = QUICK_BENCH_SECONDS / len(results),
+			reference_rows   = read_reference(),
+			color            = os.is_tty(os.stdout) &&
+				os.get_env("NO_COLOR", context.temp_allocator) == "" &&
+				os.get_env("TERM", context.temp_allocator) != "dumb",
+		}
+		quick = &quick_settings
+	}
+
+	// Keep the full suite and its call sites when comparing generated integration code.
+	results[0] = benchmark(.Square_32, 2048, 8192, quick)
+	results[1] = benchmark(.Square_64, 512, 2048, quick)
+	results[2] = benchmark(.Square_256, 32, 128, quick)
+	results[3] = benchmark(.Square_384, 16, 64, quick)
+	results[4] = benchmark(.Square_960, 4, 12, quick)
+	results[5] = benchmark(.Square_1536, 2, 5, quick)
+	results[6] = benchmark(.Landscape_2048, 2, 5, quick)
+	results[7] = benchmark(.Landscape_3840, 1, 2, quick)
 
 	if record.path != "" {
 		write_batch(record, results[:])
