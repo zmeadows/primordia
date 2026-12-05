@@ -5,7 +5,7 @@ package rds
 import "core:mem"
 import "core:time"
 
-MAX_DT: f32 : 1.
+MAX_DT: f32 : 0.5
 
 Diffusion_Preset :: enum u8 {
 	Null,
@@ -39,6 +39,7 @@ extract_diffusion_params :: proc(params: Diffusion_Parameters) -> [2]f32 {
 
 	switch p in params {
 	case Diffusion_Explicit:
+		// TODO[@zmeadows][P2]: validate non NaN, etc
 		if p.r <= 0 do panic(#procedure + ": invalid diffusion parameter p encountered")
 		if p.s < 0 do panic(#procedure + ": invalid diffusion parameter s encountered")
 
@@ -83,6 +84,7 @@ extract_feed_kill_rates :: proc(rates: Feed_Kill_Rates) -> [2]f32 {
 
 	switch r in rates {
 	case Feed_Kill_Rate_Explicit:
+		// TODO[@zmeadows][P2]: validate non NaN, etc
 		if r.f < 0 do panic(#procedure + ": invalid diffusion parameter f encountered")
 		if r.k < 0 do panic(#procedure + ": invalid diffusion parameter k encountered")
 		return {r.f, r.k}
@@ -153,11 +155,11 @@ sim_create :: proc(
 		Ai := sim.A[i]
 		Bi := sim.B[i]
 
-		if Ai < 0 || Ai > 1 {
+		if !(Ai >= 0 && Ai <= 1) {
 			panic(#procedure + ": invalid initial conditions for A encountered.")
 		}
 
-		if Bi < 0 || Bi > 1 {
+		if !(Bi >= 0 && Bi <= 1) {
 			panic(#procedure + ": invalid initial conditions for B encountered.")
 		}
 	}
@@ -243,9 +245,20 @@ sim_get_cell :: #force_inline proc "contextless" (sim: ^Reaction_Diffusion_Sim, 
 	return Reaction_Diffusion_Cell{A = sim.A[i], B = sim.B[i]}
 }
 
+// TODO[@zmeadows][P0]: use this (or another opaque accessor) elsewhere in code (e.g. tests)
+sim_get_cell_flat :: #force_inline proc "contextless" (
+	sim: ^Reaction_Diffusion_Sim,
+	i: int,
+) -> Reaction_Diffusion_Cell {
+	return Reaction_Diffusion_Cell{A = sim.A[i], B = sim.B[i]}
+}
+
 // CONTRACT: input slices are the correct size for simulation grid dimensions
-sim_copy_state :: proc(sim: ^Reaction_Diffusion_Sim, dst_A: []f32, dst_B: []f32) {
-	if len(sim.A) != len(dst_A) || len(sim.B) != len(dst_B) {
+sim_copy_state :: proc(sim: ^Reaction_Diffusion_Sim, dst_A, dst_B: []f32) {
+	// TODO[@zmeadows][P1]: ensure dst_A/dst_B don't overlap each other or sim A/B storage
+	N := sim.width * sim.height
+
+	if len(dst_A) != N || len(dst_B) != N {
 		panic(#procedure + ": invalid-length input buffer(s)")
 	}
 
