@@ -9,7 +9,7 @@ Reaction_Diffusion_Preset :: struct {
 
 REACTION_DIFFUSION_PRESETS := [?]Reaction_Diffusion_Preset {
 	{name = "default", settings = REACTION_DIFFUSION_SETTINGS_DEFAULT},
-	// TODO[@zmeadows][P0]: more interesting configurations...
+	// TODO[@zmeadows][P1]: more interesting configurations...
 }
 
 REACTION_DIFFUSION_SETTINGS_DEFAULT :: Reaction_Diffusion_Settings {

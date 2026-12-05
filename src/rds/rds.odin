@@ -5,8 +5,6 @@ package rds
 import "core:mem"
 import "core:time"
 
-// TODO[@zmeadows][P0]: separate logical sim state from pixel array storage
-
 MAX_DT: f32 : 1.
 
 Diffusion_Preset :: enum u8 {
@@ -156,7 +154,7 @@ sim_destroy :: proc(sim: ^Reaction_Diffusion_Sim) {
 
 @(fast_math = {.Allow_Reassoc, .Allow_Contract, .Allow_Reciprocal, .No_Signed_Zeros})
 sim_integrate :: #force_inline proc "contextless" (sim: ^Reaction_Diffusion_Sim, dt: f32) {
-	// TODO[@zmeadows][P0]: optimization: weighted difference method from ref impl
+	// TODO[@zmeadows][P0]: first optimization: weighted difference method from ref impl
 	mehrstellen_stencil :: #force_inline proc "contextless" (M: []f32, i, ix, iy, W, H: int) -> f32 {
 		L: f32 = 0.
 
@@ -210,6 +208,27 @@ sim_update_budgeted :: proc(sim: ^Reaction_Diffusion_Sim, budget: time.Duration)
 	return steps
 }
 
+// CONTRACT: return value treated as read-only
 sim_pixels :: proc(sim: ^Reaction_Diffusion_Sim) -> [^]f32 {
 	return raw_data(sim.B)
+}
+
+// TODO[@zmeadows][P2]: If we let other sim parameters vary over space/time, they should be included in this struct
+Reaction_Diffusion_Cell :: struct {
+	A, B: f32,
+}
+
+sim_get_cell :: #force_inline proc "contextless" (sim: ^Reaction_Diffusion_Sim, x, y: int) -> Reaction_Diffusion_Cell {
+	i := cmn.flatten(x, y, sim.width, sim.height)
+	return Reaction_Diffusion_Cell{A = sim.A[i], B = sim.B[i]}
+}
+
+// CONTRACT: input slices are the correct size for simulation grid dimensions
+sim_copy_state :: proc(sim: ^Reaction_Diffusion_Sim, dst_A: []f32, dst_B: []f32) {
+	if len(sim.A) != len(dst_A) || len(sim.B) != len(dst_B) {
+		panic(#procedure + ": invalid-length input buffer(s)")
+	}
+
+	copy(dst_A, sim.A)
+	copy(dst_B, sim.B)
 }

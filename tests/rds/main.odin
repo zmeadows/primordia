@@ -11,12 +11,14 @@ import "core:testing"
 
 TEST_DT :: f64(rds.MAX_DT)
 
-// TODO[@zmeadows][P0]: hard-code ALL testing presets (don't let application defaults/presets change test results?)
-// TODO[@zmeadows][P1]: B-only diffusion: Your analytical diffusion test only exercises diffusion of A. A configuration with A identically zero and feed and kill disabled would isolate diffusion of B.
-// TODO[@zmeadows][P1]: Corner impulse: An independently calculated one-step result from a single perturbed corner cell would directly validate periodic wrapping and stencil weights.
-// TODO[@zmeadows][P1]: Production equilibrium and conservation: Currently, the analytical tests directly validate only the reference implementation. Checking these properties independently in the production implementation would help detect systematic numerical drift.
-// TODO[@zmeadows][P1]: Longer integration comparison: Keep the current 200-step comparisons, but optionally run a longer comparison of several thousand steps. Do not require close pointwise agreement indefinitely for sensitive nonlinear configurations.
-// TODO[@zmeadows][P2]: Run test suite in standard release mode as well, to catch issues in fully optimized builds
+// TODO[@zmeadows][P1]: hard-code ALL testing presets (don't let application defaults/presets change test results?)
+
+// TODO[@zmeadows][P2]: B-only diffusion: Your analytical diffusion test only exercises diffusion of A. A configuration with A identically zero and feed and kill disabled would isolate diffusion of B.
+// TODO[@zmeadows][P2]: Corner impulse: An independently calculated one-step result from a single perturbed corner cell would directly validate periodic wrapping and stencil weights.
+// TODO[@zmeadows][P2]: Production equilibrium and conservation: Currently, the analytical tests directly validate only the reference implementation. Checking these properties independently in the production implementation would help detect systematic numerical drift.
+// TODO[@zmeadows][P2]: Longer integration comparison: Keep the current 200-step comparisons, but optionally run a longer comparison of several thousand steps. Do not require close pointwise agreement indefinitely for sensitive nonlinear configurations.
+
+// TODO[@zmeadows][P2]: Run test suite in standard release mode as well, to catch issues in fully optimized builds (just flag/option?)
 
 @(test)
 homogeneous_trivial :: proc(t: ^testing.T) {
@@ -523,7 +525,7 @@ compare_reference_and_optimized :: proc(t: ^testing.T, settings: rds.Reaction_Di
 
 @(test)
 reference_vs_optimized_coral_single_square :: proc(t: ^testing.T) {
-	settings := rds.Reaction_Diffusion_Settings {
+	settings :: rds.Reaction_Diffusion_Settings {
 		diffusion = .A_Double,
 		fk        = .Coral,
 		dims      = .Square_256,
@@ -534,7 +536,7 @@ reference_vs_optimized_coral_single_square :: proc(t: ^testing.T) {
 
 @(test)
 reference_vs_optimized_reaction_only :: proc(t: ^testing.T) {
-	settings := rds.Reaction_Diffusion_Settings {
+	settings :: rds.Reaction_Diffusion_Settings {
 		diffusion = .Null,
 		fk        = .Spirals,
 		dims      = .Square_256,
@@ -545,7 +547,7 @@ reference_vs_optimized_reaction_only :: proc(t: ^testing.T) {
 
 @(test)
 reference_vs_optimized_periodic_boundaries :: proc(t: ^testing.T) {
-	settings := rds.Reaction_Diffusion_Settings {
+	settings :: rds.Reaction_Diffusion_Settings {
 		diffusion = .Equal,
 		fk        = .Null,
 		dims      = .Landscape_384,
@@ -556,7 +558,7 @@ reference_vs_optimized_periodic_boundaries :: proc(t: ^testing.T) {
 
 @(test)
 reference_vs_optimized_dense_gradients :: proc(t: ^testing.T) {
-	settings := rds.Reaction_Diffusion_Settings {
+	settings :: rds.Reaction_Diffusion_Settings {
 		diffusion = .B_Double,
 		fk        = .Worms,
 		dims      = .Square_384,
@@ -567,7 +569,7 @@ reference_vs_optimized_dense_gradients :: proc(t: ^testing.T) {
 
 @(test)
 reference_vs_optimized_high_frequency :: proc(t: ^testing.T) {
-	settings := rds.Reaction_Diffusion_Settings {
+	settings :: rds.Reaction_Diffusion_Settings {
 		diffusion = .A_Double,
 		fk        = .Null,
 		dims      = .Square_256,
@@ -578,7 +580,7 @@ reference_vs_optimized_high_frequency :: proc(t: ^testing.T) {
 
 @(test)
 reference_vs_optimized_sparse_perturbations :: proc(t: ^testing.T) {
-	settings := rds.Reaction_Diffusion_Settings {
+	settings :: rds.Reaction_Diffusion_Settings {
 		diffusion = .A_Double_Slow,
 		fk        = .Spots,
 		dims      = .Landscape_384,
@@ -589,7 +591,7 @@ reference_vs_optimized_sparse_perturbations :: proc(t: ^testing.T) {
 
 @(test)
 reference_vs_optimized_random_discontinuities :: proc(t: ^testing.T) {
-	settings := rds.Reaction_Diffusion_Settings {
+	settings :: rds.Reaction_Diffusion_Settings {
 		diffusion = .A_Triple,
 		fk        = .Mitosis,
 		dims      = .Square_256,

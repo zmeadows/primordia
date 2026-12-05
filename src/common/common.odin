@@ -1,6 +1,6 @@
 package common
 
-// TODO[@zmeadows][P0]: separate render package from common (no raylib/graphics in common)
+// TODO[@zmeadows][P2]: separate render package from common (no raylib/graphics in common)
 
 import rl "vendor:raylib"
 import rlgl "vendor:raylib/rlgl"
