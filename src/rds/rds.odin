@@ -26,7 +26,7 @@ Diffusion_Parameters :: union {
 	Diffusion_Preset,
 }
 
-extract_diffusion_params :: proc "contextless" (params: Diffusion_Parameters) -> [2]f32 {
+extract_diffusion_params :: proc(params: Diffusion_Parameters) -> [2]f32 {
 	@(rodata, static)
 	DIFFUSION_PARAM_PRESET_VALUES := [Diffusion_Preset][2]f32 {
 		.Null          = {1.0, 0.0},
@@ -39,7 +39,11 @@ extract_diffusion_params :: proc "contextless" (params: Diffusion_Parameters) ->
 
 	switch p in params {
 	case Diffusion_Explicit:
+		if p.r <= 0 do panic(#procedure + ": invalid diffusion parameter p encountered")
+		if p.s < 0 do panic(#procedure + ": invalid diffusion parameter s encountered")
+
 		return {p.r, p.s}
+
 	case Diffusion_Preset:
 		return DIFFUSION_PARAM_PRESET_VALUES[p]
 	}
@@ -66,7 +70,7 @@ Feed_Kill_Rates :: union {
 	Feed_Kill_Rate_Preset,
 }
 
-extract_feed_kill_rates :: proc "contextless" (rates: Feed_Kill_Rates) -> [2]f32 {
+extract_feed_kill_rates :: proc(rates: Feed_Kill_Rates) -> [2]f32 {
 	@(rodata, static) // NOTE: these may not work perfectly outside r = 2
 	FEED_KILL_RATE_PRESET_VALUES := [Feed_Kill_Rate_Preset][2]f32 {
 		.Null    = {0., 0.},
@@ -79,7 +83,10 @@ extract_feed_kill_rates :: proc "contextless" (rates: Feed_Kill_Rates) -> [2]f32
 
 	switch r in rates {
 	case Feed_Kill_Rate_Explicit:
+		if r.f < 0 do panic(#procedure + ": invalid diffusion parameter f encountered")
+		if r.k < 0 do panic(#procedure + ": invalid diffusion parameter k encountered")
 		return {r.f, r.k}
+
 	case Feed_Kill_Rate_Preset:
 		return FEED_KILL_RATE_PRESET_VALUES[r]
 	}
@@ -87,7 +94,7 @@ extract_feed_kill_rates :: proc "contextless" (rates: Feed_Kill_Rates) -> [2]f32
 	unreachable()
 }
 
-// TODO[@zmeadows][P0]: validate explicit inputs when given, replace invalid inputs with known good defaults
+// TODO[@zmeadows][P1]: validate explicit inputs when given, replace invalid inputs with known good defaults
 Reaction_Diffusion_Settings :: struct #all_or_none {
 	diffusion: Diffusion_Parameters,
 	fk:        Feed_Kill_Rates,
@@ -126,7 +133,7 @@ sim_create :: proc(
 		return data
 	}
 
-	rds := Reaction_Diffusion_Sim {
+	sim := Reaction_Diffusion_Sim {
 		A      = alloc_f32_array(N),
 		B      = alloc_f32_array(N),
 		A_next = alloc_f32_array(N),
@@ -140,9 +147,22 @@ sim_create :: proc(
 	}
 
 	apply_fn := extract_initial_condition(settings.init)
-	apply_fn(rds.width, rds.height, rds.A, rds.B)
+	apply_fn(sim.width, sim.height, sim.A, sim.B)
 
-	return rds
+	for i in 0 ..< len(sim.A) {
+		Ai := sim.A[i]
+		Bi := sim.B[i]
+
+		if Ai < 0 || Ai > 1 {
+			panic(#procedure + ": invalid initial conditions for A encountered.")
+		}
+
+		if Bi < 0 || Bi > 1 {
+			panic(#procedure + ": invalid initial conditions for B encountered.")
+		}
+	}
+
+	return sim
 }
 
 sim_destroy :: proc(sim: ^Reaction_Diffusion_Sim) {
