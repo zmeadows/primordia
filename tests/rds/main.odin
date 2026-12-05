@@ -11,7 +11,6 @@ import "core:testing"
 
 TEST_DT :: f64(rds.MAX_DT)
 
-// TODO[@zmeadows][P0]: check that this is running multi-threaded, perhaps split up reference_vs_optimized
 // TODO[@zmeadows][P0]: hard-code ALL testing presets (don't let application defaults/presets change test results?)
 // TODO[@zmeadows][P1]: B-only diffusion: Your analytical diffusion test only exercises diffusion of A. A configuration with A identically zero and feed and kill disabled would isolate diffusion of B.
 // TODO[@zmeadows][P1]: Corner impulse: An independently calculated one-step result from a single perturbed corner cell would directly validate periodic wrapping and stencil weights.
@@ -415,146 +414,186 @@ conservation_of_concentration :: proc(t: ^testing.T) {
 	)
 }
 
-@(test)
-reference_vs_optimized :: proc(t: ^testing.T) {
+compare_reference_and_optimized :: proc(t: ^testing.T, settings: rds.Reaction_Diffusion_Settings, test_name: string) {
 	NSTEPS :: 200
 	TEST_DT :: 0.5
 	SINGLE_STEP_TOL :: 1e-6
 	MULTI_STEP_TOL :: 1e-4
 
-	CONFIGURATIONS :: []rds.Reaction_Diffusion_Preset {
-		{
-			name = "default",
-			settings = {diffusion = .A_Double, fk = .Coral, dims = .Square_256, init = .SingleSquare_Small},
-		},
-		{
-			name = "reaction_only",
-			settings = {diffusion = .Null, fk = .Spirals, dims = .Square_256, init = .Random_Uniform_Seeded},
-		},
-		{
-			name = "periodic_boundaries",
-			settings = {diffusion = .Equal, fk = .Null, dims = .Landscape_384, init = .Boundary_Seeds},
-		},
-		{
-			name = "dense_gradients",
-			settings = {diffusion = .B_Double, fk = .Worms, dims = .Square_384, init = .Random_Uniform_Seeded},
-		},
-		{
-			name = "high_frequency",
-			settings = {diffusion = .A_Double, fk = .Null, dims = .Square_256, init = .Checkerboard},
-		},
-		{
-			name = "sparse_perturbations",
-			settings = {diffusion = .A_Double_Slow, fk = .Spots, dims = .Landscape_384, init = .Random_Sparse_Seeded},
-		},
-		{
-			name = "random_discontinuities",
-			settings = {diffusion = .A_Triple, fk = .Mitosis, dims = .Square_256, init = .Random_Binary_Seeded},
-		},
-	}
-
 	MODES := [?]bool{true, false}
 
-	for config in CONFIGURATIONS {
-		for single_step in MODES {
-			mode := "multi-step"
-			tol: f64 = MULTI_STEP_TOL
+	for single_step in MODES {
+		mode := "multi-step"
+		tol: f64 = MULTI_STEP_TOL
 
-			if single_step {
-				mode = "single-step"
-				tol = SINGLE_STEP_TOL
-			}
-
-			sim := rds.sim_create(config.settings)
-			defer rds.sim_destroy(&sim)
-
-			rsim := rds.ref_sim_from(&sim)
-			defer rds.ref_sim_destroy(&rsim)
-
-			max_A_err: f64 = 0.
-			max_A_err_step := 0
-			max_A_err_index := 0
-
-			max_B_err: f64 = 0.
-			max_B_err_step := 0
-			max_B_err_index := 0
-
-			for step in 0 ..< NSTEPS {
-				if single_step {
-					rds.ref_sim_sync(&rsim, &sim)
-				}
-
-				rds.sim_integrate(&sim, TEST_DT)
-				rds.ref_sim_integrate(&rsim, TEST_DT)
-
-				for i in 0 ..< len(sim.A) {
-					A_err := abs(rsim.A[i] - f64(sim.A[i]))
-					B_err := abs(rsim.B[i] - f64(sim.B[i]))
-
-					if !(A_err <= tol) {
-						testing.expectf(
-							t,
-							false,
-							"[%s] %s: A mismatch: config=%s, step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
-							#procedure,
-							mode,
-							config.name,
-							step,
-							i,
-							f64(sim.A[i]),
-							rsim.A[i],
-							A_err,
-							tol,
-						)
-						return
-					}
-
-					if !(B_err <= tol) {
-						testing.expectf(
-							t,
-							false,
-							"[%s] %s: B mismatch: config=%s, step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
-							#procedure,
-							mode,
-							config.name,
-							step,
-							i,
-							f64(sim.B[i]),
-							rsim.B[i],
-							B_err,
-							tol,
-						)
-						return
-					}
-
-					if A_err > max_A_err {
-						max_A_err = A_err
-						max_A_err_step = step
-						max_A_err_index = i
-					}
-
-					if B_err > max_B_err {
-						max_B_err = B_err
-						max_B_err_step = step
-						max_B_err_index = i
-					}
-				}
-			}
-
-			log.infof(
-				"[%s] %s: config=%s, steps=%i, tol=%.1e, max_A_err=%.6e (step=%i, index=%i), max_B_err=%.6e (step=%i, index=%i)",
-				#procedure,
-				mode,
-				config.name,
-				NSTEPS,
-				tol,
-				max_A_err,
-				max_A_err_step,
-				max_A_err_index,
-				max_B_err,
-				max_B_err_step,
-				max_B_err_index,
-			)
+		if single_step {
+			mode = "single-step"
+			tol = SINGLE_STEP_TOL
 		}
+
+		sim := rds.sim_create(settings)
+		defer rds.sim_destroy(&sim)
+
+		rsim := rds.ref_sim_from(&sim)
+		defer rds.ref_sim_destroy(&rsim)
+
+		max_A_err: f64 = 0.
+		max_A_err_step := 0
+		max_A_err_index := 0
+
+		max_B_err: f64 = 0.
+		max_B_err_step := 0
+		max_B_err_index := 0
+
+		for step in 0 ..< NSTEPS {
+			if single_step {
+				rds.ref_sim_sync(&rsim, &sim)
+			}
+
+			rds.sim_integrate(&sim, TEST_DT)
+			rds.ref_sim_integrate(&rsim, TEST_DT)
+
+			for i in 0 ..< len(sim.A) {
+				A_err := abs(rsim.A[i] - f64(sim.A[i]))
+				B_err := abs(rsim.B[i] - f64(sim.B[i]))
+
+				if !(A_err <= tol) {
+					testing.expectf(
+						t,
+						false,
+						"[%s] %s: A mismatch: step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
+						test_name,
+						mode,
+						step,
+						i,
+						f64(sim.A[i]),
+						rsim.A[i],
+						A_err,
+						tol,
+					)
+					return
+				}
+
+				if !(B_err <= tol) {
+					testing.expectf(
+						t,
+						false,
+						"[%s] %s: B mismatch: step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
+						test_name,
+						mode,
+						step,
+						i,
+						f64(sim.B[i]),
+						rsim.B[i],
+						B_err,
+						tol,
+					)
+					return
+				}
+
+				if A_err > max_A_err {
+					max_A_err = A_err
+					max_A_err_step = step
+					max_A_err_index = i
+				}
+
+				if B_err > max_B_err {
+					max_B_err = B_err
+					max_B_err_step = step
+					max_B_err_index = i
+				}
+			}
+		}
+
+		log.infof(
+			"[%s] %s: steps=%i, tol=%.1e, max_A_err=%.6e (step=%i, index=%i), max_B_err=%.6e (step=%i, index=%i)",
+			test_name,
+			mode,
+			NSTEPS,
+			tol,
+			max_A_err,
+			max_A_err_step,
+			max_A_err_index,
+			max_B_err,
+			max_B_err_step,
+			max_B_err_index,
+		)
 	}
+}
+
+@(test)
+reference_vs_optimized_coral_single_square :: proc(t: ^testing.T) {
+	settings := rds.Reaction_Diffusion_Settings {
+		diffusion = .A_Double,
+		fk        = .Coral,
+		dims      = .Square_256,
+		init      = .SingleSquare_Small,
+	}
+	compare_reference_and_optimized(t, settings, #procedure)
+}
+
+@(test)
+reference_vs_optimized_reaction_only :: proc(t: ^testing.T) {
+	settings := rds.Reaction_Diffusion_Settings {
+		diffusion = .Null,
+		fk        = .Spirals,
+		dims      = .Square_256,
+		init      = .Random_Uniform_Seeded,
+	}
+	compare_reference_and_optimized(t, settings, #procedure)
+}
+
+@(test)
+reference_vs_optimized_periodic_boundaries :: proc(t: ^testing.T) {
+	settings := rds.Reaction_Diffusion_Settings {
+		diffusion = .Equal,
+		fk        = .Null,
+		dims      = .Landscape_384,
+		init      = .Boundary_Seeds,
+	}
+	compare_reference_and_optimized(t, settings, #procedure)
+}
+
+@(test)
+reference_vs_optimized_dense_gradients :: proc(t: ^testing.T) {
+	settings := rds.Reaction_Diffusion_Settings {
+		diffusion = .B_Double,
+		fk        = .Worms,
+		dims      = .Square_384,
+		init      = .Random_Uniform_Seeded,
+	}
+	compare_reference_and_optimized(t, settings, #procedure)
+}
+
+@(test)
+reference_vs_optimized_high_frequency :: proc(t: ^testing.T) {
+	settings := rds.Reaction_Diffusion_Settings {
+		diffusion = .A_Double,
+		fk        = .Null,
+		dims      = .Square_256,
+		init      = .Checkerboard,
+	}
+	compare_reference_and_optimized(t, settings, #procedure)
+}
+
+@(test)
+reference_vs_optimized_sparse_perturbations :: proc(t: ^testing.T) {
+	settings := rds.Reaction_Diffusion_Settings {
+		diffusion = .A_Double_Slow,
+		fk        = .Spots,
+		dims      = .Landscape_384,
+		init      = .Random_Sparse_Seeded,
+	}
+	compare_reference_and_optimized(t, settings, #procedure)
+}
+
+@(test)
+reference_vs_optimized_random_discontinuities :: proc(t: ^testing.T) {
+	settings := rds.Reaction_Diffusion_Settings {
+		diffusion = .A_Triple,
+		fk        = .Mitosis,
+		dims      = .Square_256,
+		init      = .Random_Binary_Seeded,
+	}
+	compare_reference_and_optimized(t, settings, #procedure)
 }
