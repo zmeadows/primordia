@@ -455,9 +455,10 @@ compare_reference_and_optimized :: proc(t: ^testing.T, settings: rds.Reaction_Di
 			rds.sim_integrate(&sim, TEST_DT)
 			rds.ref_sim_integrate(&rsim, TEST_DT)
 
-			for i in 0 ..< len(sim.A) {
-				A_err := abs(rsim.A[i] - f64(sim.A[i]))
-				B_err := abs(rsim.B[i] - f64(sim.B[i]))
+			for i in 0 ..< sim.width * sim.height {
+				cell := rds.sim_get_cell_flat(&sim, i)
+				A_err := abs(rsim.A[i] - f64(cell.A))
+				B_err := abs(rsim.B[i] - f64(cell.B))
 
 				if !(A_err <= tol) {
 					testing.expectf(
@@ -468,7 +469,7 @@ compare_reference_and_optimized :: proc(t: ^testing.T, settings: rds.Reaction_Di
 						mode,
 						step,
 						i,
-						f64(sim.A[i]),
+						f64(cell.A),
 						rsim.A[i],
 						A_err,
 						tol,
@@ -485,7 +486,7 @@ compare_reference_and_optimized :: proc(t: ^testing.T, settings: rds.Reaction_Di
 						mode,
 						step,
 						i,
-						f64(sim.B[i]),
+						f64(cell.B),
 						rsim.B[i],
 						B_err,
 						tol,

@@ -15,26 +15,17 @@ ref_sim_create :: proc(settings: Reaction_Diffusion_Settings) -> Reaction_Diffus
 }
 
 ref_sim_from :: proc(sim: ^Reaction_Diffusion_Sim) -> Reaction_Diffusion_Sim_Ref {
-	make_f64_array_copy :: proc(xs: []f32) -> []f64 {
-		new_data := make([]f64, len(xs))
-		for x, i in xs {
-			new_data[i] = f64(x)
-		}
-		return new_data
-	}
+	N := sim.width * sim.height
+	rsim: Reaction_Diffusion_Sim_Ref
+	rsim.A = make([]f64, N)
+	rsim.B = make([]f64, N)
+	rsim.A_next = make([]f64, N)
+	rsim.B_next = make([]f64, N)
+	rsim.width = sim.width
+	rsim.height = sim.height
 
-	return Reaction_Diffusion_Sim_Ref {
-		A = make_f64_array_copy(sim.A),
-		B = make_f64_array_copy(sim.B),
-		A_next = make([]f64, len(sim.A)),
-		B_next = make([]f64, len(sim.B)),
-		D_A = f64(sim.D_A),
-		D_B = f64(sim.D_B),
-		f = f64(sim.f),
-		k = f64(sim.k),
-		width = sim.width,
-		height = sim.height,
-	}
+	ref_sim_sync(&rsim, sim)
+	return rsim
 }
 
 ref_sim_destroy :: proc(rsim: ^Reaction_Diffusion_Sim_Ref) {
@@ -48,9 +39,10 @@ ref_sim_sync :: proc(rsim: ^Reaction_Diffusion_Sim_Ref, sim: ^Reaction_Diffusion
 	assert(rsim.width == sim.width)
 	assert(rsim.height == sim.height)
 
-	for i in 0 ..< len(sim.A) {
-		rsim.A[i] = f64(sim.A[i])
-		rsim.B[i] = f64(sim.B[i])
+	for i in 0 ..< sim.width * sim.height {
+		cell := sim_get_cell_flat(sim, i)
+		rsim.A[i] = f64(cell.A)
+		rsim.B[i] = f64(cell.B)
 	}
 
 	rsim.D_A = f64(sim.D_A)

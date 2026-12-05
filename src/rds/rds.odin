@@ -245,7 +245,6 @@ sim_get_cell :: #force_inline proc "contextless" (sim: ^Reaction_Diffusion_Sim, 
 	return Reaction_Diffusion_Cell{A = sim.A[i], B = sim.B[i]}
 }
 
-// TODO[@zmeadows][P0]: use this (or another opaque accessor) elsewhere in code (e.g. tests)
 sim_get_cell_flat :: #force_inline proc "contextless" (
 	sim: ^Reaction_Diffusion_Sim,
 	i: int,
