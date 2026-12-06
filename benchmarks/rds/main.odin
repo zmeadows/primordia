@@ -1,7 +1,7 @@
 package main
 
 // I'm implementing the GPU simulation and will update this benchmark to use it soon.
-main :: proc() {}
+main :: proc() {  }
 
 /*
 import cmn "primordia:common"

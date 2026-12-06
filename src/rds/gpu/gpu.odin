@@ -7,7 +7,10 @@ import "primordia:rds"
 import gl "vendor:OpenGL"
 
 @(private)
-State_Textures :: distinct [enum {Current, Next}]u32
+State_Textures :: distinct [enum {
+	Current,
+	Next,
+}]u32
 
 // Workgroup size, bindings, and uniform locations declared in integrate.comp.
 @(private)
@@ -30,10 +33,9 @@ Reaction_Diffusion_Sim :: struct {
 	width_logical, height_logical: int,
 	N_logical:                     int,
 	D_A, D_B, f, k:                f32,
-
-	storage: Maybe(State_Textures), // nil for a zero or destroyed simulation
-	program: u32, // integration compute program, 0 when not owned
-	sampler: u32, // periodic nearest-texel sampler, 0 when not owned
+	storage:                       Maybe(State_Textures), // nil for a zero or destroyed simulation
+	program:                       u32, // integration compute program, 0 when not owned
+	sampler:                       u32, // periodic nearest-texel sampler, 0 when not owned
 }
 
 // Returns a zero simulation and false on allocation or OpenGL failure.
@@ -233,8 +235,18 @@ transfer_rg :: proc(sim: ^Reaction_Diffusion_Sim, rg: [][2]f32, $readback: bool)
 		for y := 0; y < H; y += rows_per_read {
 			rows := min(rows_per_read, H - y)
 			gl.impl_GetTextureSubImage(
-				texture, 0, 0, i32(y), 0, i32(W), i32(rows), 1,
-				gl.RG, gl.FLOAT, i32(rows * row_bytes), &rg[y * W],
+				texture,
+				0,
+				0,
+				i32(y),
+				0,
+				i32(W),
+				i32(rows),
+				1,
+				gl.RG,
+				gl.FLOAT,
+				i32(rows * row_bytes),
+				&rg[y * W],
 			)
 			if !gl_succeeded("reading simulation concentrations") do return false
 		}
