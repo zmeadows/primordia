@@ -12,7 +12,6 @@ import "core:testing"
 
 TEST_DT: f64 : 0.5
 
-// TODO[@zmeadows][P2]: B-only corner impulse: Validate B diffusion, individual stencil weights, periodic wrapping, sim_write_state halo refresh, and a non-default timestep using an independently calculated one-step corner impulse.
 // TODO[@zmeadows][P2]: Support debug, release, and AddressSanitizer configurations through the existing just test recipe. Validate the CPU reference under all three configurations.
 
 @(test)
@@ -370,6 +369,116 @@ sinusoidal_diffusion :: proc(t: ^testing.T) {
 		max_error,
 		TOL,
 		max_error_step,
+		max_error_index,
+	)
+}
+
+@(test)
+b_diffusion_corner_impulse :: proc(t: ^testing.T) {
+	NSTEPS :: 1
+	DT: f64 : 0.25
+	TOL :: 1e-13
+	W :: 17
+	H :: 11
+
+	settings := rds.Reaction_Diffusion_Settings {
+		diffusion = rds.Diffusion_Explicit{r = 2.0, s = 1.0},
+		fk = rds.Feed_Kill_Rate_Explicit{f = 0, k = 0},
+		dims = [2]int{W, H},
+		init = proc(w, h: int, A, B: []f64) {
+			slice.fill(A, 0.)
+			slice.fill(B, 0.)
+		},
+	}
+
+	sim := rds_cpu.sim_create(settings)
+	defer rds_cpu.sim_destroy(&sim)
+
+	A := make([]f64, W * H)
+	defer delete(A)
+	B := make([]f64, W * H)
+	defer delete(B)
+
+	// The wrapped neighbors depend on sim_write_state refreshing the halo.
+	A_initial, B_initial: [W * H]f64
+	B_initial[0] = 1.0
+	rds_cpu.sim_write_state(&sim, A_initial[:], B_initial[:])
+
+	B_expected: [W * H]f64
+	B_expected[0] = 0.875
+	B_expected[1] = 0.025
+	B_expected[W - 1] = 0.025
+
+	B_expected[W] = 0.025
+	B_expected[W + 1] = 0.00625
+	B_expected[W + (W - 1)] = 0.00625
+
+	B_expected[(H - 1) * W] = 0.025
+	B_expected[(H - 1) * W + 1] = 0.00625
+	B_expected[(H - 1) * W + (W - 1)] = 0.00625
+
+	max_error: f64 = 0.
+	max_error_index := 0
+
+	for step in 0 ..= NSTEPS {
+		Btest := B_initial[:]
+		tol := f64(0)
+		if step > 0 {
+			rds_cpu.sim_integrate(&sim, DT)
+			Btest = B_expected[:]
+			tol = TOL
+		}
+		rds_cpu.sim_read_state(&sim, A, B)
+
+		for index in 0 ..< W * H {
+			Aactual := A[index]
+			if Aactual != 0. {
+				testing.expectf(
+					t,
+					false,
+					"[%s] A mismatch: step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
+					#procedure,
+					step,
+					index,
+					Aactual,
+					f64(0),
+					abs(Aactual),
+					f64(0),
+				)
+				return
+			}
+
+			Bactual := B[index]
+			error := abs(Bactual - Btest[index])
+			if !(error <= tol) {
+				testing.expectf(
+					t,
+					false,
+					"[%s] B mismatch: step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
+					#procedure,
+					step,
+					index,
+					Bactual,
+					Btest[index],
+					error,
+					tol,
+				)
+				return
+			}
+
+			if error > max_error {
+				max_error = error
+				max_error_index = index
+			}
+		}
+	}
+
+	log.infof(
+		"[%s] steps=%i, max_error=%.6e, tol=%.1e, max_error_index=%i",
+		#procedure,
+		NSTEPS,
+		max_error,
+		TOL,
 		max_error_index,
 	)
 }
