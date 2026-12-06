@@ -1,5 +1,6 @@
 package rds
 
+import "core:fmt"
 import "core:math/rand"
 import "core:slice"
 
@@ -27,6 +28,7 @@ Reaction_Diffusion_InitCond :: union {
 	InitCond_Apply_Fn,
 }
 
+@(private = "file")
 extract_initial_condition :: proc(init_cond: Reaction_Diffusion_InitCond) -> InitCond_Apply_Fn {
 	switch init in init_cond {
 	case InitCond_Apply_Fn:
@@ -64,6 +66,30 @@ extract_initial_condition :: proc(init_cond: Reaction_Diffusion_InitCond) -> Ini
 	}
 
 	unreachable()
+}
+
+apply_initial_condition :: proc(init: Reaction_Diffusion_InitCond, W_logical, H_logical: int, A_init, B_init: []f64) {
+	assert(W_logical > 0 && H_logical > 0)
+
+	N_logical := W_logical * H_logical
+	assert(len(A_init) == N_logical)
+	assert(len(B_init) == N_logical)
+
+	apply_fn := extract_initial_condition(init)
+	apply_fn(W_logical, H_logical, A_init, B_init)
+
+	for i in 0 ..< N_logical {
+		Ai := A_init[i]
+		Bi := B_init[i]
+
+		if !(Ai >= 0 && Ai <= 1) {
+			panic(fmt.tprintf("%s: invalid initial A[%d] = %v", #procedure, i, Ai))
+		}
+
+		if !(Bi >= 0 && Bi <= 1) {
+			panic(fmt.tprintf("%s: invalid initial B[%d] = %v", #procedure, i, Bi))
+		}
+	}
 }
 
 make_square_apply_fn :: proc($RATIO: f64) -> InitCond_Apply_Fn {

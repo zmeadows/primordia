@@ -2,6 +2,8 @@ package rds
 
 @(require) import cmn "primordia:common"
 
+MAX_DT: f64 : 0.5
+
 Diffusion_Preset :: enum u8 {
 	Null,
 	Equal,
@@ -21,9 +23,9 @@ Diffusion_Parameters :: union {
 	Diffusion_Preset,
 }
 
-extract_diffusion_params :: proc(params: Diffusion_Parameters) -> [2]f64 {
+extract_diffusion_params :: proc(params: Diffusion_Parameters) -> (D_A, D_B: f64) {
 	@(rodata, static)
-	DIFFUSION_PARAM_PRESET_VALUES := [Diffusion_Preset][2]f64 {
+	PRESET_VALUES := [Diffusion_Preset][2]f64 {
 		.Null          = {1.0, 0.0},
 		.Equal         = {1.0, 1.0},
 		.A_Double      = {2.0, 1.0},
@@ -34,14 +36,18 @@ extract_diffusion_params :: proc(params: Diffusion_Parameters) -> [2]f64 {
 
 	switch p in params {
 	case Diffusion_Explicit:
-		// TODO[@zmeadows][P2]: validate non NaN, etc
-		if p.r <= 0 do panic(#procedure + ": invalid diffusion parameter p encountered")
-		if p.s < 0 do panic(#procedure + ": invalid diffusion parameter s encountered")
+		if !(p.r > 0) do panic(#procedure + ": invalid diffusion parameter r")
+		if !(p.s >= 0) do panic(#procedure + ": invalid diffusion parameter s")
 
-		return {p.r, p.s}
+		S2 := p.s * p.s
+		return S2, S2 / p.r
 
 	case Diffusion_Preset:
-		return DIFFUSION_PARAM_PRESET_VALUES[p]
+		vals := PRESET_VALUES[p]
+		R := vals[0]
+		S2 := vals[1] * vals[1]
+
+		return S2, S2 / R
 	}
 
 	unreachable()
@@ -98,9 +104,4 @@ Reaction_Diffusion_Settings :: struct #all_or_none {
 	init:      Reaction_Diffusion_InitCond,
 	dims:      cmn.Grid_Dimensions,
 	// NOTE: D_A = s^2, D_B = s^2 / r => r = D_A / D_B
-}
-
-// TODO[@zmeadows][P2]: If we let other sim parameters vary over space/time, they should be included in this struct
-Reaction_Diffusion_Cell :: struct {
-	A, B: f64,
 }

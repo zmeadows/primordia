@@ -4,9 +4,6 @@ package rds_cpu
 @(require) import "primordia:rds"
 
 import "core:mem"
-import "core:time"
-
-MAX_DT: f64 : 0.5
 
 alloc_f64_array :: #force_inline proc(n: int) -> []f64 {
 	data, err := mem.make_aligned([]f64, n, 64)
@@ -96,9 +93,7 @@ sim_create :: proc(
 	H_physical := H_logical + 2
 	N_physical := W_physical * H_physical
 
-	diffusion := rds.extract_diffusion_params(settings.diffusion)
-	R := diffusion[0]
-	S := diffusion[1]
+	D_A, D_B := rds.extract_diffusion_params(settings.diffusion)
 
 	rates := rds.extract_feed_kill_rates(settings.fk)
 	F := rates[0]
@@ -109,8 +104,8 @@ sim_create :: proc(
 		B               = alloc_f64_array(N_physical),
 		A_next          = alloc_f64_array(N_physical),
 		B_next          = alloc_f64_array(N_physical),
-		D_A             = S * S,
-		D_B             = S * S / R,
+		D_A             = D_A,
+		D_B             = D_B,
 		f               = F,
 		k               = K,
 		width_logical   = W_logical,
@@ -127,21 +122,7 @@ sim_create :: proc(
 	defer delete(A_init)
 	defer delete(B_init)
 
-	apply_fn := rds.extract_initial_condition(settings.init)
-	apply_fn(sim.width_logical, sim.height_logical, A_init, B_init)
-
-	for i in 0 ..< N_logical {
-		Ai := A_init[i]
-		Bi := B_init[i]
-
-		if !(Ai >= 0 && Ai <= 1) {
-			panic(#procedure + ": invalid initial conditions for A encountered.")
-		}
-
-		if !(Bi >= 0 && Bi <= 1) {
-			panic(#procedure + ": invalid initial conditions for B encountered.")
-		}
-	}
+	rds.apply_initial_condition(settings.init, sim.width_logical, sim.height_logical, A_init, B_init)
 
 	for irow in 0 ..< H_logical {
 		start_logical := irow * W_logical
@@ -230,39 +211,34 @@ sim_integrate_kernel :: #force_inline proc "contextless" (
 	}
 }
 
-sim_update_budgeted :: proc(sim: ^Reaction_Diffusion_Sim, budget: time.Duration) -> int {
-	start := time.tick_now()
-	steps := 0
-
-	for time.tick_since(start) < budget {
-		sim_integrate(sim, MAX_DT)
-		steps += 1
-	}
-
-	return steps
-}
-
 // Each output buffer holds N_logical concentrations in row-major order.
-sim_retrieve_pixels :: proc "contextless" (
-	sim: ^Reaction_Diffusion_Sim,
-	#no_alias Abuf: []f64,
-	#no_alias Bbuf: []f64,
-) {
+sim_read_state :: proc "contextless" (sim: ^Reaction_Diffusion_Sim, #no_alias A_out: []f64, #no_alias B_out: []f64) {
+	assert_contextless(len(A_out) == sim.N_logical)
+	assert_contextless(len(B_out) == sim.N_logical)
+
 	for irow in 0 ..< sim.height_logical {
 		from_start, from_end := logical_row_to_physical_span(sim, irow)
 		to_start := irow * sim.width_logical
 		to_end := to_start + sim.width_logical
-		cmn.copy_non_overlapping(Abuf[to_start:to_end], sim.A[from_start:from_end])
-		cmn.copy_non_overlapping(Bbuf[to_start:to_end], sim.B[from_start:from_end])
+
+		cmn.copy_non_overlapping(A_out[to_start:to_end], sim.A[from_start:from_end])
+		cmn.copy_non_overlapping(B_out[to_start:to_end], sim.B[from_start:from_end])
 	}
 }
 
-cell_from_logical_index :: #force_inline proc "contextless" (
-	sim: ^Reaction_Diffusion_Sim,
-	i_logical: int,
-) -> rds.Reaction_Diffusion_Cell {
-	assert_contextless(0 <= i_logical && i_logical <= sim.N_logical)
+// Each input buffer holds N_logical concentrations in row-major order.
+sim_write_state :: proc "contextless" (sim: ^Reaction_Diffusion_Sim, #no_alias A_in: []f64, #no_alias B_in: []f64) {
+	assert_contextless(len(A_in) == sim.N_logical)
+	assert_contextless(len(B_in) == sim.N_logical)
 
-	i_physical := logical_index_to_physical_index(sim, i_logical)
-	return rds.Reaction_Diffusion_Cell{A = sim.A[i_physical], B = sim.B[i_physical]}
+	for irow in 0 ..< sim.height_logical {
+		to_start, to_end := logical_row_to_physical_span(sim, irow)
+		from_start := irow * sim.width_logical
+		from_end := from_start + sim.width_logical
+
+		cmn.copy_non_overlapping(sim.A[to_start:to_end], A_in[from_start:from_end])
+		cmn.copy_non_overlapping(sim.B[to_start:to_end], B_in[from_start:from_end])
+	}
+
+	sim_halo_refresh(sim)
 }

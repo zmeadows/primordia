@@ -146,13 +146,29 @@ The agent may freely create and run temporary tests, scripts, diagnostic program
 
 ## Primordia-specific requirements
 
-- Keep simulation state, numerical integration, visualization, and benchmarking responsibilities clear. Introduce shared interfaces only as actual requirements justify them.
-- Preserve explicit allocation, destruction, and resource ownership patterns where appropriate. Do not conceal expensive work behind innocuous-looking interfaces.
-- Keep production reaction-diffusion concentration storage private to the storage-owning implementation. The reference implementation, tests, application, and benchmarks must use logical state interfaces and must not depend on physical array sizes, layouts, strides, or indices. Logical dimensions and scalar parameters may be accessed directly. The reference retains its independent `f64` representation.
-- The optimized reaction-diffusion integrator in `src/rds/rds.odin` and the higher-precision reference in `src/rds/reference.odin` serve different purposes. Preserve the reference integrator's independent `f64` state and integration implementation. Their intentional duplication is valuable for detecting errors in the optimized implementation.
-- Do not mechanically share numerical kernels between the reference and optimized integrators. Keep the reference straightforward, trustworthy, and independent of production optimizations. Deliberate shared setup and state-conversion utilities are not prohibited.
+### Reaction-diffusion architecture
+
+- Keep simulation state, numerical integration, visualization, and benchmarking responsibilities clear.
+- The shared `rds` package in `src/rds/` owns the implementation-independent mathematical model, settings, presets, initial conditions, parameter derivation, and numerical constants. It must not depend on either solver implementation or on graphics infrastructure. Use `f64` as the canonical precision for shared floating-point model parameters and initial conditions.
+- The `rds_cpu` package in `src/rds/cpu/` owns the independent `f64` CPU integrator. Its primary purpose is numerical reference computation and validation, not production visualization or real-time performance. Preserve its accuracy, straightforward implementation, and existing useful optimizations; do not maintain a separate FP32 CPU solver merely for comparison.
+- The `rds_gpu` package in `src/rds/gpu/` owns the production `f32` GPU integrator and its simulation resources. Convert shared numerical parameters and initial conditions to `f32` at the GPU implementation boundary. Keep GPU-specific execution and storage details out of the shared model.
+- Do not introduce a common solver interface, runtime polymorphism, procedure-pointer dispatch, wrapper types, or adapters merely to make the CPU and GPU implementations interchangeable. Prefer independent types and similarly named procedures where their semantics naturally agree. The application is intended to use the GPU solver directly; the comparison infrastructure does not require interchangeable runtime backends.
+- Preserve explicit allocation, destruction, and resource ownership patterns where appropriate. Do not conceal expensive work behind innocuous-looking interfaces, particularly GPU synchronization and readback.
+- Keep concentration storage private to its owning implementation. Tests and other callers must not depend on physical array sizes, layouts, strides, or indices. Logical dimensions and scalar parameters may be accessed directly. Use a consistent logical cell ordering and bulk state retrieval for numerical comparisons, without requiring a shared physical representation or individual GPU cell readbacks.
+- Do not mechanically share numerical kernels between the CPU reference and GPU integrator. Their independent implementations are valuable for detecting errors. Share model parameters, initial-condition generation, and state-conversion utilities where this reduces meaningful complexity without coupling the kernels.
 - Preserve the established numerical model, discretization, boundary conditions, and integration semantics unless the task explicitly calls for changing them. Do not silently change the scientific problem to make an implementation faster or simpler.
-- Use existing `tests/rds` and `benchmarks/rds` infrastructure for relevant validation. The permanent-test approval policy applies regardless of existing TODOs suggesting additional tests.
+
+### Numerical validation
+
+- Use the existing `tests/rds` infrastructure. Preserve the analytical validation of the CPU reference and adapt the existing reference-versus-optimized comparisons to compare the FP64 CPU and FP32 GPU solvers when the GPU implementation becomes available.
+- Preserve both established comparison modes: single-step comparisons from equivalent starting states to isolate integration errors, and multi-step comparisons of independently evolved states to measure accumulated numerical differences. Use equivalent model parameters, initial conditions, and timesteps, accounting for the precision difference. Do not require bitwise equality between different floating-point precisions or execution architectures.
+- The permanent-test approval policy applies regardless of existing TODOs suggesting additional tests. Do not weaken existing numerical checks or change their tolerances merely to obtain passing results.
+
+### Benchmarking and tooling
+
+- Retain the existing `benchmarks/rds` infrastructure for production solver performance. When GPU benchmarking becomes available, benchmark the GPU integrator only; the CPU reference is not a production performance target.
+- Preserve the exact existing CSV schema and column order in `benchmarks/history/rds.csv`, including historical CPU records. Retain the existing statistical sampling, metrics, and provenance infrastructure where applicable. Distinguish the GPU measurement protocol from the historical CPU protocol; do not silently treat CPU and GPU results as comparable optimization baselines.
+- Measure completed GPU integration work, not asynchronous command submission alone. Exclude unrelated initialization, rendering, and state readback from solver throughput measurements. Record GPU and driver provenance separately if it cannot be represented in the existing CSV schema, and do not compare performance across incompatible benchmark protocols or hardware without identifying the difference.
 - Consult the `justfile` for current commands and build flags. Relevant commands include `just check`, `just build`, `just test rds`, `just bench rds`, and `just fmt`. Some benchmark and run recipes configure CPU affinity and process priority; report permission or platform limitations rather than silently changing the benchmark conditions.
 - Avoid unrelated formatting churn when using the repository-wide formatter.
 

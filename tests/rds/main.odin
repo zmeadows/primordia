@@ -10,7 +10,7 @@ import "core:math/rand"
 import "core:slice"
 import "core:testing"
 
-TEST_DT :: rds_cpu.MAX_DT
+TEST_DT :: rds.MAX_DT
 
 // TODO[@zmeadows][P1]: set up a just task for running tests in debug/sanitizer modes?
 // TODO[@zmeadows][P1]: hard-code ALL testing presets (don't let application defaults/presets change test results?)
