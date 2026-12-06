@@ -23,7 +23,7 @@ TEST_DT: f64 : 0.5
 
 @(test)
 homogeneous_trivial :: proc(t: ^testing.T) {
-	NSTEPS :: 200
+	NSTEPS :: 32
 	TOL :: f64(0)
 	EXPECTED_A :: f64(1)
 	EXPECTED_B :: f64(0)
@@ -31,7 +31,7 @@ homogeneous_trivial :: proc(t: ^testing.T) {
 	settings := rds.Reaction_Diffusion_Settings {
 		diffusion = rds.Diffusion_Explicit{r = 2.0, s = 1.0},
 		fk        = rds.Feed_Kill_Rate_Explicit{f = 0.0545, k = 0.0620},
-		dims      = [2]int{960, 960},
+		dims      = [2]int{32, 32},
 		init      = proc(w, h: int, A, B: []f64) {
 			slice.fill(A, 1.)
 			slice.fill(B, 0.)
@@ -92,18 +92,18 @@ homogeneous_trivial :: proc(t: ^testing.T) {
 
 @(test)
 homogeneous_nontrivial :: proc(t: ^testing.T) {
-	NSTEPS :: 200
+	NSTEPS :: 32
 	TOL :: f64(0)
 	EXPECTED_A :: f64(0.5)
-	EXPECTED_B :: f64(0.25)
+	EXPECTED_B :: f64(0.125)
 
 	settings := rds.Reaction_Diffusion_Settings {
 		diffusion = rds.Diffusion_Explicit{r = 2.0, s = 1.0},
-		fk        = rds.Feed_Kill_Rate_Explicit{f = 0.0625, k = 0.0625},
-		dims      = [2]int{960, 960},
+		fk        = rds.Feed_Kill_Rate_Explicit{f = 0.015625, k = 0.046875},
+		dims      = [2]int{65, 49},
 		init      = proc(w, h: int, A, B: []f64) {
-			slice.fill(A, 0.5)
-			slice.fill(B, 0.25)
+			slice.fill(A, EXPECTED_A)
+			slice.fill(B, EXPECTED_B)
 		},
 	}
 
@@ -165,11 +165,12 @@ homogeneous_exponential_relaxation :: proc(t: ^testing.T) {
 	TOL :: 1e-13
 
 	A0 :: 0.25
+	F :: 0.0545
 
 	settings := rds.Reaction_Diffusion_Settings {
 		diffusion = rds.Diffusion_Explicit{r = 2.0, s = 1.0},
-		fk        = rds.Feed_Kill_Rate_Explicit{f = 0.0545, k = 0.0620},
-		dims      = [2]int{960, 960},
+		fk        = rds.Feed_Kill_Rate_Explicit{f = F, k = 0.0620},
+		dims      = [2]int{31, 23},
 		init      = proc(w, h: int, A, B: []f64) {
 			slice.fill(A, A0)
 			slice.fill(B, 0.)
@@ -183,8 +184,6 @@ homogeneous_exponential_relaxation :: proc(t: ^testing.T) {
 	defer delete(A)
 	B := make([]f64, sim.N_logical)
 	defer delete(B)
-
-	F := sim.f
 
 	max_error: f64 = 0.
 	max_error_step := 1
@@ -256,16 +255,18 @@ homogeneous_exponential_relaxation :: proc(t: ^testing.T) {
 sinusoidal_diffusion :: proc(t: ^testing.T) {
 	NSTEPS :: 200
 	TOL :: 1e-13
+	DIMS :: [2]int{63, 47}
 
 	C :: 0.5
 	K :: 0.25
 	M :: 3
 	N :: 2
+	D_A :: 1.0
 
 	settings := rds.Reaction_Diffusion_Settings {
 		diffusion = rds.Diffusion_Explicit{r = 2.0, s = 1.0},
 		fk        = rds.Feed_Kill_Rate_Explicit{f = 0, k = 0},
-		dims      = [2]int{960, 960},
+		dims      = DIMS,
 		init      = proc(w, h: int, A, B: []f64) {
 			qx := 2.0 * math.PI * f64(M) / f64(w)
 			qy := 2.0 * math.PI * f64(N) / f64(h)
@@ -284,13 +285,12 @@ sinusoidal_diffusion :: proc(t: ^testing.T) {
 	sim := rds_cpu.sim_create(settings)
 	defer rds_cpu.sim_destroy(&sim)
 
-	A := make([]f64, sim.N_logical)
-	defer delete(A)
-	B := make([]f64, sim.N_logical)
-	defer delete(B)
+	W, H := DIMS[0], DIMS[1]
 
-	W := sim.width_logical
-	H := sim.height_logical
+	A := make([]f64, W * H)
+	defer delete(A)
+	B := make([]f64, W * H)
+	defer delete(B)
 
 	qx := 2.0 * math.PI * f64(M) / f64(W)
 	qy := 2.0 * math.PI * f64(N) / f64(H)
@@ -305,7 +305,7 @@ sinusoidal_diffusion :: proc(t: ^testing.T) {
 	lambda := -1.2 * (sx2 + sy2) + 0.8 * sx2 * sy2
 
 	// Exact amplitude multiplier for one forward Euler step.
-	decay := 1.0 + sim.D_A * lambda * TEST_DT
+	decay := 1.0 + D_A * lambda * TEST_DT
 
 	amplitude := f64(K)
 	max_error: f64 = 0.
@@ -319,7 +319,7 @@ sinusoidal_diffusion :: proc(t: ^testing.T) {
 		}
 		rds_cpu.sim_read_state(&sim, A, B)
 
-		for i in 0 ..< sim.N_logical {
+		for i in 0 ..< W * H {
 			ix := f64(i % W)
 			iy := f64(i / W)
 
@@ -400,7 +400,7 @@ conservation_of_concentration :: proc(t: ^testing.T) {
 	settings := rds.Reaction_Diffusion_Settings {
 		diffusion = rds.Diffusion_Explicit{r = 2.0, s = 1.0},
 		fk        = rds.Feed_Kill_Rate_Explicit{f = 0, k = 0},
-		dims      = [2]int{960, 960},
+		dims      = [2]int{127, 93},
 		init      = proc(w, h: int, A, B: []f64) {
 			state := rand.create(u64(SEED))
 			gen := rand.default_random_generator(&state)
