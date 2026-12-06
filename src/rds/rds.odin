@@ -9,6 +9,14 @@ MAX_DT: f32 : 0.5
 
 // TODO[@zmeadows][P1]: speed improvement with non-aliasing versions of copy?
 
+alloc_f32_array :: #force_inline proc(n: int) -> []f32 {
+	data, err := mem.make_aligned([]f32, n, 64)
+	if err != .None {
+		panic("out of memory.")
+	}
+	return data
+}
+
 Diffusion_Preset :: enum u8 {
 	Null,
 	Equal,
@@ -109,7 +117,6 @@ Reaction_Diffusion_Settings :: struct #all_or_none {
 
 Reaction_Diffusion_Sim :: struct #all_or_none {
 	A, B, A_next, B_next:            []f32, // data storage (including halo)
-	pixels:                          []f32, // pixel buffer for GPU (logical dimensions, no halo)
 	width_logical, height_logical:   int, // logical grid dimensions (independent of physical data layout)
 	width_physical, height_physical: int, // physical array dimensions (including halo)
 	N_logical, N_physical:           int,
@@ -196,20 +203,11 @@ sim_create :: proc(
 	F := rates[0]
 	K := rates[1]
 
-	alloc_f32_array :: proc(n: int) -> []f32 {
-		data, err := mem.make_aligned([]f32, n, 64)
-		if err != .None {
-			panic("out of memory.")
-		}
-		return data
-	}
-
 	sim := Reaction_Diffusion_Sim {
 		A               = alloc_f32_array(N_physical),
 		B               = alloc_f32_array(N_physical),
 		A_next          = alloc_f32_array(N_physical),
 		B_next          = alloc_f32_array(N_physical),
-		pixels          = alloc_f32_array(N_logical),
 		D_A             = S * S,
 		D_B             = S * S / R,
 		f               = F,
@@ -264,7 +262,6 @@ sim_destroy :: proc(sim: ^Reaction_Diffusion_Sim) {
 	delete(sim.B)
 	delete(sim.A_next)
 	delete(sim.B_next)
-	delete(sim.pixels)
 }
 
 sim_integrate :: #force_no_inline proc "contextless" (sim: ^Reaction_Diffusion_Sim, dt: f32) {
@@ -344,15 +341,18 @@ sim_update_budgeted :: proc(sim: ^Reaction_Diffusion_Sim, budget: time.Duration)
 
 // TODO[@zmeadows][P1]: allow alternate visualization options (e.g. sqrt(B), log(A))
 // CONTRACT: Result is borrowed read-only data, valid only until the next call to sim_pixels
-sim_pixels :: proc(sim: ^Reaction_Diffusion_Sim) -> [^]f32 {
+sim_retrieve_pixels :: proc "contextless" (
+	sim: ^Reaction_Diffusion_Sim,
+	#no_alias Abuf: []f32,
+	#no_alias Bbuf: []f32,
+) {
 	for irow in 0 ..< sim.height_logical {
 		from_start, from_end := logical_row_to_physical_span(sim, irow)
 		to_start := irow * sim.width_logical
 		to_end := to_start + sim.width_logical
-		cmn.copy_non_overlapping(sim.pixels[to_start:to_end], sim.B[from_start:from_end])
+		cmn.copy_non_overlapping(Abuf[to_start:to_end], sim.A[from_start:from_end])
+		cmn.copy_non_overlapping(Bbuf[to_start:to_end], sim.B[from_start:from_end])
 	}
-
-	return raw_data(sim.pixels)
 }
 
 // TODO[@zmeadows][P2]: If we let other sim parameters vary over space/time, they should be included in this struct

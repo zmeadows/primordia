@@ -16,6 +16,9 @@ main :: proc() {
 	sim: rds.Reaction_Diffusion_Sim = rds.sim_create(settings)
 	defer rds.sim_destroy(&sim)
 
+	Abuf := rds.alloc_f32_array(sim.N_logical)
+	Bbuf := rds.alloc_f32_array(sim.N_logical)
+
 	WIN_DIMS := cmn.suggested_window_resolution(settings.dims)
 
 	SCREEN_RECT := rl.Rectangle {
@@ -42,8 +45,25 @@ main :: proc() {
 	rl.InitWindow(WIN_DIMS[0], WIN_DIMS[1], "primordia")
 	defer rl.CloseWindow()
 
-	texture := cmn.texture_create(i32(sim.width_logical), i32(sim.height_logical), .UNCOMPRESSED_R32)
-	defer rl.UnloadTexture(texture)
+	texture_A := cmn.texture_create(i32(sim.width_logical), i32(sim.height_logical), .UNCOMPRESSED_R32)
+	defer rl.UnloadTexture(texture_A)
+
+	texture_B := cmn.texture_create(i32(sim.width_logical), i32(sim.height_logical), .UNCOMPRESSED_R32)
+	defer rl.UnloadTexture(texture_B)
+
+	TEXTURES := [2]rl.Texture2D{texture_A, texture_B}
+
+	for texture in TEXTURES {
+		rl.SetTextureFilter(texture, .BILINEAR)
+		rl.SetTextureWrap(texture, .REPEAT)
+	}
+
+	shader_source :: #load("shaders/glossy_blood.fs", cstring)
+
+	shader := rl.LoadShaderFromMemory(nil, shader_source)
+	defer rl.UnloadShader(shader)
+
+	texture_B_loc := rl.GetShaderLocation(shader, "texture1")
 
 	time_prev: time.Tick = time.tick_now()
 	time_start := time_prev
@@ -60,13 +80,22 @@ main :: proc() {
 		}
 		mcup += 1e-6 * f64(nsteps * sim.N_logical)
 
-		rl.UpdateTexture(texture, rds.sim_pixels(&sim))
+		rds.sim_retrieve_pixels(&sim, Abuf, Bbuf)
+
+		rl.UpdateTexture(texture_A, raw_data(Abuf))
+		rl.UpdateTexture(texture_B, raw_data(Bbuf))
 
 		rl.BeginDrawing()
-		rl.DrawTexturePro(texture, SIM_RECT, SCREEN_RECT, 0, 0, rl.WHITE)
+
+		rl.BeginShaderMode(shader)
+
+		rl.SetShaderValueTexture(shader, texture_B_loc, texture_B)
+		rl.DrawTexturePro(texture_A, SIM_RECT, SCREEN_RECT, 0, 0, rl.WHITE)
+
+		rl.EndShaderMode()
+
 		rl.DrawFPS(10, 10)
 		rl.EndDrawing()
-
 		nframes += 1
 	}
 
