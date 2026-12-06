@@ -2,11 +2,26 @@ package rds_gpu
 
 import "core:fmt"
 import cmn "primordia:common"
+import "primordia:graphics"
 import "primordia:rds"
 import gl "vendor:OpenGL"
 
 @(private)
 State_Textures :: distinct [enum {Current, Next}]u32
+
+// Workgroup size, bindings, and uniform locations declared in integrate.comp.
+@(private)
+INTEGRATE_SOURCE :: #load("integrate.comp", string)
+@(private)
+WORKGROUP_SIZE :: 16
+@(private)
+Integrate_Uniform :: enum i32 {
+	D_A,
+	D_B,
+	f,
+	k,
+	dt,
+}
 
 // A live simulation has one owner. Keep its creating context current for all
 // operations, with the OpenGL entry points loaded and error flags clear.
@@ -17,6 +32,8 @@ Reaction_Diffusion_Sim :: struct {
 	D_A, D_B, f, k:                f32,
 
 	storage: Maybe(State_Textures), // nil for a zero or destroyed simulation
+	program: u32, // integration compute program, 0 when not owned
+	sampler: u32, // periodic nearest-texel sampler, 0 when not owned
 }
 
 // Returns a zero simulation and false on allocation or OpenGL failure.
@@ -70,15 +87,63 @@ sim_create :: proc(settings: rds.Reaction_Diffusion_Settings) -> (result: Reacti
 	}
 
 	if !pack_and_upload(&sim, A, B) do return {}, false
+
+	sim.program = graphics.compute_program_create(INTEGRATE_SOURCE)
+	if sim.program == 0 do return {}, false
+
+	// A sampler object overrides the sampling state of whichever texture is
+	// bound to its unit, so the integrator controls wrapping and filtering.
+	gl.impl_CreateSamplers(1, &sim.sampler)
+	if !gl_succeeded("creating the simulation sampler") do return {}, false
+	gl.SamplerParameteri(sim.sampler, gl.TEXTURE_WRAP_S, gl.REPEAT)
+	gl.SamplerParameteri(sim.sampler, gl.TEXTURE_WRAP_T, gl.REPEAT)
+	gl.SamplerParameteri(sim.sampler, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+	gl.SamplerParameteri(sim.sampler, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+
 	return sim, true
 }
 
-// Deletes both textures and clears the owner. A zero simulation owns nothing.
+// Deletes all simulation resources and clears the owner. A zero simulation owns nothing.
 sim_destroy :: proc(sim: ^Reaction_Diffusion_Sim) {
 	if textures, live := sim.storage.(State_Textures); live {
 		gl.DeleteTextures(len(textures), raw_data(&textures))
 	}
+	if sim.program != 0 do gl.DeleteProgram(sim.program)
+	if sim.sampler != 0 do gl.DeleteSamplers(1, &sim.sampler)
 	sim^ = {}
+}
+
+// Submits one forward Euler step without waiting for the GPU. Leaves the
+// integration program in use, the current texture and periodic sampler on
+// texture unit 0, and the written texture on image unit 0. GL calls here fail
+// only when the simulation's preconditions are violated, which debug builds
+// report through the binding's error-checking wrappers.
+sim_integrate :: proc(sim: ^Reaction_Diffusion_Sim, dt: f32) {
+	textures := &sim.storage.(State_Textures)
+
+	gl.UseProgram(sim.program)
+	gl.ProgramUniform1f(sim.program, i32(Integrate_Uniform.D_A), sim.D_A)
+	gl.ProgramUniform1f(sim.program, i32(Integrate_Uniform.D_B), sim.D_B)
+	gl.ProgramUniform1f(sim.program, i32(Integrate_Uniform.f), sim.f)
+	gl.ProgramUniform1f(sim.program, i32(Integrate_Uniform.k), sim.k)
+	gl.ProgramUniform1f(sim.program, i32(Integrate_Uniform.dt), dt)
+
+	gl.BindTextureUnit(0, textures[.Current])
+	gl.BindSampler(0, sim.sampler)
+	gl.BindImageTexture(0, textures[.Next], 0, false, 0, gl.WRITE_ONLY, gl.RG32F)
+
+	// Cover every logical cell; the shader discards the excess invocations.
+	groups_x := (sim.width_logical + WORKGROUP_SIZE - 1) / WORKGROUP_SIZE
+	groups_y := (sim.height_logical + WORKGROUP_SIZE - 1) / WORKGROUP_SIZE
+	gl.DispatchCompute(u32(groups_x), u32(groups_y), 1)
+
+	// Image stores are incoherent with later GL operations. Make this step's
+	// output visible to the next step's texture fetches, and hold the next
+	// step's image stores until this step's fetches from the texture they will
+	// overwrite have completed. Transfers issue their own barrier.
+	gl.MemoryBarrier(gl.TEXTURE_FETCH_BARRIER_BIT | gl.SHADER_IMAGE_ACCESS_BARRIER_BIT)
+
+	textures[.Current], textures[.Next] = textures[.Next], textures[.Current]
 }
 
 @(private)
@@ -154,6 +219,10 @@ transfer_rg :: proc(sim: ^Reaction_Diffusion_Sim, rg: [][2]f32, $readback: bool)
 			if saved[i] != 0 do gl.PixelStorei(param, saved[i])
 		}
 	}
+
+	// Integration writes the current texture with incoherent image stores.
+	// Order both readback and replacement after those writes complete.
+	gl.MemoryBarrier(gl.TEXTURE_UPDATE_BARRIER_BIT)
 
 	texture := sim.storage.(State_Textures)[.Current]
 	W, H := sim.width_logical, sim.height_logical

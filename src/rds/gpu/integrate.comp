@@ -1,0 +1,55 @@
+#version 460 core
+
+// One forward Euler step of the Gray-Scott model, one invocation per cell.
+// Keep the workgroup size, bindings, and uniform locations in step with gpu.odin.
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+// The integrator binds a NEAREST, REPEAT sampler to this unit. Periodic
+// neighbors come from the GL wrap rule: the texel offset is added to
+// size * s before floor() and the REPEAT modulo, so texel-center coordinates
+// select exact cells on any grid size.
+layout(binding = 0) uniform sampler2D current;
+layout(binding = 0, rg32f) uniform writeonly image2D next;
+
+layout(location = 0) uniform float D_A;
+layout(location = 1) uniform float D_B;
+layout(location = 2) uniform float f;
+layout(location = 3) uniform float k;
+layout(location = 4) uniform float dt;
+
+void main()
+{
+    ivec2 cell = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = textureSize(current, 0);
+    if (any(greaterThanEqual(cell, size))) {
+        return;
+    }
+
+    vec2 s = (vec2(cell) + 0.5) / vec2(size);
+
+    // Each texel holds (A, B), so the stencil evaluates both Laplacians at once.
+    vec2 center = textureLod(current, s, 0.0).rg;
+    vec2 north = textureLodOffset(current, s, 0.0, ivec2(0, -1)).rg;
+    vec2 west = textureLodOffset(current, s, 0.0, ivec2(-1, 0)).rg;
+    vec2 east = textureLodOffset(current, s, 0.0, ivec2(1, 0)).rg;
+    vec2 south = textureLodOffset(current, s, 0.0, ivec2(0, 1)).rg;
+    vec2 northwest = textureLodOffset(current, s, 0.0, ivec2(-1, -1)).rg;
+    vec2 northeast = textureLodOffset(current, s, 0.0, ivec2(1, -1)).rg;
+    vec2 southwest = textureLodOffset(current, s, 0.0, ivec2(-1, 1)).rg;
+    vec2 southeast = textureLodOffset(current, s, 0.0, ivec2(1, 1)).rg;
+
+    // Nine-point Mehrstellen stencil. The differences vanish exactly on
+    // homogeneous fields, so a uniform state has a zero Laplacian.
+    vec2 four_C = 4.0 * center;
+    vec2 axial = north + west + east + south - four_C;
+    vec2 diagonal = northwest + northeast + southwest + southeast - four_C;
+    vec2 L = 0.2 * axial + 0.05 * diagonal;
+
+    float A = center.x;
+    float B = center.y;
+    float A_next = A + (D_A * L.x - A * B * B + f * (1.0 - A)) * dt;
+    float B_next = B + (D_B * L.y + A * B * B - (k + f) * B) * dt;
+
+    imageStore(next, cell, vec4(A_next, B_next, 0.0, 0.0));
+}
