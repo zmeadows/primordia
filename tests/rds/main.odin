@@ -10,10 +10,9 @@ import "core:math/rand"
 import "core:slice"
 import "core:testing"
 
-TEST_DT :: rds.MAX_DT
+TEST_DT: f64 : 0.5
 
 // TODO[@zmeadows][P1]: set up a just task for running tests in debug/sanitizer modes?
-// TODO[@zmeadows][P1]: hard-code ALL testing presets (don't let application defaults/presets change test results?)
 
 // TODO[@zmeadows][P2]: B-only diffusion: Your analytical diffusion test only exercises diffusion of A. A configuration with A identically zero and feed and kill disabled would isolate diffusion of B.
 // TODO[@zmeadows][P2]: Corner impulse: An independently calculated one-step result from a single perturbed corner cell would directly validate periodic wrapping and stencil weights.
@@ -29,10 +28,14 @@ homogeneous_trivial :: proc(t: ^testing.T) {
 	EXPECTED_A :: f64(1)
 	EXPECTED_B :: f64(0)
 
-	settings := rds.REACTION_DIFFUSION_SETTINGS_DEFAULT
-	settings.init = proc(w, h: int, A, B: []f64) {
-		slice.fill(A, 1.)
-		slice.fill(B, 0.)
+	settings := rds.Reaction_Diffusion_Settings {
+		diffusion = rds.Diffusion_Explicit{r = 2.0, s = 1.0},
+		fk        = rds.Feed_Kill_Rate_Explicit{f = 0.0545, k = 0.0620},
+		dims      = [2]int{960, 960},
+		init      = proc(w, h: int, A, B: []f64) {
+			slice.fill(A, 1.)
+			slice.fill(B, 0.)
+		},
 	}
 
 	sim := rds_cpu.sim_create(settings)
@@ -94,16 +97,14 @@ homogeneous_nontrivial :: proc(t: ^testing.T) {
 	EXPECTED_A :: f64(0.5)
 	EXPECTED_B :: f64(0.25)
 
-	settings := rds.REACTION_DIFFUSION_SETTINGS_DEFAULT
-
-	settings.fk = rds.Feed_Kill_Rate_Explicit {
-		f = .0625,
-		k = .0625,
-	}
-
-	settings.init = proc(w, h: int, A, B: []f64) {
-		slice.fill(A, 0.5)
-		slice.fill(B, 0.25)
+	settings := rds.Reaction_Diffusion_Settings {
+		diffusion = rds.Diffusion_Explicit{r = 2.0, s = 1.0},
+		fk        = rds.Feed_Kill_Rate_Explicit{f = 0.0625, k = 0.0625},
+		dims      = [2]int{960, 960},
+		init      = proc(w, h: int, A, B: []f64) {
+			slice.fill(A, 0.5)
+			slice.fill(B, 0.25)
+		},
 	}
 
 	sim := rds_cpu.sim_create(settings)
@@ -163,12 +164,16 @@ homogeneous_exponential_relaxation :: proc(t: ^testing.T) {
 	NSTEPS :: 400
 	TOL :: 1e-13
 
-	settings := rds.REACTION_DIFFUSION_SETTINGS_DEFAULT
-
 	A0 :: 0.25
-	settings.init = proc(w, h: int, A, B: []f64) {
-		slice.fill(A, A0)
-		slice.fill(B, 0.)
+
+	settings := rds.Reaction_Diffusion_Settings {
+		diffusion = rds.Diffusion_Explicit{r = 2.0, s = 1.0},
+		fk        = rds.Feed_Kill_Rate_Explicit{f = 0.0545, k = 0.0620},
+		dims      = [2]int{960, 960},
+		init      = proc(w, h: int, A, B: []f64) {
+			slice.fill(A, A0)
+			slice.fill(B, 0.)
+		},
 	}
 
 	sim := rds_cpu.sim_create(settings)
@@ -257,20 +262,23 @@ sinusoidal_diffusion :: proc(t: ^testing.T) {
 	M :: 3
 	N :: 2
 
-	settings := rds.REACTION_DIFFUSION_SETTINGS_DEFAULT
-	settings.fk = rds.Feed_Kill_Rate_Explicit{0, 0}
-	settings.init = proc(w, h: int, A, B: []f64) {
-		qx := 2.0 * math.PI * f64(M) / f64(w)
-		qy := 2.0 * math.PI * f64(N) / f64(h)
+	settings := rds.Reaction_Diffusion_Settings {
+		diffusion = rds.Diffusion_Explicit{r = 2.0, s = 1.0},
+		fk        = rds.Feed_Kill_Rate_Explicit{f = 0, k = 0},
+		dims      = [2]int{960, 960},
+		init      = proc(w, h: int, A, B: []f64) {
+			qx := 2.0 * math.PI * f64(M) / f64(w)
+			qy := 2.0 * math.PI * f64(N) / f64(h)
 
-		for i in 0 ..< w * h {
-			ix := f64(i % w)
-			iy := f64(i / w)
+			for i in 0 ..< w * h {
+				ix := f64(i % w)
+				iy := f64(i / w)
 
-			A[i] = C + K * math.cos(qx * ix) * math.cos(qy * iy)
-		}
+				A[i] = C + K * math.cos(qx * ix) * math.cos(qy * iy)
+			}
 
-		slice.fill(B, 0.)
+			slice.fill(B, 0.)
+		},
 	}
 
 	sim := rds_cpu.sim_create(settings)
@@ -389,17 +397,19 @@ conservation_of_concentration :: proc(t: ^testing.T) {
 		return kahan.sum / f64(len(A))
 	}
 
-	settings := rds.REACTION_DIFFUSION_SETTINGS_DEFAULT
-	settings.fk = rds.Feed_Kill_Rate_Explicit{0, 0}
+	settings := rds.Reaction_Diffusion_Settings {
+		diffusion = rds.Diffusion_Explicit{r = 2.0, s = 1.0},
+		fk        = rds.Feed_Kill_Rate_Explicit{f = 0, k = 0},
+		dims      = [2]int{960, 960},
+		init      = proc(w, h: int, A, B: []f64) {
+			state := rand.create(u64(SEED))
+			gen := rand.default_random_generator(&state)
 
-	settings.init = proc(w, h: int, A, B: []f64) {
-		state := rand.create(u64(SEED))
-		gen := rand.default_random_generator(&state)
-
-		for i in 0 ..< w * h {
-			A[i] = rand.float64_range(0.5, 0.75, gen)
-			B[i] = rand.float64_range(0.05, 0.25, gen)
-		}
+			for i in 0 ..< w * h {
+				A[i] = rand.float64_range(0.5, 0.75, gen)
+				B[i] = rand.float64_range(0.05, 0.25, gen)
+			}
+		},
 	}
 
 	sim := rds_cpu.sim_create(settings)
