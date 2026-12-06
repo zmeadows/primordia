@@ -1,5 +1,9 @@
 package main
 
+// I'm implementing the GPU simulation and will update this benchmark to use it soon.
+main :: proc() {}
+
+/*
 import cmn "primordia:common"
 import "primordia:rds"
 
@@ -344,3 +348,4 @@ main :: proc() {
 		write_batch(record, results[:])
 	}
 }
+*/

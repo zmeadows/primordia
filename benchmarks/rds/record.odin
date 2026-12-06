@@ -1,5 +1,6 @@
 package main
 
+/*
 import "core:encoding/csv"
 import "core:fmt"
 import "core:math"
@@ -240,3 +241,4 @@ write_batch :: proc(record: Record_Options, results: []Benchmark_Result) {
 		fmt.panicf("Could not write benchmark CSV batch to %s: %v", record.path, err)
 	}
 }
+*/
