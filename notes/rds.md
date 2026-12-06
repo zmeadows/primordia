@@ -15,14 +15,18 @@
 5. Solution families (periodic, chaotic, stable, whatever)
 6. GPU shaders
 7. Run sim on the GPU?
+8. Universality-Complexity Classes for Partial Differential Equation Systems (https://www.mrob.com/pub/comp/xmorphia/pde-uc-classes.html)
 
 # IDEAS
+  !* show Pearson/Munafo extended classifications
   !* visualize different functions of A/B (e.g. sqrt(B), log(A))
   !* title-card "DIFFUSION REACTION SYSTEMS" that surprisingly turns out to be simulation input and morphs/evolves
   !* time-varying, space-varying f/k or other parameters
   !* random noise (vs. floating point error) (more organic/life-like?)
   !* side-by-side video/image of natural phenomena like mitosis/coral/etc
   !* systematic discovery of new phenomena?
+  !* accent color map from perlin noise (treat as generic input, could be used for other things?)
+  * higher variety of initial conditions (gaussian, etc)
   * choose timestep based on sim input parameters?
   * liquid dnb atmoshperic 90's music, or deep drone music?
   * Quick montage of cool effects/animations/whatever (sync'd to dnb music)
@@ -36,6 +40,7 @@
 # REFERENCES
 * https://www.cs.virginia.edu/~cr4bd/3330/F2021/smooth.html
 * https://www.degruyterbrill.com/document/doi/10.1515/comp-2025-0052/html
+* https://www.mrob.com/pub/comp/xmorphia/pearson-classes.html
 
 # QUESTIONS
 * what are Turing patterns?

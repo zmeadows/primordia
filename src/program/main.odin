@@ -58,7 +58,7 @@ main :: proc() {
 		rl.SetTextureWrap(texture, .REPEAT)
 	}
 
-	shader_source :: #load("shaders/glossy_blood.fs", cstring)
+	shader_source :: #load("shaders/ink_contours.frag", cstring)
 
 	shader := rl.LoadShaderFromMemory(nil, shader_source)
 	defer rl.UnloadShader(shader)
