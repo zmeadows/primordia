@@ -12,8 +12,6 @@ import "core:testing"
 
 TEST_DT: f64 : 0.5
 
-// TODO[@zmeadows][P2]: Support debug, release, and AddressSanitizer configurations through the existing just test recipe. Validate the CPU reference under all three configurations.
-
 @(test)
 homogeneous_trivial :: proc(t: ^testing.T) {
 	NSTEPS :: 32

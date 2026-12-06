@@ -15,8 +15,7 @@ release_flags := optimized_flags + " -no-bounds-check -no-type-assert -disable-a
 debug_flags := "-debug -o:none"
 profile_flags := release_flags + " -debug"
 
-# Tests retain bounds checks, type assertions and ordinary assertions.
-test_flags := optimized_flags + " -define:ODIN_TEST_LOG_LEVEL=info -define:ODIN_TEST_SHORT_LOGS=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
+test_runner_flags := "-define:ODIN_TEST_LOG_LEVEL=info -define:ODIN_TEST_SHORT_LOGS=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 
 # i5-12600K: logical CPUs 0-11 are P-cores; 12-15 are E-cores.
 # Override on the command line, e.g. just default_cpu=2 default_nice=-10 bench rds.
@@ -153,9 +152,17 @@ _publish-rds-record:
     printf 'Recorded RDS benchmark suite in %s at %s\n' "$history" "$commit"
 
 # Run a simulation's optimized, safety-checked tests, e.g. `just test rds`.
-# Add future test packages under tests/<simulation>/; no recipe changes needed.
+# Optionally select debug, release, or asan after the simulation name.
+# Additional Odin compiler arguments may follow the simulation name or configuration.
 test simulation *extra:
-    simulation="$1"; shift; odin test "tests/$simulation" {{common_flags}} {{test_flags}} "$@"
+    simulation="$1"; shift; \
+        case "${1-}" in \
+            debug)   build_flags='{{debug_flags}}'; shift ;; \
+            release) build_flags='{{release_flags}}'; shift ;; \
+            asan)    build_flags='{{debug_flags}} -sanitize:address'; shift ;; \
+            *)       build_flags='{{optimized_flags}}' ;; \
+        esac; \
+        odin test "tests/$simulation" {{common_flags}} $build_flags {{test_runner_flags}} "$@"
 
 # Check the application and its imported packages without generating an executable.
 check:
