@@ -31,16 +31,6 @@ logical_coords_to_physical_index :: #force_inline proc "contextless" (
 	return (iy + 1) * sim.width_physical + (ix + 1)
 }
 
-logical_index_to_physical_index :: #force_inline proc "contextless" (
-	sim: ^Reaction_Diffusion_Sim,
-	i_logical: int,
-) -> int {
-	assert_contextless(0 <= i_logical && i_logical < sim.N_logical)
-
-	iy := i_logical / sim.width_logical
-	return iy * (sim.width_physical - sim.width_logical) + sim.width_physical + i_logical + 1
-}
-
 // returns the half-open physical index range of a logical row
 logical_row_to_physical_span :: #force_inline proc "contextless" (
 	sim: ^Reaction_Diffusion_Sim,
