@@ -1,25 +1,10 @@
 package common
 
-// TODO[@zmeadows][P2]: separate render package from common (no raylib/graphics in common)
-
-import rl "vendor:raylib"
-import rlgl "vendor:raylib/rlgl"
-
 import "core:math"
 import "core:mem"
 _ :: mem
 
 import "base:intrinsics"
-
-texture_create :: proc(width, height: i32, format: rl.PixelFormat) -> rl.Texture2D {
-	return rl.Texture2D {
-		id = rlgl.LoadTexture(nil, width, height, i32(format), 1),
-		width = width,
-		height = height,
-		mipmaps = 1,
-		format = format,
-	}
-}
 
 Grid_Dimensions_Preset :: enum {
 	Square_32,

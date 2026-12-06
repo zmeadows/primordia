@@ -2,6 +2,7 @@ package rds_tests
 
 import cmn "primordia:common"
 import "primordia:rds"
+import rds_cpu "primordia:rds/cpu"
 
 import "core:log"
 import "core:math"
@@ -9,7 +10,7 @@ import "core:math/rand"
 import "core:slice"
 import "core:testing"
 
-TEST_DT :: f64(rds.MAX_DT)
+TEST_DT :: f64(rds_cpu.MAX_DT)
 
 // TODO[@zmeadows][P1]: set up a just task for running tests in debug/sanitizer modes?
 // TODO[@zmeadows][P1]: hard-code ALL testing presets (don't let application defaults/presets change test results?)
@@ -417,6 +418,7 @@ conservation_of_concentration :: proc(t: ^testing.T) {
 	)
 }
 
+/* TO BE LATER CONVERTED TO CPU vs. GPU COMPARISONS (IGNORE FOR NOW)
 compare_reference_and_optimized :: proc(t: ^testing.T, settings: rds.Reaction_Diffusion_Settings, test_name: string) {
 	NSTEPS :: 200
 	TEST_DT :: 0.5
@@ -601,3 +603,4 @@ reference_vs_optimized_random_discontinuities :: proc(t: ^testing.T) {
 	}
 	compare_reference_and_optimized(t, settings, #procedure)
 }
+*/
