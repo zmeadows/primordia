@@ -8,7 +8,7 @@ INIT_COND_SEED :: u64(42)
 
 // Initializers must assign every element of A and B.
 // Both slices contain w * h elements in row-major order.
-InitCond_Apply_Fn :: proc(w, h: int, A, B: []f32)
+InitCond_Apply_Fn :: proc(w, h: int, A, B: []f64)
 
 InitCond_Preset :: enum u8 {
 	SingleSquare_Small,
@@ -66,15 +66,15 @@ extract_initial_condition :: proc(init_cond: Reaction_Diffusion_InitCond) -> Ini
 	unreachable()
 }
 
-make_square_apply_fn :: proc($RATIO: f32) -> InitCond_Apply_Fn {
+make_square_apply_fn :: proc($RATIO: f64) -> InitCond_Apply_Fn {
 	#assert(RATIO > 0)
 	#assert(RATIO <= 1)
 
-	apply :: proc(w, h: int, A, B: []f32) {
+	apply :: proc(w, h: int, A, B: []f64) {
 		slice.fill(A, 1.)
 		slice.fill(B, 0.)
 
-		blob_width := max(1, int(RATIO * f32(min(w, h))))
+		blob_width := max(1, int(RATIO * f64(min(w, h))))
 
 		x0 := (w - blob_width) / 2
 		y0 := (h - blob_width) / 2
@@ -92,18 +92,18 @@ make_square_apply_fn :: proc($RATIO: f32) -> InitCond_Apply_Fn {
 }
 
 // Independently sample both concentrations at every cell.
-init_random_uniform_seeded :: proc(w, h: int, A, B: []f32) {
+init_random_uniform_seeded :: proc(w, h: int, A, B: []f64) {
 	state := rand.create(INIT_COND_SEED)
 	gen := rand.default_random_generator(&state)
 
 	for i in 0 ..< w * h {
-		A[i] = rand.float32_range(0.5, 1.0, gen)
-		B[i] = rand.float32_range(0.0, 0.5, gen)
+		A[i] = rand.float64_range(0.5, 1.0, gen)
+		B[i] = rand.float64_range(0.0, 0.5, gen)
 	}
 }
 
 // Distinct square seeds touching all four corners and all four edges.
-init_boundary_seeds :: proc(w, h: int, A, B: []f32) {
+init_boundary_seeds :: proc(w, h: int, A, B: []f64) {
 	slice.fill(A, 1.)
 	slice.fill(B, 0.)
 
@@ -121,7 +121,7 @@ init_boundary_seeds :: proc(w, h: int, A, B: []f32) {
 	}
 
 	for origin, seed_index in origins {
-		b := 0.125 + f32(seed_index) * 0.03125
+		b := 0.125 + f64(seed_index) * 0.03125
 		for iy in origin[1] ..< origin[1] + seed_width {
 			for ix in origin[0] ..< origin[0] + seed_width {
 				i := iy * w + ix
@@ -133,7 +133,7 @@ init_boundary_seeds :: proc(w, h: int, A, B: []f32) {
 }
 
 // Alternate two states in both spatial dimensions.
-init_checkerboard :: proc(w, h: int, A, B: []f32) {
+init_checkerboard :: proc(w, h: int, A, B: []f64) {
 	for iy in 0 ..< h {
 		for ix in 0 ..< w {
 			i := iy * w + ix
@@ -149,7 +149,7 @@ init_checkerboard :: proc(w, h: int, A, B: []f32) {
 }
 
 // A single perturbed cell in the center of the grid.
-init_single_cell :: proc(w, h: int, A, B: []f32) {
+init_single_cell :: proc(w, h: int, A, B: []f64) {
 	slice.fill(A, 1.)
 	slice.fill(B, 0.)
 
@@ -159,12 +159,12 @@ init_single_cell :: proc(w, h: int, A, B: []f32) {
 }
 
 // Independently perturb each cell with a probability of 1%.
-init_random_sparse_seeded :: proc(w, h: int, A, B: []f32) {
+init_random_sparse_seeded :: proc(w, h: int, A, B: []f64) {
 	state := rand.create(INIT_COND_SEED)
 	gen := rand.default_random_generator(&state)
 
 	for i in 0 ..< w * h {
-		if rand.float32(gen) < 0.01 {
+		if rand.float64(gen) < 0.01 {
 			A[i] = 0.5
 			B[i] = 0.25
 		} else {
@@ -175,12 +175,12 @@ init_random_sparse_seeded :: proc(w, h: int, A, B: []f32) {
 }
 
 // Randomly select between the same two states as the checkerboard.
-init_random_binary_seeded :: proc(w, h: int, A, B: []f32) {
+init_random_binary_seeded :: proc(w, h: int, A, B: []f64) {
 	state := rand.create(INIT_COND_SEED)
 	gen := rand.default_random_generator(&state)
 
 	for i in 0 ..< w * h {
-		if rand.float32(gen) < 0.5 {
+		if rand.float64(gen) < 0.5 {
 			A[i] = 1.
 			B[i] = 0.
 		} else {

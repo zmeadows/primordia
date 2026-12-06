@@ -6,10 +6,10 @@ package rds_cpu
 import "core:mem"
 import "core:time"
 
-MAX_DT: f32 : 0.5
+MAX_DT: f64 : 0.5
 
-alloc_f32_array :: #force_inline proc(n: int) -> []f32 {
-	data, err := mem.make_aligned([]f32, n, 64)
+alloc_f64_array :: #force_inline proc(n: int) -> []f64 {
+	data, err := mem.make_aligned([]f64, n, 64)
 	if err != .None {
 		panic("out of memory.")
 	}
@@ -17,11 +17,11 @@ alloc_f32_array :: #force_inline proc(n: int) -> []f32 {
 }
 
 Reaction_Diffusion_Sim :: struct #all_or_none {
-	A, B, A_next, B_next:            []f32, // data storage (including halo)
+	A, B, A_next, B_next:            []f64, // data storage (including halo)
 	width_logical, height_logical:   int, // logical grid dimensions (independent of physical data layout)
 	width_physical, height_physical: int, // physical array dimensions (including halo)
 	N_logical, N_physical:           int,
-	D_A, D_B, f, k:                  f32, // mathematical simulation parameters
+	D_A, D_B, f, k:                  f64, // mathematical simulation parameters
 }
 
 logical_coords_to_physical_index :: #force_inline proc "contextless" (
@@ -105,10 +105,10 @@ sim_create :: proc(
 	K := rates[1]
 
 	sim := Reaction_Diffusion_Sim {
-		A               = alloc_f32_array(N_physical),
-		B               = alloc_f32_array(N_physical),
-		A_next          = alloc_f32_array(N_physical),
-		B_next          = alloc_f32_array(N_physical),
+		A               = alloc_f64_array(N_physical),
+		B               = alloc_f64_array(N_physical),
+		A_next          = alloc_f64_array(N_physical),
+		B_next          = alloc_f64_array(N_physical),
 		D_A             = S * S,
 		D_B             = S * S / R,
 		f               = F,
@@ -122,8 +122,8 @@ sim_create :: proc(
 	}
 
 	// temporary non-halo arrays to hold initial state
-	A_init := make([]f32, N_logical)
-	B_init := make([]f32, N_logical)
+	A_init := make([]f64, N_logical)
+	B_init := make([]f64, N_logical)
 	defer delete(A_init)
 	defer delete(B_init)
 
@@ -165,7 +165,7 @@ sim_destroy :: proc(sim: ^Reaction_Diffusion_Sim) {
 	delete(sim.B_next)
 }
 
-sim_integrate :: #force_no_inline proc "contextless" (sim: ^Reaction_Diffusion_Sim, dt: f32) {
+sim_integrate :: #force_no_inline proc "contextless" (sim: ^Reaction_Diffusion_Sim, dt: f64) {
 	sim_integrate_kernel(
 		sim.A,
 		sim.B,
@@ -187,16 +187,18 @@ sim_integrate :: #force_no_inline proc "contextless" (sim: ^Reaction_Diffusion_S
 	sim_halo_refresh(sim)
 }
 
-@(fast_math = {.Allow_Reassoc, .Allow_Contract, .Allow_Reciprocal, .No_Signed_Zeros})
+// Preserve the rounding of the written expressions in the CPU reference.
+@(fast_math = {})
 sim_integrate_kernel :: #force_inline proc "contextless" (
-	#no_alias A: []f32,
-	#no_alias B: []f32,
-	#no_alias A_next: []f32,
-	#no_alias B_next: []f32,
+	#no_alias A: []f64,
+	#no_alias B: []f64,
+	#no_alias A_next: []f64,
+	#no_alias B_next: []f64,
 	W_logical, H_logical, W_physical: int,
-	D_A, D_B, f, k, dt: f32,
+	D_A, D_B, f, k, dt: f64,
 ) {
-	mehrstellen_stencil :: #force_inline proc "contextless" (M: []f32, i_physical, W_physical: int) -> f32 {
+	@(fast_math = {})
+	mehrstellen_stencil :: #force_inline proc "contextless" (M: []f64, i_physical, W_physical: int) -> f64 {
 		four_C := 4 * M[i_physical]
 
 		axial :=
@@ -240,12 +242,11 @@ sim_update_budgeted :: proc(sim: ^Reaction_Diffusion_Sim, budget: time.Duration)
 	return steps
 }
 
-// TODO[@zmeadows][P1]: allow alternate visualization options (e.g. sqrt(B), log(A))
-// CONTRACT: Result is borrowed read-only data, valid only until the next call to sim_pixels
+// Each output buffer holds N_logical concentrations in row-major order.
 sim_retrieve_pixels :: proc "contextless" (
 	sim: ^Reaction_Diffusion_Sim,
-	#no_alias Abuf: []f32,
-	#no_alias Bbuf: []f32,
+	#no_alias Abuf: []f64,
+	#no_alias Bbuf: []f64,
 ) {
 	for irow in 0 ..< sim.height_logical {
 		from_start, from_end := logical_row_to_physical_span(sim, irow)

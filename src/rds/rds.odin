@@ -12,8 +12,8 @@ Diffusion_Preset :: enum u8 {
 }
 
 Diffusion_Explicit :: struct {
-	r: f32,
-	s: f32,
+	r: f64,
+	s: f64,
 }
 
 Diffusion_Parameters :: union {
@@ -21,9 +21,9 @@ Diffusion_Parameters :: union {
 	Diffusion_Preset,
 }
 
-extract_diffusion_params :: proc(params: Diffusion_Parameters) -> [2]f32 {
+extract_diffusion_params :: proc(params: Diffusion_Parameters) -> [2]f64 {
 	@(rodata, static)
-	DIFFUSION_PARAM_PRESET_VALUES := [Diffusion_Preset][2]f32 {
+	DIFFUSION_PARAM_PRESET_VALUES := [Diffusion_Preset][2]f64 {
 		.Null          = {1.0, 0.0},
 		.Equal         = {1.0, 1.0},
 		.A_Double      = {2.0, 1.0},
@@ -57,8 +57,8 @@ Feed_Kill_Rate_Preset :: enum u8 {
 }
 
 Feed_Kill_Rate_Explicit :: struct {
-	f: f32, // feed rate
-	k: f32, // kill rate
+	f: f64, // feed rate
+	k: f64, // kill rate
 }
 
 Feed_Kill_Rates :: union {
@@ -66,9 +66,9 @@ Feed_Kill_Rates :: union {
 	Feed_Kill_Rate_Preset,
 }
 
-extract_feed_kill_rates :: proc(rates: Feed_Kill_Rates) -> [2]f32 {
+extract_feed_kill_rates :: proc(rates: Feed_Kill_Rates) -> [2]f64 {
 	@(rodata, static) // NOTE: these may not work perfectly outside r = 2
-	FEED_KILL_RATE_PRESET_VALUES := [Feed_Kill_Rate_Preset][2]f32 {
+	FEED_KILL_RATE_PRESET_VALUES := [Feed_Kill_Rate_Preset][2]f64 {
 		.Null    = {0., 0.},
 		.Mitosis = {0.0367, 0.0649},
 		.Coral   = {0.0545, 0.0620},
@@ -102,5 +102,5 @@ Reaction_Diffusion_Settings :: struct #all_or_none {
 
 // TODO[@zmeadows][P2]: If we let other sim parameters vary over space/time, they should be included in this struct
 Reaction_Diffusion_Cell :: struct {
-	A, B: f32,
+	A, B: f64,
 }

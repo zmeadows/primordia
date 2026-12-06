@@ -10,7 +10,7 @@ import "core:math/rand"
 import "core:slice"
 import "core:testing"
 
-TEST_DT :: f64(rds_cpu.MAX_DT)
+TEST_DT :: rds_cpu.MAX_DT
 
 // TODO[@zmeadows][P1]: set up a just task for running tests in debug/sanitizer modes?
 // TODO[@zmeadows][P1]: hard-code ALL testing presets (don't let application defaults/presets change test results?)
@@ -30,19 +30,20 @@ homogeneous_trivial :: proc(t: ^testing.T) {
 	EXPECTED_B :: f64(0)
 
 	settings := rds.REACTION_DIFFUSION_SETTINGS_DEFAULT
-	settings.init = proc(w, h: int, A, B: []f32) {
+	settings.init = proc(w, h: int, A, B: []f64) {
 		slice.fill(A, 1.)
 		slice.fill(B, 0.)
 	}
 
-	rsim: rds.Reaction_Diffusion_Sim_Ref = rds.ref_sim_create(settings)
-	defer rds.ref_sim_destroy(&rsim)
+	sim := rds_cpu.sim_create(settings)
+	defer rds_cpu.sim_destroy(&sim)
 
 	for step in 1 ..= NSTEPS {
-		rds.ref_sim_integrate(&rsim, TEST_DT)
+		rds_cpu.sim_integrate(&sim, TEST_DT)
 
-		for index in 0 ..< len(rsim.A) {
-			actual_a := rsim.A[index]
+		for index in 0 ..< sim.N_logical {
+			cell := rds_cpu.cell_from_logical_index(&sim, index)
+			actual_a := cell.A
 			if actual_a != EXPECTED_A {
 				testing.expectf(
 					t,
@@ -59,7 +60,7 @@ homogeneous_trivial :: proc(t: ^testing.T) {
 				return
 			}
 
-			actual_b := rsim.B[index]
+			actual_b := cell.B
 			if actual_b != EXPECTED_B {
 				testing.expectf(
 					t,
@@ -95,19 +96,20 @@ homogeneous_nontrivial :: proc(t: ^testing.T) {
 		k = .0625,
 	}
 
-	settings.init = proc(w, h: int, A, B: []f32) {
+	settings.init = proc(w, h: int, A, B: []f64) {
 		slice.fill(A, 0.5)
 		slice.fill(B, 0.25)
 	}
 
-	rsim: rds.Reaction_Diffusion_Sim_Ref = rds.ref_sim_create(settings)
-	defer rds.ref_sim_destroy(&rsim)
+	sim := rds_cpu.sim_create(settings)
+	defer rds_cpu.sim_destroy(&sim)
 
 	for step in 1 ..= NSTEPS {
-		rds.ref_sim_integrate(&rsim, TEST_DT)
+		rds_cpu.sim_integrate(&sim, TEST_DT)
 
-		for index in 0 ..< len(rsim.A) {
-			actual_a := rsim.A[index]
+		for index in 0 ..< sim.N_logical {
+			cell := rds_cpu.cell_from_logical_index(&sim, index)
+			actual_a := cell.A
 			if actual_a != EXPECTED_A {
 				testing.expectf(
 					t,
@@ -124,7 +126,7 @@ homogeneous_nontrivial :: proc(t: ^testing.T) {
 				return
 			}
 
-			actual_b := rsim.B[index]
+			actual_b := cell.B
 			if actual_b != EXPECTED_B {
 				testing.expectf(
 					t,
@@ -154,26 +156,27 @@ homogeneous_exponential_relaxation :: proc(t: ^testing.T) {
 	settings := rds.REACTION_DIFFUSION_SETTINGS_DEFAULT
 
 	A0 :: 0.25
-	settings.init = proc(w, h: int, A, B: []f32) {
+	settings.init = proc(w, h: int, A, B: []f64) {
 		slice.fill(A, A0)
 		slice.fill(B, 0.)
 	}
 
-	rsim: rds.Reaction_Diffusion_Sim_Ref = rds.ref_sim_create(settings)
-	defer rds.ref_sim_destroy(&rsim)
+	sim := rds_cpu.sim_create(settings)
+	defer rds_cpu.sim_destroy(&sim)
 
-	F := rsim.f
+	F := sim.f
 
 	max_error: f64 = 0.
 	max_error_step := 1
 	max_error_index := 0
 
 	for step in 1 ..= NSTEPS {
-		rds.ref_sim_integrate(&rsim, TEST_DT)
+		rds_cpu.sim_integrate(&sim, TEST_DT)
 		Atest := 1. + (A0 - 1) * math.pow(1 - F * TEST_DT, f64(step))
 
-		for index in 0 ..< len(rsim.A) {
-			Aactual := rsim.A[index]
+		for index in 0 ..< sim.N_logical {
+			cell := rds_cpu.cell_from_logical_index(&sim, index)
+			Aactual := cell.A
 			error := abs(Aactual - Atest)
 
 			if !(error <= TOL) {
@@ -192,7 +195,7 @@ homogeneous_exponential_relaxation :: proc(t: ^testing.T) {
 				return
 			}
 
-			Bactual := rsim.B[index]
+			Bactual := cell.B
 			if Bactual != 0. {
 				testing.expectf(
 					t,
@@ -240,24 +243,28 @@ sinusoidal_diffusion :: proc(t: ^testing.T) {
 
 	settings := rds.REACTION_DIFFUSION_SETTINGS_DEFAULT
 	settings.fk = rds.Feed_Kill_Rate_Explicit{0, 0}
+	settings.init = proc(w, h: int, A, B: []f64) {
+		qx := 2.0 * math.PI * f64(M) / f64(w)
+		qy := 2.0 * math.PI * f64(N) / f64(h)
 
-	rsim := rds.ref_sim_create(settings)
-	defer rds.ref_sim_destroy(&rsim)
+		for i in 0 ..< w * h {
+			ix := f64(i % w)
+			iy := f64(i / w)
 
-	W := rsim.width
-	H := rsim.height
+			A[i] = C + K * math.cos(qx * ix) * math.cos(qy * iy)
+		}
+
+		slice.fill(B, 0.)
+	}
+
+	sim := rds_cpu.sim_create(settings)
+	defer rds_cpu.sim_destroy(&sim)
+
+	W := sim.width_logical
+	H := sim.height_logical
 
 	qx := 2.0 * math.PI * f64(M) / f64(W)
 	qy := 2.0 * math.PI * f64(N) / f64(H)
-
-	for i in 0 ..< W * H {
-		ix := f64(i % W)
-		iy := f64(i / W)
-
-		rsim.A[i] = C + K * math.cos(qx * ix) * math.cos(qy * iy)
-	}
-
-	slice.fill(rsim.B, 0.)
 
 	// Exact Fourier eigenvalue of the nine-point Mehrstellen stencil.
 	sx := math.sin(qx / 2.0)
@@ -269,7 +276,7 @@ sinusoidal_diffusion :: proc(t: ^testing.T) {
 	lambda := -1.2 * (sx2 + sy2) + 0.8 * sx2 * sy2
 
 	// Exact amplitude multiplier for one forward Euler step.
-	decay := 1.0 + f64(rsim.D_A) * lambda * TEST_DT
+	decay := 1.0 + sim.D_A * lambda * TEST_DT
 
 	amplitude := f64(K)
 	max_error: f64 = 0.
@@ -278,16 +285,17 @@ sinusoidal_diffusion :: proc(t: ^testing.T) {
 
 	for step in 0 ..= NSTEPS {
 		if step > 0 {
-			rds.ref_sim_integrate(&rsim, TEST_DT)
+			rds_cpu.sim_integrate(&sim, TEST_DT)
 			amplitude *= decay
 		}
 
-		for i in 0 ..< W * H {
+		for i in 0 ..< sim.N_logical {
 			ix := f64(i % W)
 			iy := f64(i / W)
 
+			cell := rds_cpu.cell_from_logical_index(&sim, i)
 			Atest := C + amplitude * math.cos(qx * ix) * math.cos(qy * iy)
-			Aactual := f64(rsim.A[i])
+			Aactual := cell.A
 
 			error := abs(Aactual - Atest)
 
@@ -307,7 +315,7 @@ sinusoidal_diffusion :: proc(t: ^testing.T) {
 				return
 			}
 
-			Bactual := rsim.B[i]
+			Bactual := cell.B
 			if Bactual != 0. {
 				testing.expectf(
 					t,
@@ -349,41 +357,42 @@ conservation_of_concentration :: proc(t: ^testing.T) {
 	TOL :: 1e-13
 	SEED :: 42
 
-	mean_concentration :: proc(A, B: []f64) -> f64 {
+	mean_concentration :: proc(sim: ^rds_cpu.Reaction_Diffusion_Sim) -> f64 {
 		kahan: cmn.Kahan_Sum(f64) = {}
 
-		for i in 0 ..< len(A) {
-			cmn.kahan_add(&kahan, A[i])
-			cmn.kahan_add(&kahan, B[i])
+		for i in 0 ..< sim.N_logical {
+			cell := rds_cpu.cell_from_logical_index(sim, i)
+			cmn.kahan_add(&kahan, cell.A)
+			cmn.kahan_add(&kahan, cell.B)
 		}
 
-		return kahan.sum / f64(len(A))
+		return kahan.sum / f64(sim.N_logical)
 	}
 
 	settings := rds.REACTION_DIFFUSION_SETTINGS_DEFAULT
 	settings.fk = rds.Feed_Kill_Rate_Explicit{0, 0}
 
-	settings.init = proc(w, h: int, A, B: []f32) {
+	settings.init = proc(w, h: int, A, B: []f64) {
 		state := rand.create(u64(SEED))
 		gen := rand.default_random_generator(&state)
 
 		for i in 0 ..< w * h {
-			A[i] = rand.float32_range(0.5, 0.75, gen)
-			B[i] = rand.float32_range(0.05, 0.25, gen)
+			A[i] = rand.float64_range(0.5, 0.75, gen)
+			B[i] = rand.float64_range(0.05, 0.25, gen)
 		}
 	}
 
-	rsim := rds.ref_sim_create(settings)
-	defer rds.ref_sim_destroy(&rsim)
+	sim := rds_cpu.sim_create(settings)
+	defer rds_cpu.sim_destroy(&sim)
 
-	expected := mean_concentration(rsim.A, rsim.B)
+	expected := mean_concentration(&sim)
 	max_error: f64 = 0.
 	max_error_step := 1
 
 	for step in 1 ..= NSTEPS {
-		rds.ref_sim_integrate(&rsim, TEST_DT)
+		rds_cpu.sim_integrate(&sim, TEST_DT)
 
-		actual := mean_concentration(rsim.A, rsim.B)
+		actual := mean_concentration(&sim)
 		error := abs(actual - expected)
 
 		if !(error <= TOL) {
