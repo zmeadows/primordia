@@ -160,7 +160,7 @@ The agent may freely create and run temporary tests, scripts, diagnostic program
 
 ### Numerical validation
 
-- Use the existing `tests/rds` infrastructure. Preserve the analytical validation of the CPU reference and adapt the existing reference-versus-optimized comparisons to compare the FP64 CPU and FP32 GPU solvers when the GPU implementation becomes available.
+- Use the existing test infrastructure: `tests/rds_cpu` holds the analytical validation of the CPU reference, and `tests/rds_gpu` compares the FP32 GPU solver against the FP64 CPU reference. Preserve both.
 - Preserve both established comparison modes: single-step comparisons from equivalent starting states to isolate integration errors, and multi-step comparisons of independently evolved states to measure accumulated numerical differences. Use equivalent model parameters, initial conditions, and timesteps, accounting for the precision difference. Do not require bitwise equality between different floating-point precisions or execution architectures.
 - The permanent-test approval policy applies regardless of existing TODOs suggesting additional tests. Do not weaken existing numerical checks or change their tolerances merely to obtain passing results.
 
@@ -169,7 +169,7 @@ The agent may freely create and run temporary tests, scripts, diagnostic program
 - Retain the existing `benchmarks/rds` infrastructure for production solver performance. When GPU benchmarking becomes available, benchmark the GPU integrator only; the CPU reference is not a production performance target.
 - Preserve the exact existing CSV schema and column order in `benchmarks/history/rds.csv`, including historical CPU records. Retain the existing statistical sampling, metrics, and provenance infrastructure where applicable. Distinguish the GPU measurement protocol from the historical CPU protocol; do not silently treat CPU and GPU results as comparable optimization baselines.
 - Measure completed GPU integration work, not asynchronous command submission alone. Exclude unrelated initialization, rendering, and state readback from solver throughput measurements. Record GPU and driver provenance separately if it cannot be represented in the existing CSV schema, and do not compare performance across incompatible benchmark protocols or hardware without identifying the difference.
-- Consult the `justfile` for current commands and build flags. Relevant commands include `just check`, `just build`, `just test rds`, `just bench rds`, and `just fmt`. Some benchmark and run recipes configure CPU affinity and process priority; report permission or platform limitations rather than silently changing the benchmark conditions.
+- Consult the `justfile` for current commands and build flags. Relevant commands include `just check`, `just build`, `just test rds_cpu`, `just test rds_gpu`, `just bench rds`, and `just fmt`. Some benchmark and run recipes configure CPU affinity and process priority; report permission or platform limitations rather than silently changing the benchmark conditions.
 - Avoid unrelated formatting churn when using the repository-wide formatter.
 
 ## Before completing a change

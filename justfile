@@ -15,7 +15,8 @@ release_flags := optimized_flags + " -no-bounds-check -no-type-assert -disable-a
 debug_flags := "-debug -o:none"
 profile_flags := release_flags + " -debug"
 
-test_runner_flags := "-define:ODIN_TEST_LOG_LEVEL=info -define:ODIN_TEST_SHORT_LOGS=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
+# GLFW requires the main thread, so GPU tests run inline, one at a time.
+test_runner_flags := "-define:ODIN_TEST_INLINE=true -define:ODIN_TEST_LOG_LEVEL=info -define:ODIN_TEST_SHORT_LOGS=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 
 # i5-12600K: logical CPUs 0-11 are P-cores; 12-15 are E-cores.
 # Override on the command line, e.g. just default_cpu=2 default_nice=-10 bench rds.
@@ -151,7 +152,7 @@ _publish-rds-record:
     mv -fT -- "$pending" "$history"
     printf 'Recorded RDS benchmark suite in %s at %s\n' "$history" "$commit"
 
-# Run a simulation's optimized, safety-checked tests, e.g. `just test rds`.
+# Run a simulation's optimized, safety-checked tests, e.g. `just test rds_cpu`.
 # Optionally select debug, release, or asan after the simulation name.
 # Additional Odin compiler arguments may follow the simulation name or configuration.
 test simulation *extra:
