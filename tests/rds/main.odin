@@ -12,14 +12,8 @@ import "core:testing"
 
 TEST_DT: f64 : 0.5
 
-// TODO[@zmeadows][P1]: set up a just task for running tests in debug/sanitizer modes?
-
-// TODO[@zmeadows][P2]: B-only diffusion: Your analytical diffusion test only exercises diffusion of A. A configuration with A identically zero and feed and kill disabled would isolate diffusion of B.
-// TODO[@zmeadows][P2]: Corner impulse: An independently calculated one-step result from a single perturbed corner cell would directly validate periodic wrapping and stencil weights.
-// TODO[@zmeadows][P2]: Production equilibrium and conservation: Currently, the analytical tests directly validate only the reference implementation. Checking these properties independently in the production implementation would help detect systematic numerical drift.
-// TODO[@zmeadows][P2]: Longer integration comparison: Keep the current 200-step comparisons, but optionally run a longer comparison of several thousand steps. Do not require close pointwise agreement indefinitely for sensitive nonlinear configurations.
-
-// TODO[@zmeadows][P2]: Run test suite in standard release mode as well, to catch issues in fully optimized builds (just flag/option?)
+// TODO[@zmeadows][P2]: B-only corner impulse: Validate B diffusion, individual stencil weights, periodic wrapping, sim_write_state halo refresh, and a non-default timestep using an independently calculated one-step corner impulse.
+// TODO[@zmeadows][P2]: Support debug, release, and AddressSanitizer configurations through the existing just test recipe. Validate the CPU reference under all three configurations.
 
 @(test)
 homogeneous_trivial :: proc(t: ^testing.T) {
@@ -30,9 +24,9 @@ homogeneous_trivial :: proc(t: ^testing.T) {
 
 	settings := rds.Reaction_Diffusion_Settings {
 		diffusion = rds.Diffusion_Explicit{r = 2.0, s = 1.0},
-		fk        = rds.Feed_Kill_Rate_Explicit{f = 0.0545, k = 0.0620},
-		dims      = [2]int{32, 32},
-		init      = proc(w, h: int, A, B: []f64) {
+		fk = rds.Feed_Kill_Rate_Explicit{f = 0.0545, k = 0.0620},
+		dims = [2]int{32, 32},
+		init = proc(w, h: int, A, B: []f64) {
 			slice.fill(A, 1.)
 			slice.fill(B, 0.)
 		},
@@ -99,9 +93,9 @@ homogeneous_nontrivial :: proc(t: ^testing.T) {
 
 	settings := rds.Reaction_Diffusion_Settings {
 		diffusion = rds.Diffusion_Explicit{r = 2.0, s = 1.0},
-		fk        = rds.Feed_Kill_Rate_Explicit{f = 0.015625, k = 0.046875},
-		dims      = [2]int{65, 49},
-		init      = proc(w, h: int, A, B: []f64) {
+		fk = rds.Feed_Kill_Rate_Explicit{f = 0.015625, k = 0.046875},
+		dims = [2]int{65, 49},
+		init = proc(w, h: int, A, B: []f64) {
 			slice.fill(A, EXPECTED_A)
 			slice.fill(B, EXPECTED_B)
 		},
@@ -169,9 +163,9 @@ homogeneous_exponential_relaxation :: proc(t: ^testing.T) {
 
 	settings := rds.Reaction_Diffusion_Settings {
 		diffusion = rds.Diffusion_Explicit{r = 2.0, s = 1.0},
-		fk        = rds.Feed_Kill_Rate_Explicit{f = F, k = 0.0620},
-		dims      = [2]int{31, 23},
-		init      = proc(w, h: int, A, B: []f64) {
+		fk = rds.Feed_Kill_Rate_Explicit{f = F, k = 0.0620},
+		dims = [2]int{31, 23},
+		init = proc(w, h: int, A, B: []f64) {
 			slice.fill(A, A0)
 			slice.fill(B, 0.)
 		},
@@ -265,9 +259,9 @@ sinusoidal_diffusion :: proc(t: ^testing.T) {
 
 	settings := rds.Reaction_Diffusion_Settings {
 		diffusion = rds.Diffusion_Explicit{r = 2.0, s = 1.0},
-		fk        = rds.Feed_Kill_Rate_Explicit{f = 0, k = 0},
-		dims      = DIMS,
-		init      = proc(w, h: int, A, B: []f64) {
+		fk = rds.Feed_Kill_Rate_Explicit{f = 0, k = 0},
+		dims = DIMS,
+		init = proc(w, h: int, A, B: []f64) {
 			qx := 2.0 * math.PI * f64(M) / f64(w)
 			qy := 2.0 * math.PI * f64(N) / f64(h)
 
@@ -399,9 +393,9 @@ conservation_of_concentration :: proc(t: ^testing.T) {
 
 	settings := rds.Reaction_Diffusion_Settings {
 		diffusion = rds.Diffusion_Explicit{r = 2.0, s = 1.0},
-		fk        = rds.Feed_Kill_Rate_Explicit{f = 0, k = 0},
-		dims      = [2]int{127, 93},
-		init      = proc(w, h: int, A, B: []f64) {
+		fk = rds.Feed_Kill_Rate_Explicit{f = 0, k = 0},
+		dims = [2]int{127, 93},
+		init = proc(w, h: int, A, B: []f64) {
 			state := rand.create(u64(SEED))
 			gen := rand.default_random_generator(&state)
 

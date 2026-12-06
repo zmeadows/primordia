@@ -80,9 +80,7 @@ sim_halo_refresh :: proc "contextless" (sim: ^Reaction_Diffusion_Sim) {
 	cmn.copy_non_overlapping(sim.B[bottom_halo:], sim.B[W:2 * W])
 }
 
-sim_create :: proc(
-	settings: rds.Reaction_Diffusion_Settings = rds.REACTION_DIFFUSION_SETTINGS_DEFAULT,
-) -> Reaction_Diffusion_Sim {
+sim_create :: proc(settings: rds.Reaction_Diffusion_Settings) -> Reaction_Diffusion_Sim {
 	dims := cmn.extract_dimensions(settings.dims)
 
 	W_logical := dims[0]
@@ -124,17 +122,7 @@ sim_create :: proc(
 
 	rds.apply_initial_condition(settings.init, sim.width_logical, sim.height_logical, A_init, B_init)
 
-	for irow in 0 ..< H_logical {
-		start_logical := irow * W_logical
-		end_logical := start_logical + W_logical
-
-		start_physical, end_physical := logical_row_to_physical_span(&sim, irow)
-
-		cmn.copy_non_overlapping(sim.A[start_physical:end_physical], A_init[start_logical:end_logical])
-		cmn.copy_non_overlapping(sim.B[start_physical:end_physical], B_init[start_logical:end_logical])
-	}
-
-	sim_halo_refresh(&sim)
+	sim_write_state(&sim, A_init, B_init)
 
 	return sim
 }
