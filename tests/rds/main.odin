@@ -38,12 +38,17 @@ homogeneous_trivial :: proc(t: ^testing.T) {
 	sim := rds_cpu.sim_create(settings)
 	defer rds_cpu.sim_destroy(&sim)
 
+	A := make([]f64, sim.N_logical)
+	defer delete(A)
+	B := make([]f64, sim.N_logical)
+	defer delete(B)
+
 	for step in 1 ..= NSTEPS {
 		rds_cpu.sim_integrate(&sim, TEST_DT)
+		rds_cpu.sim_read_state(&sim, A, B)
 
 		for index in 0 ..< sim.N_logical {
-			cell := rds_cpu.cell_from_logical_index(&sim, index)
-			actual_a := cell.A
+			actual_a := A[index]
 			if actual_a != EXPECTED_A {
 				testing.expectf(
 					t,
@@ -60,7 +65,7 @@ homogeneous_trivial :: proc(t: ^testing.T) {
 				return
 			}
 
-			actual_b := cell.B
+			actual_b := B[index]
 			if actual_b != EXPECTED_B {
 				testing.expectf(
 					t,
@@ -104,12 +109,17 @@ homogeneous_nontrivial :: proc(t: ^testing.T) {
 	sim := rds_cpu.sim_create(settings)
 	defer rds_cpu.sim_destroy(&sim)
 
+	A := make([]f64, sim.N_logical)
+	defer delete(A)
+	B := make([]f64, sim.N_logical)
+	defer delete(B)
+
 	for step in 1 ..= NSTEPS {
 		rds_cpu.sim_integrate(&sim, TEST_DT)
+		rds_cpu.sim_read_state(&sim, A, B)
 
 		for index in 0 ..< sim.N_logical {
-			cell := rds_cpu.cell_from_logical_index(&sim, index)
-			actual_a := cell.A
+			actual_a := A[index]
 			if actual_a != EXPECTED_A {
 				testing.expectf(
 					t,
@@ -126,7 +136,7 @@ homogeneous_nontrivial :: proc(t: ^testing.T) {
 				return
 			}
 
-			actual_b := cell.B
+			actual_b := B[index]
 			if actual_b != EXPECTED_B {
 				testing.expectf(
 					t,
@@ -164,6 +174,11 @@ homogeneous_exponential_relaxation :: proc(t: ^testing.T) {
 	sim := rds_cpu.sim_create(settings)
 	defer rds_cpu.sim_destroy(&sim)
 
+	A := make([]f64, sim.N_logical)
+	defer delete(A)
+	B := make([]f64, sim.N_logical)
+	defer delete(B)
+
 	F := sim.f
 
 	max_error: f64 = 0.
@@ -172,11 +187,12 @@ homogeneous_exponential_relaxation :: proc(t: ^testing.T) {
 
 	for step in 1 ..= NSTEPS {
 		rds_cpu.sim_integrate(&sim, TEST_DT)
+		rds_cpu.sim_read_state(&sim, A, B)
+
 		Atest := 1. + (A0 - 1) * math.pow(1 - F * TEST_DT, f64(step))
 
 		for index in 0 ..< sim.N_logical {
-			cell := rds_cpu.cell_from_logical_index(&sim, index)
-			Aactual := cell.A
+			Aactual := A[index]
 			error := abs(Aactual - Atest)
 
 			if !(error <= TOL) {
@@ -195,7 +211,7 @@ homogeneous_exponential_relaxation :: proc(t: ^testing.T) {
 				return
 			}
 
-			Bactual := cell.B
+			Bactual := B[index]
 			if Bactual != 0. {
 				testing.expectf(
 					t,
@@ -260,6 +276,11 @@ sinusoidal_diffusion :: proc(t: ^testing.T) {
 	sim := rds_cpu.sim_create(settings)
 	defer rds_cpu.sim_destroy(&sim)
 
+	A := make([]f64, sim.N_logical)
+	defer delete(A)
+	B := make([]f64, sim.N_logical)
+	defer delete(B)
+
 	W := sim.width_logical
 	H := sim.height_logical
 
@@ -288,14 +309,14 @@ sinusoidal_diffusion :: proc(t: ^testing.T) {
 			rds_cpu.sim_integrate(&sim, TEST_DT)
 			amplitude *= decay
 		}
+		rds_cpu.sim_read_state(&sim, A, B)
 
 		for i in 0 ..< sim.N_logical {
 			ix := f64(i % W)
 			iy := f64(i / W)
 
-			cell := rds_cpu.cell_from_logical_index(&sim, i)
 			Atest := C + amplitude * math.cos(qx * ix) * math.cos(qy * iy)
-			Aactual := cell.A
+			Aactual := A[i]
 
 			error := abs(Aactual - Atest)
 
@@ -315,7 +336,7 @@ sinusoidal_diffusion :: proc(t: ^testing.T) {
 				return
 			}
 
-			Bactual := cell.B
+			Bactual := B[i]
 			if Bactual != 0. {
 				testing.expectf(
 					t,
@@ -357,16 +378,15 @@ conservation_of_concentration :: proc(t: ^testing.T) {
 	TOL :: 1e-13
 	SEED :: 42
 
-	mean_concentration :: proc(sim: ^rds_cpu.Reaction_Diffusion_Sim) -> f64 {
+	mean_concentration :: proc(A, B: []f64) -> f64 {
 		kahan: cmn.Kahan_Sum(f64) = {}
 
-		for i in 0 ..< sim.N_logical {
-			cell := rds_cpu.cell_from_logical_index(sim, i)
-			cmn.kahan_add(&kahan, cell.A)
-			cmn.kahan_add(&kahan, cell.B)
+		for i in 0 ..< len(A) {
+			cmn.kahan_add(&kahan, A[i])
+			cmn.kahan_add(&kahan, B[i])
 		}
 
-		return kahan.sum / f64(sim.N_logical)
+		return kahan.sum / f64(len(A))
 	}
 
 	settings := rds.REACTION_DIFFUSION_SETTINGS_DEFAULT
@@ -385,14 +405,21 @@ conservation_of_concentration :: proc(t: ^testing.T) {
 	sim := rds_cpu.sim_create(settings)
 	defer rds_cpu.sim_destroy(&sim)
 
-	expected := mean_concentration(&sim)
+	A := make([]f64, sim.N_logical)
+	defer delete(A)
+	B := make([]f64, sim.N_logical)
+	defer delete(B)
+
+	rds_cpu.sim_read_state(&sim, A, B)
+	expected := mean_concentration(A, B)
 	max_error: f64 = 0.
 	max_error_step := 1
 
 	for step in 1 ..= NSTEPS {
 		rds_cpu.sim_integrate(&sim, TEST_DT)
+		rds_cpu.sim_read_state(&sim, A, B)
 
-		actual := mean_concentration(&sim)
+		actual := mean_concentration(A, B)
 		error := abs(actual - expected)
 
 		if !(error <= TOL) {
