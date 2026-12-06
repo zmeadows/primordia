@@ -85,9 +85,9 @@ extract_feed_kill_rates :: proc(rates: Feed_Kill_Rates) -> [2]f64 {
 
 	switch r in rates {
 	case Feed_Kill_Rate_Explicit:
-		// TODO[@zmeadows][P2]: validate non NaN, etc
-		if r.f < 0 do panic(#procedure + ": invalid diffusion parameter f encountered")
-		if r.k < 0 do panic(#procedure + ": invalid diffusion parameter k encountered")
+		if !(r.f >= 0) do panic(#procedure + ": invalid feed rate")
+		if !(r.k >= 0) do panic(#procedure + ": invalid kill rate")
+
 		return {r.f, r.k}
 
 	case Feed_Kill_Rate_Preset:
