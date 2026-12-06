@@ -4,7 +4,8 @@ export ODIN_CLANG_PATH := "/usr/bin/clang-22"
 set positional-arguments
 
 vet_flags := "-strict-style -vet -vet-cast -vet-tabs -vet-using-param -warnings-as-errors"
-common_flags := "-collection:primordia=src -microarch:native " + vet_flags
+check_flags := "-collection:primordia=src " + vet_flags
+common_flags := check_flags + " -microarch:native"
 
 # Share the optimization level between release, profiling and test builds.
 optimized_flags := "-o:speed"
@@ -158,7 +159,7 @@ test simulation *extra:
 
 # Check the application and its imported packages without generating an executable.
 check:
-    odin check src/program {{common_flags}} -debug
+    odin check src/program {{check_flags}} -debug
 
 # Build a persistent release executable.
 build *extra:
