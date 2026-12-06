@@ -186,9 +186,9 @@ build-profile *extra:
 
 # Format all project source files recursively using the root configuration.
 fmt:
-    odinfmt -w -config odinfmt.json src
-    odinfmt -w -config odinfmt.json benchmarks
-    odinfmt -w -config odinfmt.json tests
+    odinfmt -w -config:odinfmt.json src
+    odinfmt -w -config:odinfmt.json benchmarks
+    odinfmt -w -config:odinfmt.json tests
 
 # Remove persistent build artifacts.
 clean:
