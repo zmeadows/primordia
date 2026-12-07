@@ -31,6 +31,15 @@ and never prepares initial states. A reference is tied to its initial state's
 content digest, so replacing a state requires replacing its reference. The four
 4K references take about half an hour and 380 MiB each.
 
+`just bench-accuracy rds` integrates each workload's frozen state on the GPU
+with forward Euler at the production timestep and at descending candidate
+timesteps, and reports the largest candidate whose max and RMS errors against
+the reference meet an accuracy tier for A and B at every checkpoint. The tiers
+and candidates are defined in [rds/accuracy.odin](rds/accuracy.odin); the
+default tier is standard. Name workloads to select them, and add
+`--tier relaxed` or `--tier strict` to change the tier. It never prepares
+initial states or references.
+
 MCUPS is millions of logical cell updates per second. GPU MCUPS uses
 `GL_TIME_ELAPSED` queries around batches of integration steps; wall MCUPS uses
 the synchronized CPU time to submit and complete each batch. Both report the

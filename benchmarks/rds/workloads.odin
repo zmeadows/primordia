@@ -1,5 +1,8 @@
 package main
 
+import "primordia:rds"
+import rds_gpu "primordia:rds/gpu"
+
 import "core:fmt"
 import "core:slice"
 import "core:strings"
@@ -44,6 +47,36 @@ workload_name :: proc(workload: Workload) -> string {
 workload_coefficients :: proc(workload: Workload) -> (D_A, D_B, f, k: f32) {
 	s2 := f32(workload.s * workload.s)
 	return s2, s2 / DIFFUSION_RATIO, FEED_RATE, KILL_RATE
+}
+
+// Creates the production GPU simulation of a workload in the trivial state
+// A = 1, B = 0, for the caller to replace. Fails unless the simulation
+// represents the workload's dimensions and canonical coefficients exactly.
+workload_gpu_sim_create :: proc(workload: Workload) -> rds_gpu.Reaction_Diffusion_Sim {
+	name := workload_name(workload)
+
+	settings := rds.Reaction_Diffusion_Settings {
+		diffusion = rds.Diffusion_Explicit{r = DIFFUSION_RATIO, s = f64(workload.s)},
+		fk = rds.Feed_Kill_Rate_Explicit{f = f64(FEED_RATE), k = f64(KILL_RATE)},
+		dims = [2]int{workload.width, workload.height},
+		// Initializers cannot receive the spatial scale.
+		init = proc(w, h: int, A, B: []f64) {
+			slice.fill(A, 1)
+			slice.fill(B, 0)
+		},
+	}
+	sim, created := rds_gpu.sim_create(settings)
+	if !created do fatal("Could not create the %s GPU simulation", name)
+
+	// The shared model derives these; the workload must not change with it.
+	D_A, D_B, f, k := workload_coefficients(workload)
+	if sim.D_A != D_A || sim.D_B != D_B || sim.f != f || sim.k != k {
+		fatal("GPU simulation coefficients differ from the %s workload", name)
+	}
+	if sim.width_logical != workload.width || sim.height_logical != workload.height {
+		fatal("GPU simulation dimensions differ from the %s workload", name)
+	}
+	return sim
 }
 
 // Parses command arguments naming workloads, all by default, and --replace.

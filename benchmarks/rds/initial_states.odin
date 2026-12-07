@@ -1,7 +1,6 @@
 package main
 
 import "primordia:graphics"
-import "primordia:rds"
 import rds_gpu "primordia:rds/gpu"
 
 import "core:crypto/hash"
@@ -108,25 +107,8 @@ seed_initial_state :: proc(workload: Workload, A, B: []f32) {
 develop_initial_state :: proc(workload: Workload, A, B: []f32) {
 	name := workload_name(workload)
 
-	settings := rds.Reaction_Diffusion_Settings {
-		diffusion = rds.Diffusion_Explicit{r = DIFFUSION_RATIO, s = f64(workload.s)},
-		fk = rds.Feed_Kill_Rate_Explicit{f = f64(FEED_RATE), k = f64(KILL_RATE)},
-		dims = [2]int{workload.width, workload.height},
-		// Initializers cannot receive the spatial scale; the seeds replace this state below.
-		init = proc(w, h: int, A, B: []f64) {
-			slice.fill(A, 1)
-			slice.fill(B, 0)
-		},
-	}
-	sim, created := rds_gpu.sim_create(settings)
-	if !created do fatal("Could not create the %s GPU simulation", name)
+	sim := workload_gpu_sim_create(workload)
 	defer rds_gpu.sim_destroy(&sim)
-
-	// The shared model derives these; the workload must not change with it.
-	D_A, D_B, f, k := workload_coefficients(workload)
-	if sim.D_A != D_A || sim.D_B != D_B || sim.f != f || sim.k != k {
-		fatal("GPU simulation coefficients differ from the %s workload", name)
-	}
 
 	seed_initial_state(workload, A, B)
 	if !rds_gpu.sim_write_state(&sim, A, B) do fatal("Could not upload the %s seeds", name)

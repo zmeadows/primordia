@@ -79,6 +79,16 @@ bench-reference simulation *args:
         commit=$(git describe --always --dirty --abbrev=40 --exclude='*'); \
         exec "build/benchmarks/$simulation" --reference "$commit" "$@"
 
+# Evaluate the GPU integrator's accuracy against the cached FP64 references,
+# e.g. `just bench-accuracy rds`. Name workloads to select them, and add
+# --tier relaxed or strict to change the default standard tier. Caches are
+# validated and never generated.
+bench-accuracy simulation *args:
+    @mkdir -p build/benchmarks
+    @odin build "benchmarks/$1" {{common_flags}} {{release_flags}} "-out:build/benchmarks/$1"
+    @simulation="$1"; shift; \
+        exec "build/benchmarks/$simulation" --accuracy "$@"
+
 # Record a Git-associated RDS suite with the standard release flags.
 bench-record simulation: && _publish-rds-record
     #!/bin/sh
