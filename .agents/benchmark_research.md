@@ -59,10 +59,29 @@ not an adopted specification. Hardware: i5-12600K, RX 6900 XT, Mesa 25.0.7.
   problem; freeze and identify it by content. Cost: 256k GPU steps to t = 500
   at s = 16 (3.8 s at 1024^2, about 30 s predicted at 4K).
 - A 64x64-unit domain (1024^2 s = 16) holds only about four seeds. 4K at
-  s = 16 is 240x135 units, about 30 seeds; 2160/(16s) is not an integer, so a
-  partial block row stays unseeded and is invaded during development.
+  s = 16 is 240x135 units, with 23 seeds in practice; 2160/(16s) is not an
+  integer, so a partial block row stays unseeded and is invaded during
+  development.
 - A dominant-wavelength diagnostic from the radially averaged spectrum was
   uninformative: the patterned/unpatterned contrast dominates the peak.
+
+## Frozen initial states at full resolution (2026-12)
+
+`just bench-prepare rds` adopted the smooth-seed construction and t = 500
+development above for 256^2 and 1024^2 at s = 1 and 4K at s = 1, 4, 8, 16.
+
+- Seeded fields matched an independent NumPy construction bit for bit.
+  Seeded fractions were 0.10-0.15 (0.104 at 4K s = 16).
+- Patterned fraction (B > 0.05) at t = 500: 0.497 (256^2), 0.513 (1024^2),
+  0.503, 0.507, 0.474 and 0.412 (4K s = 1, 4, 8, 16). 4K s = 16 has only 23
+  seeds in 120 complete blocks, not the expected 30, and so is less developed;
+  its unseeded partial block row was invaded to 0.43. Every state had
+  A in [0.28, 1] and B in [0, 0.44].
+- Patterned fractions of physical 32x32-unit tiles spanned 0-0.12 to 0.8-0.9
+  at every workload, so no field is spatially uniform.
+- Regenerating five states on the same GPU and driver reproduced their
+  SHA-256 digests. Development took 0.5, 2.2, 7.9 and 30 s at 4K for
+  s = 1, 4, 8, 16 (RX 6900 XT).
 
 ## RK4 reference convergence
 
@@ -177,7 +196,7 @@ and no investigated dt met strict to T = 64 at s = 1 or 4.
 
 ## Open questions
 
-- No 4K run or reference was performed; domain-size effects on maxima are
+- No 4K reference was performed; domain-size effects on maxima are
   extrapolated.
 - Cross-driver or cross-GPU reproducibility of the developed state and of FP32
   errors is untested.
