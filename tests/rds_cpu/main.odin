@@ -12,6 +12,11 @@ import "core:testing"
 
 TEST_DT: f64 : 0.5
 
+Integration_Method :: enum {
+	Euler,
+	RK4,
+}
+
 @(test)
 homogeneous_trivial :: proc(t: ^testing.T) {
 	NSTEPS :: 32
@@ -29,56 +34,65 @@ homogeneous_trivial :: proc(t: ^testing.T) {
 		},
 	}
 
-	sim := rds_cpu.sim_create(settings)
-	defer rds_cpu.sim_destroy(&sim)
+	for method in Integration_Method {
+		sim := rds_cpu.sim_create(settings)
+		defer rds_cpu.sim_destroy(&sim)
 
-	A := make([]f64, sim.N_logical)
-	defer delete(A)
-	B := make([]f64, sim.N_logical)
-	defer delete(B)
+		A := make([]f64, sim.N_logical)
+		defer delete(A)
+		B := make([]f64, sim.N_logical)
+		defer delete(B)
 
-	for step in 1 ..= NSTEPS {
-		rds_cpu.sim_integrate_euler(&sim, TEST_DT)
-		rds_cpu.sim_read_state(&sim, A, B)
-
-		for index in 0 ..< sim.N_logical {
-			actual_a := A[index]
-			if actual_a != EXPECTED_A {
-				testing.expectf(
-					t,
-					false,
-					"[%s] A mismatch: step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
-					#procedure,
-					step,
-					index,
-					actual_a,
-					EXPECTED_A,
-					abs(actual_a - EXPECTED_A),
-					TOL,
-				)
-				return
+		for step in 1 ..= NSTEPS {
+			switch method {
+			case .Euler:
+				rds_cpu.sim_integrate_euler(&sim, TEST_DT)
+			case .RK4:
+				rds_cpu.sim_integrate_rk4(&sim, TEST_DT)
 			}
+			rds_cpu.sim_read_state(&sim, A, B)
 
-			actual_b := B[index]
-			if actual_b != EXPECTED_B {
-				testing.expectf(
-					t,
-					false,
-					"[%s] B mismatch: step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
-					#procedure,
-					step,
-					index,
-					actual_b,
-					EXPECTED_B,
-					abs(actual_b - EXPECTED_B),
-					TOL,
-				)
-				return
+			for index in 0 ..< sim.N_logical {
+				actual_a := A[index]
+				if actual_a != EXPECTED_A {
+					testing.expectf(
+						t,
+						false,
+						"[%s] A mismatch: method=%v, step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
+						#procedure,
+						method,
+						step,
+						index,
+						actual_a,
+						EXPECTED_A,
+						abs(actual_a - EXPECTED_A),
+						TOL,
+					)
+					return
+				}
+
+				actual_b := B[index]
+				if actual_b != EXPECTED_B {
+					testing.expectf(
+						t,
+						false,
+						"[%s] B mismatch: method=%v, step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
+						#procedure,
+						method,
+						step,
+						index,
+						actual_b,
+						EXPECTED_B,
+						abs(actual_b - EXPECTED_B),
+						TOL,
+					)
+					return
+				}
 			}
 		}
-	}
 
-	log.infof("[%s] steps=%i, equilibrium preserved exactly", #procedure, NSTEPS)
+		log.infof("[%s] method=%v, steps=%i, equilibrium preserved exactly", #procedure, method, NSTEPS)
+	}
 }
 
 @(test)
@@ -98,56 +112,65 @@ homogeneous_nontrivial :: proc(t: ^testing.T) {
 		},
 	}
 
-	sim := rds_cpu.sim_create(settings)
-	defer rds_cpu.sim_destroy(&sim)
+	for method in Integration_Method {
+		sim := rds_cpu.sim_create(settings)
+		defer rds_cpu.sim_destroy(&sim)
 
-	A := make([]f64, sim.N_logical)
-	defer delete(A)
-	B := make([]f64, sim.N_logical)
-	defer delete(B)
+		A := make([]f64, sim.N_logical)
+		defer delete(A)
+		B := make([]f64, sim.N_logical)
+		defer delete(B)
 
-	for step in 1 ..= NSTEPS {
-		rds_cpu.sim_integrate_euler(&sim, TEST_DT)
-		rds_cpu.sim_read_state(&sim, A, B)
-
-		for index in 0 ..< sim.N_logical {
-			actual_a := A[index]
-			if actual_a != EXPECTED_A {
-				testing.expectf(
-					t,
-					false,
-					"[%s] A mismatch: step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
-					#procedure,
-					step,
-					index,
-					actual_a,
-					EXPECTED_A,
-					abs(actual_a - EXPECTED_A),
-					TOL,
-				)
-				return
+		for step in 1 ..= NSTEPS {
+			switch method {
+			case .Euler:
+				rds_cpu.sim_integrate_euler(&sim, TEST_DT)
+			case .RK4:
+				rds_cpu.sim_integrate_rk4(&sim, TEST_DT)
 			}
+			rds_cpu.sim_read_state(&sim, A, B)
 
-			actual_b := B[index]
-			if actual_b != EXPECTED_B {
-				testing.expectf(
-					t,
-					false,
-					"[%s] B mismatch: step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
-					#procedure,
-					step,
-					index,
-					actual_b,
-					EXPECTED_B,
-					abs(actual_b - EXPECTED_B),
-					TOL,
-				)
-				return
+			for index in 0 ..< sim.N_logical {
+				actual_a := A[index]
+				if actual_a != EXPECTED_A {
+					testing.expectf(
+						t,
+						false,
+						"[%s] A mismatch: method=%v, step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
+						#procedure,
+						method,
+						step,
+						index,
+						actual_a,
+						EXPECTED_A,
+						abs(actual_a - EXPECTED_A),
+						TOL,
+					)
+					return
+				}
+
+				actual_b := B[index]
+				if actual_b != EXPECTED_B {
+					testing.expectf(
+						t,
+						false,
+						"[%s] B mismatch: method=%v, step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
+						#procedure,
+						method,
+						step,
+						index,
+						actual_b,
+						EXPECTED_B,
+						abs(actual_b - EXPECTED_B),
+						TOL,
+					)
+					return
+				}
 			}
 		}
-	}
 
-	log.infof("[%s] steps=%i, equilibrium preserved exactly", #procedure, NSTEPS)
+		log.infof("[%s] method=%v, steps=%i, equilibrium preserved exactly", #procedure, method, NSTEPS)
+	}
 }
 
 @(test)
@@ -239,6 +262,119 @@ homogeneous_exponential_relaxation :: proc(t: ^testing.T) {
 		TOL,
 		max_error_step,
 		max_error_index,
+	)
+}
+
+@(test)
+rk4_homogeneous_nonlinear_reaction :: proc(t: ^testing.T) {
+	DT: f64 : 1. / 32.
+	NSTEPS :: 128
+	RESIDUAL_TOL :: 5e-9
+	CONSERVATION_TOL :: 1e-13
+
+	A0 :: 0.75
+	B0 :: 0.25
+	C :: A0 + B0
+
+	settings := rds.Reaction_Diffusion_Settings {
+		diffusion = rds.Diffusion_Explicit{r = 2.0, s = 1.0},
+		fk = rds.Feed_Kill_Rate_Explicit{f = 0, k = 0},
+		dims = [2]int{31, 23},
+		init = proc(w, h: int, A, B: []f64) {
+			slice.fill(A, A0)
+			slice.fill(B, B0)
+		},
+	}
+
+	// With f = k = 0 and uniform concentrations, A + B = C is conserved and dB/dt = (C - B) B^2, whose exact
+	// solution satisfies G(B(t)) - G(B0) = t. G is undefined outside 0 < B < C, where the residual becomes NaN or
+	// infinite and fails the NaN-rejecting comparison below.
+	G :: proc(B: f64) -> f64 {
+		return math.ln(B / (C - B)) / (C * C) - 1. / (C * B)
+	}
+
+	sim := rds_cpu.sim_create(settings)
+	defer rds_cpu.sim_destroy(&sim)
+
+	A := make([]f64, sim.N_logical)
+	defer delete(A)
+	B := make([]f64, sim.N_logical)
+	defer delete(B)
+
+	G0 := G(B0)
+	max_residual: f64 = 0.
+	max_residual_step := 1
+	max_conservation_error: f64 = 0.
+	max_conservation_error_step := 1
+
+	for step in 1 ..= NSTEPS {
+		rds_cpu.sim_integrate_rk4(&sim, DT)
+		rds_cpu.sim_read_state(&sim, A, B)
+
+		time := f64(step) * DT
+
+		for index in 0 ..< sim.N_logical {
+			Aactual := A[index]
+			Bactual := B[index]
+
+			conservation_error := abs(Aactual + Bactual - C)
+			if !(conservation_error <= CONSERVATION_TOL) {
+				testing.expectf(
+					t,
+					false,
+					"[%s] A+B mismatch: step=%i, index=%i, A=%.17g, B=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
+					#procedure,
+					step,
+					index,
+					Aactual,
+					Bactual,
+					f64(C),
+					conservation_error,
+					CONSERVATION_TOL,
+				)
+				return
+			}
+
+			residual := abs(G(Bactual) - G0 - time)
+			if !(residual <= RESIDUAL_TOL) {
+				testing.expectf(
+					t,
+					false,
+					"[%s] analytical residual mismatch: step=%i, index=%i, time=%.17g, B=%.17g, residual=%.6e, tol=%.1e",
+					#procedure,
+					step,
+					index,
+					time,
+					Bactual,
+					residual,
+					RESIDUAL_TOL,
+				)
+				return
+			}
+
+			if conservation_error > max_conservation_error {
+				max_conservation_error = conservation_error
+				max_conservation_error_step = step
+			}
+
+			if residual > max_residual {
+				max_residual = residual
+				max_residual_step = step
+			}
+		}
+	}
+
+	log.infof(
+		"[%s] steps=%i, final_B=%.12f, max_residual=%.6e, tol=%.1e, max_residual_step=%i, max_conservation_error=%.6e, tol=%.1e, max_conservation_error_step=%i",
+		#procedure,
+		NSTEPS,
+		B[0],
+		max_residual,
+		RESIDUAL_TOL,
+		max_residual_step,
+		max_conservation_error,
+		CONSERVATION_TOL,
+		max_conservation_error_step,
 	)
 }
 
@@ -369,6 +505,172 @@ sinusoidal_diffusion :: proc(t: ^testing.T) {
 		max_error_step,
 		max_error_index,
 	)
+}
+
+@(test)
+rk4_sinusoidal_diffusion :: proc(t: ^testing.T) {
+	NSTEPS :: 32
+	TOL :: 1e-13
+	W :: 31
+	H :: 23
+
+	C :: 0.5
+	K :: 0.25
+	M :: 10
+	N :: 7
+
+	// Diffusion_Explicit gives D_A = s^2 and D_B = s^2 / r.
+	D_A :: 1.0
+	D_B :: 0.5
+
+	Species :: enum {
+		A,
+		B,
+	}
+
+	settings := rds.Reaction_Diffusion_Settings {
+		diffusion = rds.Diffusion_Explicit{r = 2.0, s = 1.0},
+		fk = rds.Feed_Kill_Rate_Explicit{f = 0, k = 0},
+		dims = [2]int{W, H},
+		init = proc(w, h: int, A, B: []f64) {
+			slice.fill(A, 0.)
+			slice.fill(B, 0.)
+		},
+	}
+
+	A := make([]f64, W * H)
+	defer delete(A)
+	B := make([]f64, W * H)
+	defer delete(B)
+
+	qx := 2.0 * math.PI * f64(M) / f64(W)
+	qy := 2.0 * math.PI * f64(N) / f64(H)
+
+	mode := make([]f64, W * H)
+	defer delete(mode)
+
+	for i in 0 ..< W * H {
+		ix := f64(i % W)
+		iy := f64(i / W)
+
+		mode[i] = math.cos(qx * ix) * math.cos(qy * iy)
+	}
+
+	// Exact Fourier eigenvalue of the nine-point Mehrstellen stencil.
+	sx := math.sin(qx / 2.0)
+	sy := math.sin(qy / 2.0)
+
+	sx2 := sx * sx
+	sy2 := sy * sy
+
+	lambda := -1.2 * (sx2 + sy2) + 0.8 * sx2 * sy2
+
+	// The high-frequency mode makes z = D lambda dt about -0.64 for A and -0.32 for B, so the RK4 polynomial
+	// differs from both the exact exponential and the third-order polynomial far beyond TOL.
+	for diffusing in Species {
+		D := D_A if diffusing == .A else D_B
+
+		// Exact amplitude multiplier for one classical RK4 step.
+		z := D * lambda * TEST_DT
+		decay := 1.0 + z + z * z / 2.0 + z * z * z / 6.0 + z * z * z * z / 24.0
+
+		sim := rds_cpu.sim_create(settings)
+		defer rds_cpu.sim_destroy(&sim)
+
+		slice.fill(A, 0.)
+		slice.fill(B, 0.)
+
+		active := A if diffusing == .A else B
+		for i in 0 ..< W * H {
+			active[i] = C + K * mode[i]
+		}
+
+		rds_cpu.sim_write_state(&sim, A, B)
+
+		amplitude := f64(K)
+		max_error: f64 = 0.
+		max_error_step := 0
+		max_error_index := 0
+
+		for step in 0 ..= NSTEPS {
+			if step > 0 {
+				rds_cpu.sim_integrate_rk4(&sim, TEST_DT)
+				amplitude *= decay
+			}
+			rds_cpu.sim_read_state(&sim, A, B)
+
+			for i in 0 ..< W * H {
+				Utest := C + amplitude * mode[i]
+
+				// The species that does not diffuse must remain exactly zero.
+				Atest, Btest := Utest, f64(0)
+				Atol, Btol := f64(TOL), f64(0)
+				if diffusing == .B {
+					Atest, Btest = Btest, Atest
+					Atol, Btol = Btol, Atol
+				}
+
+				Aactual := A[i]
+				Aerror := abs(Aactual - Atest)
+
+				if !(Aerror <= Atol) {
+					testing.expectf(
+						t,
+						false,
+						"[%s] A mismatch: diffusing=%v, step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
+						#procedure,
+						diffusing,
+						step,
+						i,
+						Aactual,
+						Atest,
+						Aerror,
+						Atol,
+					)
+					return
+				}
+
+				Bactual := B[i]
+				Berror := abs(Bactual - Btest)
+
+				if !(Berror <= Btol) {
+					testing.expectf(
+						t,
+						false,
+						"[%s] B mismatch: diffusing=%v, step=%i, index=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
+						#procedure,
+						diffusing,
+						step,
+						i,
+						Bactual,
+						Btest,
+						Berror,
+						Btol,
+					)
+					return
+				}
+
+				error := max(Aerror, Berror)
+				if error > max_error {
+					max_error = error
+					max_error_step = step
+					max_error_index = i
+				}
+			}
+		}
+
+		log.infof(
+			"[%s] diffusing=%v, z=%.6f, steps=%i, max_error=%.6e, tol=%.1e, max_error_step=%i, max_error_index=%i",
+			#procedure,
+			diffusing,
+			z,
+			NSTEPS,
+			max_error,
+			TOL,
+			max_error_step,
+			max_error_index,
+		)
+	}
 }
 
 @(test)
@@ -513,54 +815,63 @@ conservation_of_concentration :: proc(t: ^testing.T) {
 		},
 	}
 
-	sim := rds_cpu.sim_create(settings)
-	defer rds_cpu.sim_destroy(&sim)
+	for method in Integration_Method {
+		sim := rds_cpu.sim_create(settings)
+		defer rds_cpu.sim_destroy(&sim)
 
-	A := make([]f64, sim.N_logical)
-	defer delete(A)
-	B := make([]f64, sim.N_logical)
-	defer delete(B)
+		A := make([]f64, sim.N_logical)
+		defer delete(A)
+		B := make([]f64, sim.N_logical)
+		defer delete(B)
 
-	rds_cpu.sim_read_state(&sim, A, B)
-	expected := mean_concentration(A, B)
-	max_error: f64 = 0.
-	max_error_step := 1
-
-	for step in 1 ..= NSTEPS {
-		rds_cpu.sim_integrate_euler(&sim, TEST_DT)
 		rds_cpu.sim_read_state(&sim, A, B)
+		expected := mean_concentration(A, B)
+		max_error: f64 = 0.
+		max_error_step := 1
 
-		actual := mean_concentration(A, B)
-		error := abs(actual - expected)
+		for step in 1 ..= NSTEPS {
+			switch method {
+			case .Euler:
+				rds_cpu.sim_integrate_euler(&sim, TEST_DT)
+			case .RK4:
+				rds_cpu.sim_integrate_rk4(&sim, TEST_DT)
+			}
+			rds_cpu.sim_read_state(&sim, A, B)
 
-		if !(error <= TOL) {
-			testing.expectf(
-				t,
-				false,
-				"[%s] mean(A+B) mismatch: step=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
-				#procedure,
-				step,
-				actual,
-				expected,
-				error,
-				TOL,
-			)
-			return
+			actual := mean_concentration(A, B)
+			error := abs(actual - expected)
+
+			if !(error <= TOL) {
+				testing.expectf(
+					t,
+					false,
+					"[%s] mean(A+B) mismatch: method=%v, step=%i, actual=%.17g, expected=%.17g, error=%.6e, tol=%.1e",
+					#procedure,
+					method,
+					step,
+					actual,
+					expected,
+					error,
+					TOL,
+				)
+				return
+			}
+
+			if error > max_error {
+				max_error = error
+				max_error_step = step
+			}
 		}
 
-		if error > max_error {
-			max_error = error
-			max_error_step = step
-		}
+		log.infof(
+			"[%s] method=%v, steps=%i, max_error=%.6e, tol=%.1e, max_error_step=%i, initial_mean=%.12f",
+			#procedure,
+			method,
+			NSTEPS,
+			max_error,
+			TOL,
+			max_error_step,
+			expected,
+		)
 	}
-
-	log.infof(
-		"[%s] steps=%i, max_error=%.6e, tol=%.1e, max_error_step=%i, initial_mean=%.12f",
-		#procedure,
-		NSTEPS,
-		max_error,
-		TOL,
-		max_error_step,
-		expected,
-	)
 }
