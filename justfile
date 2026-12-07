@@ -26,6 +26,11 @@ export default_nice := "-10"
 # Target sampling frequency in Hz; override with e.g. just profile_freq=999 profile rds.
 export profile_freq := "499"
 
+# Extra Odin compiler flags for exploratory `bench` and `profile` builds, e.g.
+# just bench_flags=-debug bench rds. Arguments after a benchmark recipe's
+# simulation name always go to the benchmark itself, never to the compiler.
+export bench_flags := ""
+
 # Build the optimized application without scheduling restrictions (default recipe).
 # Apply affinity and priority when running it.
 run *extra:
@@ -38,27 +43,30 @@ run *extra:
 run-debug *extra:
     odin run src/program {{common_flags}} {{debug_flags}} "$@"
 
-# Profile an exploratory benchmark using userspace cycle sampling and DWARF stacks.
-# Only the latest recording is retained.
-profile simulation *extra:
+# Profile the quick benchmark using userspace cycle sampling and DWARF stacks, e.g.
+# `just profile rds 256x256_s1`, with the arguments of `just bench`. The build
+# disables the OpenGL debug wrappers that -debug would enable, so GL calls take the
+# release path. Only the latest recording is retained.
+profile simulation *args:
     @mkdir -p build/benchmarks
-    @simulation="$1"; shift; \
-        odin build "benchmarks/$simulation" {{common_flags}} {{profile_flags}} "-out:build/benchmarks/$simulation-profile" "$@"
+    @odin build "benchmarks/$1" {{common_flags}} {{profile_flags}} -define:GL_DEBUG=false $bench_flags "-out:build/benchmarks/$1-profile"
     @renice --priority "$default_nice" -p "$$" >/dev/null && \
         taskset -pc "$default_cpu" "$$" >/dev/null && \
         rm -f -- perf.data perf.data.old && \
-        exec perf record --event cycles:u --freq "$profile_freq" --call-graph dwarf --output perf.data -- "build/benchmarks/$1-profile"
+        simulation="$1" && shift && \
+        exec perf record --event cycles:u --freq "$profile_freq" --call-graph dwarf --output perf.data -- "build/benchmarks/$simulation-profile" "$@"
 
-# Run a quick benchmark without recording it, e.g. `just bench rds`, with optional compiler flags.
-# Add future benchmark packages under benchmarks/<simulation>/; no recipe changes needed.
+# Measure quick accuracy-constrained performance without recording it, e.g. `just bench rds`.
+# Name workloads to select them, and add --tier relaxed or strict to change the default
+# standard tier. Add future benchmark packages under benchmarks/<simulation>/.
 # GPU benchmarks run without CPU affinity or priority changes: pinning the process to one
 # CPU lowered RDS wall-clock throughput by up to 3.5% without reducing dispersion.
-bench simulation *extra:
+bench simulation *args:
     @mkdir -p build/benchmarks
+    @if [ -n "$bench_flags" ]; then printf '%s\n' 'Warning: extra Odin compiler flags may affect comparability.' >&2; fi
+    @odin build "benchmarks/$1" {{common_flags}} {{release_flags}} $bench_flags "-out:build/benchmarks/$1"
     @simulation="$1"; shift; \
-        if [ "$#" -gt 0 ]; then printf '%s\n' 'Warning: extra Odin compiler flags may affect comparability.' >&2; fi; \
-        odin build "benchmarks/$simulation" {{common_flags}} {{release_flags}} "-out:build/benchmarks/$simulation" "$@"
-    @exec "build/benchmarks/$1"
+        exec "build/benchmarks/$simulation" "$@"
 
 # Generate missing frozen benchmark initial states and validate existing ones,
 # e.g. `just bench-prepare rds`. Name workloads, such as 3840x2160_s16, to prepare
@@ -89,18 +97,10 @@ bench-accuracy simulation *args:
     @simulation="$1"; shift; \
         exec "build/benchmarks/$simulation" --accuracy "$@"
 
-# Measure the GPU integrator's production and accuracy-tuned performance over
-# fixed-horizon trajectories, e.g. `just bench-performance rds`. Name workloads
-# to select them; add --tier relaxed or strict and --mode recorded for longer
-# sampling. Caches are validated and never generated; nothing is recorded.
-bench-performance simulation *args:
-    @mkdir -p build/benchmarks
-    @odin build "benchmarks/$1" {{common_flags}} {{release_flags}} "-out:build/benchmarks/$1"
-    @simulation="$1"; shift; \
-        exec "build/benchmarks/$simulation" --performance "$@"
-
-# Record a Git-associated RDS suite with the standard release flags.
-bench-record simulation: && _publish-rds-record
+# Record the complete RDS suite at the current commit with the standard release
+# flags and publish it to history, e.g. `just bench-record rds`; add --tier relaxed
+# or strict to change the default standard tier.
+bench-record simulation *args: && _publish-rds-record
     #!/bin/sh
     set -eu
     export LC_ALL=C
@@ -111,6 +111,8 @@ bench-record simulation: && _publish-rds-record
     }
 
     [ "$1" = rds ] || die 'Only `just bench-record rds` is supported.'
+    shift
+    [ -z "$bench_flags" ] || die 'Recording uses the standard release flags; unset bench_flags.'
     root=$(git rev-parse --show-toplevel)
     cd "$root"
     history=benchmarks/history/rds_gpu_history.csv
@@ -131,7 +133,7 @@ bench-record simulation: && _publish-rds-record
 
     odin build benchmarks/rds {{common_flags}} {{release_flags}} "-out:$binary"
     printf 'Measuring RDS for %s at %s%s\n' "$history" "$commit" "${tag:+ ($tag)}"
-    "$binary" --record "$batch" "$commit" "$tag"
+    "$binary" --record "$batch" "$commit" "$tag" "$@"
     rm -f -- "$binary"
     trap - EXIT
 
@@ -154,6 +156,12 @@ _publish-rds-record:
     pending=''
     trap 'rm -f -- "$batch" "$pending"' EXIT
     trap 'die "Benchmark recording interrupted."' HUP INT QUIT TERM
+
+    # Concurrent publications append in turn rather than losing rows: each
+    # reads and replaces the history under an exclusive lock on its directory,
+    # whose inode the rename keeps. Concurrent measurements are unsupported.
+    exec 9< "$(dirname -- "$history")"
+    flock 9
 
     # The measurement recipe succeeds only after Odin writes the whole suite.
     {
@@ -195,9 +203,10 @@ test simulation *extra:
         esac; \
         odin test "tests/$simulation" {{common_flags}} $build_flags {{test_runner_flags}} "$@"
 
-# Check the application and its imported packages without generating an executable.
+# Check the application, the RDS benchmark and their imported packages without generating executables.
 check:
     odin check src/program {{check_flags}} -debug
+    odin check benchmarks/rds {{check_flags}} -debug
 
 # Build a persistent release executable.
 build *extra:

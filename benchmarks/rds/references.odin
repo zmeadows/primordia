@@ -70,6 +70,7 @@ compare_concentrations :: proc(U, V: Concentrations) -> (error: Concentration_Er
 //
 // Increment when the integration method or the acceptance policy changes.
 REFERENCE_POLICY_VERSION :: 1
+REFERENCE_INTEGRATOR :: "cpu_f64_classical_rk4"
 REFERENCE_DIRECTORY :: "benchmarks/cache/rds/references"
 
 REFERENCE_LEVELS :: 4
@@ -135,14 +136,14 @@ reference_identity :: proc(workload: Workload, initial_state_digest: string) -> 
 	fmt.sbprintfln(&b, "width %d", workload.width)
 	fmt.sbprintfln(&b, "height %d", workload.height)
 	fmt.sbprintfln(&b, "spatial_scale %d", workload.s)
-	fmt.sbprintln(&b, "model gray_scott, nine-point mehrstellen laplacian, periodic")
+	fmt.sbprintfln(&b, "model %s", MODEL)
 	fmt.sbprintfln(&b, "D_A 0x%016x %v", transmute(u64)f64(D_A), f64(D_A))
 	fmt.sbprintfln(&b, "D_B 0x%016x %v", transmute(u64)f64(D_B), f64(D_B))
 	fmt.sbprintfln(&b, "f 0x%016x %v", transmute(u64)f64(f), f64(f))
 	fmt.sbprintfln(&b, "k 0x%016x %v", transmute(u64)f64(k), f64(k))
 	fmt.sbprintfln(&b, "initial_state_sha256 %s", initial_state_digest)
 	fmt.sbprintfln(&b, "policy %d", REFERENCE_POLICY_VERSION)
-	fmt.sbprintln(&b, "integrator cpu_f64_classical_rk4, fixed timestep")
+	fmt.sbprintfln(&b, "integrator %s, fixed timestep", REFERENCE_INTEGRATOR)
 	fmt.sbprintfln(&b, "horizon %v", COMPARISON_HORIZON)
 	fmt.sbprint(&b, "checkpoints")
 	for t in COMPARISON_CHECKPOINTS do fmt.sbprintf(&b, " %v", t)

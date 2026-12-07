@@ -156,7 +156,7 @@ initial_state_identity :: proc(workload: Workload) -> string {
 	fmt.sbprintfln(&b, "width %d", workload.width)
 	fmt.sbprintfln(&b, "height %d", workload.height)
 	fmt.sbprintfln(&b, "spatial_scale %d", workload.s)
-	fmt.sbprintln(&b, "model gray_scott, nine-point mehrstellen laplacian, periodic")
+	fmt.sbprintfln(&b, "model %s", MODEL)
 	// Hexadecimal FP32 bit patterns are the exact coefficients; decimals are for reading.
 	fmt.sbprintfln(&b, "D_A 0x%08x %v", transmute(u32)D_A, D_A)
 	fmt.sbprintfln(&b, "D_B 0x%08x %v", transmute(u32)D_B, D_B)

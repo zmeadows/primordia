@@ -30,6 +30,9 @@ WORKLOADS :: [?]Workload {
 	{3840, 2160, 16},
 }
 
+// The model and discretization, as cache headers and history name them.
+MODEL :: "gray_scott, nine-point mehrstellen laplacian, periodic"
+
 COMPARISON_HORIZON :: 16.0
 COMPARISON_CHECKPOINTS :: [?]f64{1, 4, 16}
 
