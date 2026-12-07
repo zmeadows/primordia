@@ -16,8 +16,16 @@ GRID_VERTEX_SOURCE :: #load("shaders/grid.vert", string)
 GRAYSCALE_SOURCE :: #load("shaders/grayscale.frag", string)
 INK_CONTOURS_SOURCE :: #load("shaders/ink_contours.frag", string)
 
-// The active visualization: GRAYSCALE_SOURCE or INK_CONTOURS_SOURCE.
-VISUALIZATION_SOURCE :: INK_CONTOURS_SOURCE
+// Tab and Shift+Tab cycle through the visualizations in declaration order.
+Visualization :: enum {
+	Grayscale,
+	Ink_Contours,
+}
+VISUALIZATION_SOURCES :: [Visualization]string {
+	.Grayscale    = GRAYSCALE_SOURCE,
+	.Ink_Contours = INK_CONTOURS_SOURCE,
+}
+DEFAULT_VISUALIZATION :: Visualization.Ink_Contours
 
 // Simulated time advances by STEPS_PER_SECOND * DT = 900 units per second of
 // real time, the pace of the earlier CPU application at 30 steps per 60 Hz frame.
@@ -29,6 +37,30 @@ STEPS_PER_SECOND :: 1800.0
 // Wayland, a hidden window is not reported as minimized; SwapBuffers blocks
 // until it is shown again, which ends in such a stall.
 MAX_FRAME_SECONDS :: 0.1
+
+// Key presses received since the last frame, in the order the frame applies
+// them: reset, then pause toggle, then visualization steps. A reset discards
+// earlier toggles so that a later Space still resumes. Key repeats are ignored.
+Key_Presses :: struct {
+	reset:              bool,
+	toggle_pause:       bool,
+	visualization_step: int, // +1 per Tab, -1 per Shift+Tab
+}
+
+key_callback :: proc "c" (window: glfw.WindowHandle, key, scancode, action, mods: i32) {
+	if action != glfw.PRESS do return
+
+	presses := (^Key_Presses)(glfw.GetWindowUserPointer(window))
+	switch key {
+	case glfw.KEY_SPACE:
+		presses.toggle_pause = !presses.toggle_pause
+	case glfw.KEY_ESCAPE:
+		presses.reset = true
+		presses.toggle_pause = false
+	case glfw.KEY_TAB:
+		presses.visualization_step += -1 if mods & glfw.MOD_SHIFT != 0 else 1
+	}
+}
 
 main :: proc() {
 	settings := rds.REACTION_DIFFUSION_SETTINGS_DEFAULT
@@ -50,16 +82,49 @@ main :: proc() {
 	}
 	defer rds_gpu.sim_destroy(&sim)
 
-	renderer, renderer_created := graphics.grid_renderer_create(GRID_VERTEX_SOURCE, VISUALIZATION_SOURCE)
-	if !renderer_created do os.exit(1)
+	// Link every visualization up front so that switching only selects a program.
+	visualization_programs: [Visualization]u32
+	defer for program in visualization_programs {
+		if program != 0 do gl.DeleteProgram(program)
+	}
+	for source, visualization in VISUALIZATION_SOURCES {
+		visualization_programs[visualization] = graphics.render_program_create(GRID_VERTEX_SOURCE, source)
+		if visualization_programs[visualization] == 0 do os.exit(1)
+	}
+	visualization := DEFAULT_VISUALIZATION
+
+	renderer := graphics.grid_renderer_create()
 	defer graphics.grid_renderer_destroy(&renderer)
 
+	key_presses: Key_Presses
+	glfw.SetWindowUserPointer(window, &key_presses)
+	glfw.SetKeyCallback(window, key_callback)
+
+	paused := false
 	step_seconds := 1 / STEPS_PER_SECOND
 	unsimulated_seconds := 0.0
 	previous_tick := time.tick_now()
 
 	for !glfw.WindowShouldClose(window) {
 		glfw.PollEvents()
+
+		// Recreating the simulation reproduces its deterministic initial conditions.
+		if key_presses.reset {
+			rds_gpu.sim_destroy(&sim)
+			sim, sim_created = rds_gpu.sim_create(settings)
+			if !sim_created {
+				fmt.eprintln("Could not recreate the GPU simulation")
+				os.exit(1)
+			}
+			paused = true
+			unsimulated_seconds = 0
+		}
+		if key_presses.toggle_pause do paused = !paused
+
+		// Floored modulo wraps steps in either direction.
+		visualization = Visualization((int(visualization) + key_presses.visualization_step) %% len(Visualization))
+
+		key_presses = {}
 
 		// A minimized window has nothing to show. Sleep until the next event
 		// and pause the simulation rather than spinning.
@@ -71,9 +136,14 @@ main :: proc() {
 			continue
 		}
 
-		// Take fixed steps to keep pace with real time, independently of the frame rate.
+		// Take fixed steps to keep pace with real time, independently of the frame
+		// rate. Time spent paused is discarded rather than caught up on resume.
 		now := time.tick_now()
-		unsimulated_seconds += min(time.duration_seconds(time.tick_diff(previous_tick, now)), MAX_FRAME_SECONDS)
+		if paused {
+			unsimulated_seconds = 0
+		} else {
+			unsimulated_seconds += min(time.duration_seconds(time.tick_diff(previous_tick, now)), MAX_FRAME_SECONDS)
+		}
 		previous_tick = now
 		for unsimulated_seconds >= step_seconds {
 			rds_gpu.sim_integrate(&sim, DT)
@@ -84,6 +154,7 @@ main :: proc() {
 		gl.Clear(gl.COLOR_BUFFER_BIT)
 		graphics.grid_renderer_draw(
 			&renderer,
+			visualization_programs[visualization],
 			rds_gpu.sim_current_texture(&sim),
 			sim.width_logical,
 			sim.height_logical,
