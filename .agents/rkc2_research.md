@@ -1151,3 +1151,800 @@ GPU timing or new benchmark qualification. [9]
 - [9] Khronos Group, *The OpenGL Shading Language*, 4.60.8,
   §§4.7.1, 4.9 and 8.3.
   [Specification](https://registry.khronos.org/OpenGL/specs/gl/GLSLangSpec.4.60.pdf)
+
+## Phase 1C · adaptive integration
+
+Use formulation C, the difference stencil and one rounded candidate
+reconstruction per attempt. Control temporal error with the retained
+increment and a full RHS at the rounded endpoint. Add a pointwise
+guard to per-field weighted RMS and a local correction for cancellation
+between the two third-order Gray–Scott error terms. Start with a
+proportional timestep controller and the smallest degree in 2–64
+meeting the real-axis margin. Use an additional reaction-based step cap
+for imaginary modes. These choices qualify the CPU prototype on the
+frozen suite and improve startup on seeds. Device arithmetic, coupled
+stability outside the tested cases, and the cost of reductions and
+synchronization remain open.
+
+### Original RKC controller
+
+The paper's §§3.1–3.5 and Netlib's `RKClow` are the sources for the
+baseline [1] [2]. The paper approximates the two third-order defect
+coefficients by a common limiting value and uses a third-derivative
+estimate proportional to the difference between the trapezoidal
+increment and the RKC increment. The following details refer to Netlib.
+
+- Start from the smaller of the available horizon and $1/\widehat\rho$,
+  subject to a time-resolution floor. With probe $p$, estimate the
+  scaled curvature by $e_p=p\|F(t+p,y+pF_0)-F_0\|_w$. Start at
+  $0.1p/\sqrt{e_p}$, clipped to the interval and the minimum step.
+  This is a conservative estimate based on the leading $O(h^2)$
+  Euler defect. The extra RHS evaluation is setup work.
+- The error test uses one RMS over all components, weighted by
+  $\mathrm{atol}_i+\mathrm{rtol}\max(|y_i|,|y_{m,i}|)$.
+  Absolute tolerance can be scalar or componentwise. The paper
+  describes endpoint-only scaling. Netlib requires a nonzero weight
+  and bounds relative tolerance using its binary64 spacing.
+- Accept for $e\le1$ and retain the endpoint RHS. On rejection,
+  retain the old state and slope and retry with $0.8h/e^{1/3}$.
+  After the first accepted step use the same cubic prediction.
+  With history, multiply that prediction by
+  $(h/h_{\rm old})(e_{\rm old}/e)^{1/3}$. The multiplier on acceptance
+  is bounded to $[0.1,10]$. The history term extrapolates a changing
+  local error coefficient and assumes cubic scaling over adjacent
+  steps. Abrupt degree changes, clipped steps and estimator noise
+  weaken that assumption. The paper's $\mathrm{tol}^{2/3}$ global
+  error scaling describes an asymptotic accuracy-limited regime.
+- The code attempts the boundary step when it is within $1.1h$,
+  including a possible 10% increase. It then selects
+  $1+\lfloor\sqrt{1+1.54h\widehat\rho}\rfloor$ stages and shortens
+  $h$ if the degree cap binds. Netlib bounds the degree using the
+  within-step roundoff heuristic from Phase 1A and fails on a
+  rejected step below its $10\,\mathrm{uround}$ time-resolution floor.
+  That degree heuristic predates formulation C and supplies no
+  Primordia FP32 accuracy criterion.
+- The radius must bound the stiff eigenvalues and assumes a spectrum
+  close to the negative real axis. The original nonlinear power
+  iteration warms up from its saved vector, inflates its estimate
+  by 20%, and normally refreshes every 25 accepted steps or when
+  rejecting with a stale bound. A supplied bound is called for each
+  new accepted base, with an option to reuse a constant Jacobian
+  estimate. Endpoint slope reuse reduces the cost of each attempt
+  from $m+1$ to $m$ RHS evaluations after startup.
+
+Trompert and Verwer [10, §§6–7] found the original estimator satisfactory
+on fixed grids and oversensitive to stiff transients injected by regridding.
+Their cheaper slope indicator deliberately gave up some sensitivity to
+emerging instabilities. Primordia's sharp input can excite the same kind
+of high frequencies, where rapid detection is valuable. ROCK2 extends
+the stability interval with a different polynomial and finishing scheme.
+The IRKC solver treats stiff reaction implicitly for a class with
+negative-real reaction spectra. Neither supplies a reason to replace
+the present recurrence or radius policy for the cases tested here.
+[5, §§5–6] [11]
+
+### Endpoint estimator and normalization
+
+Let $Z=\operatorname{fp32}(Y_0+d_m)$, $q=(Z-Y_0)-d_m$ and
+$F_m=F(Z)$, with differences in sufficient precision for a diagnostic
+of the stored operands. Three variants are identical in exact
+arithmetic.
+
+| Variant | Estimate | Finite-precision interpretation |
+| --- | --- | --- |
+| Full endpoint RHS | $-0.8d_m+0.4h(F_0+F(Z))$ | Retains the numerical increment and samples the slope at the actual stored candidate. The slope term includes $0.4h\,Jq$ to leading order. Reuse $F(Z)$ on acceptance. |
+| Direct difference | $-0.8d_m+0.4h(2F_0+\Delta F(d_m))$ | Estimates the defect of the unrounded candidate, subject to base RHS, coefficient and recurrence rounding. Evaluate $F(Z)$ separately to cache a consistent slope. |
+| Stored difference | $-0.8(Z-Y_0)+0.4h(F_0+F(Z))$ | Adds $-0.8q$ to the full endpoint estimate. It sees some effects of committing $Z$, while its cancellation is contaminated by endpoint quantization. |
+
+None measures the whole defect of the rounded candidate. In particular
+the full endpoint estimate can vanish on a sub-ULP update while $q$
+accounts for nearly the entire local error. Keep the full endpoint
+variant and measure $q$ separately as a resolution diagnostic. Never
+cache the RHS of the algebraic unrounded candidate.
+
+For a smooth autonomous system write $U=J(JF_0)$, $V=F''[F_0,F_0]$
+and let $r_3,r_{32}$ be the coefficients of $h^3 U,h^3 V$ in
+formulation C in exact arithmetic. The exact-minus-numerical local
+defect is $h^3[(1/6-r_3)U+(1/6-r_{32})V]+O(h^4)$.
+The classical estimate is
+$h^3[(0.2-0.8r_3)U+(0.2-0.8r_{32})V]+O(h^4)$.
+This explains both cubic scaling and possible cancellation in
+different proportions from the actual error. At $m=2$,
+$r_3=0$ and $r_{32}=1/(16w_0)$. For any $m$ the four coefficients
+of $(hF_0,h^2 JF_0,h^3U,h^3V)$ can be propagated through the
+Phase 1B recurrence. Start at $(0,0,0,0)$ for stage 0 and
+$(b_1w_1,0,0,0)$ for stage 1. At stage $j$ apply the same
+$\mu_j,\nu_j$ to each coefficient and add
+$(K_j,H_j c_{j-1},H_j u_{j-1},H_j c_{j-1}^2/2)$ using $h=1$,
+where $c,u$ are the first two coefficients. Compute once per degree.
+
+A cheap companion to the classical estimate is
+
+$$
+E_c=E + h^3 \frac{r_3-r_{32}}{15(1/6-r_3)} V,\qquad
+V=(-Q'',Q''),\quad Q''=2A F_{0,B}^2+4B F_{0,A}F_{0,B}.
+$$
+
+The leading term of $E_c$ is the leading defect times
+$(0.2-0.8r_3)/(1/6-r_3)$. The diffusion stencil is linear and contributes
+nothing to $V$. Evaluate $\max(|E|,|E_c|)$ componentwise so the original
+stiff-mode sensor remains in the acceptance test. This correction
+costs local arithmetic in the existing reduction. At finite $h$ it
+still admits underestimates. Use the double-half-step comparator for
+diagnostics when qualifying unusual trajectories, with an independent
+reference to verify its prediction. A shared faulty stability polynomial
+on the two halves can also spoil extrapolation in the stiff regime.
+
+Use $w_X=\mathrm{atol}_X+\mathrm{rtol}\max(|X_0|,|X_m|)$ for
+$X=A,B$ and $e_X=\max(|E_X|,|E_{c,X}|)/w_X$. Reduce
+$R_X=\sqrt{\sum_i e_{X,i}^2/N}$ and $M_X=\max_i e_{X,i}$, then set
+$e=\max(R_A,R_B,M_A/4,M_B/4)$. A shared positive absolute tolerance
+and shared relative tolerance suffice for the initial settings.
+The separate RMS values make a one-species error visible. The
+pointwise allowance of four bounds diluted peaks while keeping the
+controller less sensitive than max-only. For a localized error of
+equal size in $n$ cells, its RMS contribution scales as $\sqrt{n/N}$.
+Per-cell tolerance is scale-dependent and this is a bound on an error
+indicator. The checkpoint tiers independently use per-field
+unnormalized max and RMS of global trajectory error.
+
+### Evidence and reproducibility
+
+Standalone C++20 kernels used GCC 14.2, `-O3 -march=native
+-fno-fast-math -ffp-contract=off`, periodic halos, FP32 round-to-nearest
+and disabled FTZ/DAZ on x86. Repeat with the Phase 1B arithmetic and FP64
+scalar coefficients, then round the packs once. Initial and stage fields
+were FP32. The final policy used a separate-product FP32 endpoint bracket
+and FP64 scalar diagnostics and reductions. Reference solves used a
+separate FP64 classical RK4 routine on the same semidiscrete model
+with the FP32 input state and rate bits promoted exactly. For local
+experiments restart both methods at those same bits, with
+$n=\max(16,\lceil8h(\rho_D+g)\rceil)$ and $2n$ RK4 substeps across
+the attempted interval. For small-grid trajectory comparisons restart
+RK4 at the original state and use
+$\lceil8t\max(1,\rho_D+g_0)\rceil$ and twice as many substeps to each
+checkpoint. Report the finer result and use coarse/fine agreement
+to judge resolvable digits. Full-field one-step tests from the frozen
+input at $h=1$ used the independently converged first checkpoint of
+the unchanged RK4 cache. Qualifying whole trajectories used the same
+three cached checkpoints as Euler. All six cache pairs passed payload
+length, SHA-256 and initial-to-reference linkage checks.
+
+**Local errors.** On real scalar decays evaluate $R_m(z)$,
+$\exp(z)$ and $E=-0.8(R_m-1)+0.4z(1+R_m)$ per unit mode.
+On 100,001 samples from $-0.9L_m$ to $-0.01$ for
+$m=2,3,4,8,16,32,64$, the magnitude ratio $|E|/|R_m-e^z|$
+ranged from 1.20 to about 3,750. This is a sample of linear real
+modes. A stiff mode left almost intact at a positive crest yields
+an estimate of order $|z|$ times its amplitude, even if its actual
+error is of order its amplitude. Phase 1A's odd-degree extension to
+$R_m=-1$ is especially unattractive for estimation because it cancels
+the two endpoint slopes there. Negative-real stability supplies
+neither accurate high-frequency damping nor a nonlinear error bound.
+
+The table uses the larger absolute max over A and B. The scale-16 sharp
+case uses the Phase 1B seed on $64^2$. The aged case initializes the
+same sharp seed on $32^2$, evolves to $t=1$ by FP64 RK4 with
+$\lceil4\rho_D\rceil$ steps, casts the state once, and independently
+restarts each method.
+
+| Same-state one-step experiment | $h,m$ | Actual FP32 defect | Full endpoint | Direct difference | Stored difference |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 256² frozen | $1,3$ | 7.04e-8 | 9.04e-8 | 8.94e-8 | 1.07e-7 |
+| 4K frozen, $s=1$ | $1,3$ | 2.23e-7 | 3.25e-7 | 3.23e-7 | 3.31e-7 |
+| 4K frozen, $s=4$ | $1,7$ | 1.72e-7 | 1.51e-6 | 1.34e-6 | 1.53e-6 |
+| 4K frozen, $s=8$ | $1,14$ | 4.36e-7 | 5.98e-6 | 5.24e-6 | 6.00e-6 |
+| 4K frozen, $s=16$ | $1,27$ | 1.67e-6 | 2.21e-5 | 2.17e-5 | 2.22e-5 |
+| 256² frozen, very small step | $2^{-12},2$ | 2.98e-8 | 5.65e-12 | 3.59e-14 | 2.38e-8 |
+| Sharp, $s=16$ | $1/2048,2$ | 9.89e-5 | 1.23e-4 | 1.23e-4 | 1.23e-4 |
+| Sharp, $s=16$ | $1,27$ | 0.241 | 46.8 | 46.8 | 46.8 |
+| Aged sharp, $s=16$ | $0.2,13$ | 3.20e-5 | 6.58e-5 | 6.52e-5 | 6.58e-5 |
+| Near-equilibrium homogeneous, $s=1$ | $0.5,2$ | 5.39e-10 | 1.91e-11 | 3.17e-14 | 7.45e-10 |
+| Reaction-only cancellation below | $0.25,2$ | 5.14e-5 | 4.47e-8 | 4.47e-8 | 5.22e-8 |
+
+At $h=2^{-12}$ on 256², FP64 truncation was at reference roundoff
+($\lesssim2\times10^{-15}$) and the precommit FP32 defect was
+$2.2\times10^{-12}$. At $h=1$ on 4K $s=16$, the full endpoint
+A RMS estimate was $4.35\times10^{-6}$ versus $4.01\times10^{-6}$
+with the direct difference. FP64 RKC2 predicted essentially the
+latter and had an actual RMS defect $1.28\times10^{-7}$. Removing
+the rounding contribution therefore does little for decisions
+dominated by stiff temporal error. At the homogeneous $(1,0)$
+equilibrium, all three estimates and the actual defect were zero.
+For the nearby nontrivial state use the Phase 1B initialization.
+Its nonzero FP32 slope and several sub-ULP proposals left the
+whole state unchanged.
+
+**A nonlinear miss and the correction.** Scan 201 evenly spaced
+values of $A\in[0.05,1.05]$ and $B\in[0.001,1.25]$ with diffusion
+zero, $(f,k)=(0.0545,0.062),(0.04,0.055),(0,0)$,
+$h=0.25,1,2,4$ and $m=2,4,8$. Compare to RK4 with 128 and 256
+substeps and consider trials satisfying the real margin and the
+imaginary cap. Some nonlinear defects were substantially
+underestimated, including with ordinary nonzero feed and kill.
+The most instructive small-degree cancellation starts at the FP32
+values of $(0.765,0.6255)$ with $f=k=D_A=D_B=0$. At $h=0.25,m=2$
+the corrected indicator is $3.27\times10^{-5}$ versus
+$5.14\times10^{-5}$ actual defect and $4.47\times10^{-8}$ classical
+estimate. The 16/32-substep reference difference is $1.18\times10^{-11}$.
+Two FP64 half steps missed by $9.32\times10^{-6}$, making
+$4/3$ times the full-to-half difference about $5.61\times10^{-5}$.
+With a forced initial proposal of 0.25 and
+$(\mathrm{atol},\mathrm{rtol})=(10^{-6},10^{-5})$, the classical
+controller accepted with $e=0.00555$. The correction gave $e=4.06$,
+rejected twice, then accepted $h=0.09083$. At $h=0.125$ the
+corrected estimate was $1.02\times10^{-5}$ for a
+$9.94\times10^{-6}$ defect. Use the correction without a cutoff
+based on global diffusion stiffness. Such a cutoff would remove
+protection from a spatially smooth reaction mode on a fine grid.
+Finite-step higher-order cancellation remains possible.
+
+**Localized error.** A single cell at $(A,B)=(0.5,0.25)$ on
+background $(1,0)$ at $s=1$ was tested at $h=0.5,m=2$ on 128²
+and 4K. The peak normalized estimate was 264.1 on both grids.
+A RMS fell from 2.333 to 0.1037, exactly the area dilution to
+rounding. The same local trial on 128² missed by 0.01448 max A
+against refined RK4 (reference difference $2.8\times10^{-9}$).
+On 4K, RMS-only would accept the trial and the pointwise guard
+rejects by a factor of 66. This compares an actual 4K reduction
+with the resolved small-grid error at the identical isolated seed.
+Over $[0,4]$ on 128² with this spot, shared $(10^{-5},10^{-4})$
+gave worst checkpoint max errors of $3.71\times10^{-3}$,
+$4.72\times10^{-4}$ and $2.00\times10^{-4}$ with per-field RMS,
+RMS plus max/4 and pure max respectively. The corresponding counts
+were 26, 56 and 80 RHS equivalents with the growth-2 baseline.
+Combining both fields into one RMS diluted a one-field defect and
+gave $3.42\times10^{-3}$ on this case with 26 RHS. Reducing B's
+absolute tolerance alone to $10^{-6}$ improved the scale-16 sharp
+max from $1.05\times10^{-4}$ to $5.68\times10^{-5}$ on 64² at
+the cost of 463 instead of 390 RHS. Shared tolerances and the
+pointwise guard are a reasonable first setting. Keep distinct
+per-field statistics to see when B would justify separate scaling.
+
+### Stability and controller decisions
+
+On the accepted state reduce $g^2=\max_i\|G_i\|_F^2$ with
+the Phase 1A reaction block and
+$\omega=\tfrac12\max_i|B_i^2+2A_iB_i|$. The Frobenius norm
+bounds the reaction operator's 2-norm, giving
+$\rho\le\rho_D+g$ for the frozen linearization. The skew-part norm
+bounds $|\Im\lambda|$ independently. Both use the actual current
+fields and can be updated with an endpoint reduction. The exact
+$\rho_D$ comes from the least periodic cosine in each dimension and
+the larger diffusion coefficient. On even grids it is
+$1.6\max(D_A,D_B)$. Using a full row norm instead would give
+$2\max(D_A,D_B)$ for diffusion alone. On the frozen snapshots the
+reaction correction is material at $s=1$ and small at $s\ge4$.
+Refreshing each step, every eight steps or only at initialization
+gave the same RHS counts on 256² $s=1$ and 4K $s=16$ with the
+middle test tolerances. The accepted-field bound is nearly constant
+there. Sharp and reaction-only starts move substantially. Keep
+the fresh reductions and reuse their values for retries from the
+same state. A stale field bound or a fixed unit-box bound is
+inappropriate for the broad configuration range.
+
+Use the smallest $m$ with $h(\rho_D+g)\le0.9L_m$ and cap
+$h$ at $0.9L_{64}/(\rho_D+g)$. Tabulate $L_m=2w_0/w_1$ in
+FP64. Prefer this to exploiting the odd-degree interval beyond
+$L_m$ or using the large-$m$ approximation at small degrees.
+Margins 0.8, 0.9 and 1.0 used 408, 390 and 375 RHS on the 64²
+scale-16 sharp control with the growth-2 baseline. Max errors were
+$1.05,1.05,1.10\times10^{-4}$. At $h=1$ on the early scale-16
+sharp seed, raising $m=27$ to 64 increased the actual local error
+from 0.241 to 0.244 in the sampled grid. Adding four stages at every
+step cost 666 versus 390 RHS on the 64² scale-16 seed for
+essentially the same error. Degree changes alter stiff-mode damping
+and can affect step predictions. Increasing degree mainly buys real
+stability rather than tighter error control. Treat 64 as the cap of
+the tested range.
+
+Also limit $h\omega\le1$ as an inexpensive reaction time-scale
+restriction. It is provisional. A sampled rectangle
+$-0.9L_m\le\Re z\le0$, $0\le\Im z\le1$ contained gains above
+1 for every tested $m=2,3,4,8,16,32,64$, with peak excesses about
+0.118 at $m=2$ and 0.251 at $m=3$. Even widths below 0.5 do not
+remove instability close to the imaginary axis. For the Phase 1A
+decaying pair $-10^{-8}\pm0.0300791i$, the numerical gain at
+$h=4,m=4$ is $1+1.01\times10^{-5}$ and at $m=64$ it is still
+$1+7.27\times10^{-6}$. At $h=1,m=4$ the excess is
+$2.95\times10^{-8}$. Smaller $h$ reduces artificial growth by
+orders of magnitude, although decay arbitrarily close to zero
+precludes a uniform absolute stability guarantee. A physical
+growing mode should grow. Its presence alone is no rejection test.
+
+A 32² reaction-only control with $f=0.055,k=0.062$, centered at
+$(0.46669698,0.25069800)$ with A and B perturbed by orthogonal
+periodic sinusoids of amplitude 0.001, has a stable equilibrium
+pair $-0.00042474\pm0.03030197i$. At $t\le64$, caps $h\omega\le1$
+and $\le0.5$ used 37 and 48 RHS, with max/RMS
+$3.70\times10^{-5}/1.47\times10^{-5}$ and
+$1.68\times10^{-5}/6.39\times10^{-6}$. A different
+near-Hopf control at $f=0.0544,k=0.062$ started about
+$(0.468889,0.248460)$ with those perturbations. Removing the cap
+with loose tolerances allowed steps up to 24 and gave
+$1.36\times10^{-4}$ max error instead of $3.55\times10^{-5}$
+for the cap near 6.7. The cap reduced growth and phase defects in
+these tests. A tighter cap can needlessly restrict real reaction
+modes. At $s=f=k=0$ with a single central high-B seed
+($(0.92,1.2)$ inside, $(0.8,0.18)$ outside), the cap of 1 used
+567 RHS through $t=64$ (221 accepted, 3 rejected, degrees 2–3)
+and the cap of 0.5 used 676. Max errors were $1.46\times10^{-4}$
+and $1.24\times10^{-4}$. With the cap of 1, $g$ reached 3.74 and
+the largest stage and endpoint B were both 2.12. Diagonal
+balancing gives a second imaginary bound
+$\sqrt{\max_i|2A_iB_i|\,\max_i B_i^2}$ by rescaling the two
+fields to equal off-diagonal bounds. Using the smaller of the
+two bounds reduced the high-B case to 318 RHS at similar error
+but increased error on the stable equilibrium control to
+$4.93\times10^{-5}$ max. Keep the simpler single skew bound for
+initial GPU validation. The cap, analytic real margin, and error
+test are complementary heuristics for the coupled system. None
+controls a nonlinear step or nonnormal transient in isolation.
+A spectral-radius iteration would still miss the needed imaginary
+placement information.
+
+Use the Netlib curvature probe with formulation C's direct
+difference. It avoids noise from constructing a rounded Euler
+probe endpoint. A $1/\rho$ start with no probe gave one early
+rejection on each 64² sharp scale test but slightly fewer total
+RHS, and more work on the 4K scale-16 developed control. Keep the
+one-evaluation probe for predictable first attempts. For a successful
+step propose $0.8h/e^{1/3}$ with a multiplier in $[0.1,4]$.
+Compare checkpoint shortening on the same terms across controllers.
+With the same growth limit of 10, history and proportional control
+gave the same work on the four sharp seeds and the 256² and 4K
+scale-1 and scale-16 samples. With limit 4, proportional control
+used 52 versus 50 RHS at $s=1$ and 366 versus 364 at $s=16$ on
+the sharp seeds. On the 4K scale-16 frozen field it used 297
+versus 325 with growth 2, while growth 10 also used 297.
+Use 4 initially, keeping the proportional controller. A clean
+comparison with more varied rejection-heavy trajectories belongs
+in GPU validation. Reject $e>1$, shrink by $\max(0.1,0.8/e^{1/3})$,
+and prevent growth on the first accepted retry. Nonfinite attempts
+shrink by a factor of 1/4. Twelve consecutive rejected attempts
+at one base are a provisional maximum.
+
+### Frozen-suite qualification and work
+
+Initial tolerance profiles use shared $(\mathrm{atol},\mathrm{rtol})$
+of $(10^{-3},10^{-2})$, $(10^{-4},10^{-3})$ and
+$(10^{-5},10^{-4})$. The last is a reasonable initial application
+setting for testing, including fresh seeds. Expose a single accuracy
+preference mapped to a pair, with separate internal A/B absolute
+tolerances available for research. Each of the three profiles met
+each of the three existing tiers on all six workloads at $t=1,4,16$.
+No workload-specific calibration was required to meet the tiers in
+this experiment. Across all profiles the largest max error was
+$4.49\times10^{-5}$ and the largest RMS was $9.96\times10^{-7}$.
+The tightest profile is unnecessary solely to meet the frozen
+strict tier. On these trajectories the skew cap, the degree cap or
+a time boundary can bind before the error test. This explains both
+the surplus accuracy and the nonmonotonic work and checkpoint errors.
+Tighter experiments at $(10^{-6},10^{-5})$ and $(10^{-7},10^{-6})$
+with the earlier growth-2 controller showed smaller errors in many
+cases, typically at higher work. They were unnecessary for tier
+qualification and do not establish a usable lower tolerance floor.
+
+| Frozen workload | Accepted steps / RHS, loose | Middle | Tight | Tight worst max / RMS |
+| --- | ---: | ---: | ---: | ---: |
+| 256² $s=1$ | 5 / 21 | 7 / 24 | 6 / 22 | 8.25e-6 / 9.95e-7 |
+| 1024² $s=1$ | 5 / 21 | 7 / 24 | 8 / 26 | 1.69e-5 / 8.90e-7 |
+| 4K $s=1$ | 5 / 21 | 7 / 24 | 8 / 26 | 4.14e-5 / 8.92e-7 |
+| 4K $s=4$ | 5 / 62 | 7 / 71 | 8 / 74 | 6.10e-6 / 6.15e-7 |
+| 4K $s=8$ | 7 / 137 | 6 / 126 | 8 / 138 | 5.53e-6 / 6.14e-7 |
+| 4K $s=16$ | 8 / 265 | 8 / 271 | 10 / 297 | 4.00e-6 / 4.44e-7 |
+
+No frozen qualification attempts were rejected. Compare each
+field separately, at every checkpoint, to the repository's
+$10^{-2}/10^{-3}$, $10^{-3}/10^{-4}$ and $10^{-4}/10^{-5}$
+max/RMS bands. Summary errors maximize each metric independently
+over fields and checkpoints. This is empirical qualification of the
+controller and the frozen horizons on this arithmetic. It establishes
+no global error guarantee for other starts, drivers or longer runs.
+
+One integrator attempt with cached $F_0$ costs $m-1$ direct
+differences and one full endpoint RHS, plus the pointwise stage 1,
+candidate reconstruction and error/bound reduction. The adaptive
+total is $2+\sum_{\rm attempts}m$ in these runs, including one
+initial RHS and one startup difference. Count the work of rejected
+attempts, and count a direct RHS difference as one RHS equivalent.
+The direct endpoint estimator comparator adds another difference
+per attempt if it also computes the cacheable endpoint RHS.
+A standalone fixed schedule can omit the final endpoint RHS and
+use $\sum m$ equivalents, the same count as evaluating a fresh
+$F_0$ before each step without an endpoint evaluation. The temporary
+fixed runs computed the extra final RHS for diagnostics.
+
+The next table uses the tight adaptive profile. Euler counts are the
+existing GPU selections (Phase 1A and `benchmark_research.md`).
+The fixed comparison uses the best RHS count among the sampled
+fixed schedules $h=1,4,6$ (use 5.75 in place of 6 at $s=16$)
+that passed strict, with $m$ fixed across checkpoint-shortened steps.
+Both comparisons count actual advancement $16$.
+
+| Frozen workload | Adaptive $h$ min / mean / max | Adaptive $m$ range (mean) | Adaptive time/RHS | Fixed $h,m$ (RHS) | Fixed time/RHS | Euler relaxed/standard, strict time/RHS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 256² $s=1$ | 0.208 / 2.667 / 4.236 | 2–4 (3.33) | 0.7273 | 4,4 (20) | 0.8000 | 1.0667, 0.2500 |
+| 1024² $s=1$ | 0.187 / 2.000 / 4.228 | 2–4 (3.00) | 0.6154 | 4,4 (20) | 0.8000 | 1.0667, 0.2500 |
+| 4K $s=1$ | 0.0823 / 2.000 / 4.223 | 2–4 (3.00) | 0.6154 | 4,4 (20) | 0.8000 | 1.0667, 0.2500 |
+| 4K $s=4$ | 0.188 / 2.000 / 4.206 | 4–14 (9.00) | 0.2162 | 6,17 (68) | 0.2353 | 0.07373, 0.07373 |
+| 4K $s=8$ | 0.0684 / 2.000 / 4.213 | 4–28 (17.00) | 0.1159 | 6,33 (132) | 0.1212 | 0.01854, 0.01854 |
+| 4K $s=16$ | 0.0169 / 1.600 / 4.211 | 4–55 (29.50) | 0.05387 | 4,53 (265) | 0.06038 | 0.004638, 0.004638 |
+
+The sampled fixed schedules in the table had worst per-workload
+errors from $6.02\times10^{-6}$ to $4.44\times10^{-5}$ max and
+from $6.49\times10^{-7}$ to $1.42\times10^{-6}$ RMS. All sampled
+fixed schedules passed strict, including the alternate 4K
+scale-16 schedule $(5.75,64)$. The tight adaptive settings took
+about 5–30% more RHS than the best fixed schedules on these smooth
+starts. The loose profile matched fixed scale-16 work and beat
+the chosen fixed schedule at scale 4 by six RHS. Against Euler
+the tight profile was 2.46–2.91× ahead at scale 1 under strict
+and behind under relaxed or standard. It advanced 2.93×, 6.25×
+and 11.62× as far per RHS at scales 4, 8 and 16 at any Euler
+tier. These are numerical work comparisons. Fixed RKC2 remains a
+legitimate option on a qualified workload.
+
+In the tight full-cache runs, accepted A was within $[0.2806,1]$
+and B within approximately $[2.7\times10^{-17},0.4376]$,
+with sampled implied intermediate-stage bounds within the same
+rounded envelope. The scale-16 run used 1 base RHS,
+1 probe difference, 285 stage differences and 10 full endpoint
+RHS evaluations. The tight runs had one accept/reject decision
+per accepted step. A CPU sample of stage extrema incurred
+extra scans. None is counted as an RHS or used to infer GPU time.
+
+### Transients, parameters and FP32 limitations
+
+Repeat the Phase 1B seed on 128² with the tight profile. Refine the
+FP64 references as above. The largest coarse/fine max was about
+$4.5\times10^{-8}$ on these checkpoint trajectories, at $s=1$.
+To compare schedules on the transients use the illustrative
+checkpoint target $5\times10^{-4}$ max and $5\times10^{-5}$ RMS
+through $t=4$. This target is independent of the benchmark tiers.
+
+| Scale | Adaptive steps (rejected) / RHS | Adaptive $h$ min / mean / max | Adaptive $m$ range (mean) | Adaptive max / RMS | Passing fixed $h,m$ (RHS) | Adaptive time/RHS, fixed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 25 (0) / 52 | 0.00202 / 0.160 / 0.299 | 2–2 (2.00) | 4.93e-4 / 4.63e-6 | 7/64,2 (76) | 0.07692, 0.05263 |
+| 4 | 48 (0) / 122 | 0.000183 / 0.0833 / 0.347 | 2–5 (2.50) | 1.28e-4 / 6.32e-6 | 1/16,2 (128) | 0.03279, 0.03125 |
+| 8 | 58 (0) / 205 | 0.0000458 / 0.0690 / 0.377 | 2–9 (3.50) | 1.30e-4 / 1.32e-5 | 1/32,3 (384) | 0.01951, 0.01042 |
+| 16 | 70 (0) / 366 | 0.0000115 / 0.0571 / 0.391 | 2–17 (5.20) | 1.23e-4 / 2.54e-5 | 1/128,3 (1536) | 0.01093, 0.002604 |
+
+The fixed selection is targeted and establishes no optimum.
+For scales 4, 8 and 16, the next larger sampled step doubled
+$h$ and added one stage. It failed by yielding max errors
+$0.00571,0.0467,0.00334$ respectively. Fixed passing errors differ
+from adaptive, particularly at $s=16$ where the fixed choice is
+much more accurate. Qualify another fixed schedule if comparing
+at closer accuracy. Comparing the Phase 1B developed schedule
+$(1,27)$ on the sharp scale-16 seed gives about 0.24 max error in
+its first step. The automatic controller starts small and uses
+more stages as the fast transients decay. At $s=16$ its implied
+A and B stage ranges were $[0.499512,0.999512]$ and
+$[0,0.26562]$. Endpoints stayed within $[0.499514,0.999510]$
+and $[0,0.26559]$. Early underresolved sharp trials reached much
+larger extrema, including the overshoot in Phase 1B.
+
+As controls, the growth-2 baseline with the tight profile ran
+the sharp seed on 32² at $(s,r,f,k)=(1,0.5,0.02,0.05)$ and
+64² at $(4,4,0.037,0.060)$ to $t=16$. It used respectively
+119 and 216 RHS with max errors $1.67\times10^{-4}$ and
+$1.42\times10^{-4}$. A smooth disc on 64² at $s=1,r=2$,
+$f=0.037,k=0.060$ used $A=1-w/2, B=w/4$,
+with $w=1$ within radius 4, tapering by
+$\cos^2(\pi(R-4)/8)$ out to radius 8. It used 217 RHS through
+$t=160$ with max/RMS $7.35\times10^{-4}/1.72\times10^{-4}$
+over checkpoints $1,4,16,64,160$. There was no rejection on
+these three controls. No long-time pattern statistics or
+arbitrary-parameter coverage were established.
+
+**Two distinct precision limits.** Hold time and the controller
+arithmetic in binary64. Test the representable next time before
+work; at $t=10^{16}$ a requested step 0.3 could not advance time.
+Return a time-resolution failure. For ordinary steps use the
+actual clock interval for coefficient generation. Rounding the
+clock addition upward must not exceed the step limit. For an
+exact requested boundary use its binary64 difference from $t$
+and assign the endpoint time only after acceptance.
+
+FP32 stage coefficients represent a slightly different integration
+map for each degree and step length. Compute the packed constant-RHS
+response $h_{\rm eff}$ in FP64 with $p_0=0,p_1=H_1$ and
+$p_j=\mu_jp_{j-1}+\nu_jp_{j-2}+K_j$, using the actual FP32
+pack. This is the linear-in-RHS response with exact field operations,
+so other test modes and real FP32 execution can differ. At $h=1$
+over degrees 2–64, $\max|h_{\rm eff}/h-1|=3.12\times10^{-6}$.
+Running the same unit-RHS response with FP32 operations gave
+$6.91\times10^{-6}$. The tight frozen trajectories had packed
+relative discrepancy at most $1.43\times10^{-6}$. Use
+$h_{\rm eff}$ in the slope bracket to avoid interpreting its
+leading mismatch as truncation error, retain $h$ in the truncation
+analysis and in the clock, and track $|h_{\rm eff}-h|$ as a
+coefficient precision diagnostic. Comparing the nominal and
+effective slope scaling on the 4K scale-16 field used 297 RHS
+in both cases and changed max error by about $3\times10^{-8}$.
+No one scalar can repair the FP32 polynomial. An all-zero,
+nonfinite or seriously distorted time coefficient pack is itself
+a precision failure. Repack every attempt.
+
+Concentration stagnation can occur at representable times. From
+uniform $(A,B)=(0.75,0)$ with $f=10^{-7}, k=s=0$, the exact
+solution is $A(t)=1-0.25\exp(-ft)$. At $h=1$ the per-step
+change of about $2.5\times10^{-8}$ is below half an A ULP.
+With 64 such steps the state stayed constant while the total defect
+grew to $1.60\times10^{-6}$. Shorter steps stalled as well.
+The full estimator's maximum normalized signal at $h=1$ was
+about $2.3\times10^{-11}$. The stored-difference signal was
+$2.4\times10^{-4}$ and would still pass this tolerance.
+Allowing larger steps (as large as 4 in this control) lowered the
+$t=64$ defect to $3.07\times10^{-7}$. Treat a completely unchanged
+candidate with a nonzero computed base RHS as unresolvable unless
+a bounded growth retry moves it and passes the error test.
+A forced boundary can make that retry unavailable. The nearby
+nontrivial equilibrium example could not resolve a change up to
+the first requested boundary $t=1$ and reported such a failure.
+The genuine $(1,0)$ equilibrium advanced with zero defect;
+zero computed RHS is valid stationarity at the working precision.
+Rounding can still erase a physical slope before the integrator
+sees it. A changing field can also contain stalled cells. The
+whole-field flag and the one-step rounding residual do not
+guarantee trajectory accuracy in those cells. Compensated
+accumulation or wider fields would require separate evidence.
+
+Reduce the normalized magnitude of $q$ using the same per-field
+RMS/max policy as the truncation indicator. When it alone exceeds
+the error budget, report an unresolvable tolerance in this FP32
+configuration. Shrinking indefinitely cannot resolve an accuracy
+request below storage resolution. With $(10^{-10},10^{-9})$ on
+the 256² frozen input the rounding score was 18.1 on the first
+attempt although the estimator score was 0.00559. At supported
+profiles, the measured rounding scores were well below 1.
+A deliberately injected invalid attempt rolled back and retried
+at a quarter step, then advanced normally. Extreme inputs giving a
+nonfinite initial RHS caused the exploratory loop to exhaust its
+retry limit without advancing. The proposed initialization rejects
+such a base immediately. A finite, representable but slightly
+negative concentration is possible for RKC2. Positivity is not an
+invariant of this explicit scheme. Clamping concentrations would
+change the model and conceal temporal error.
+
+### Proposed algorithm
+
+A *proposed* step is the controller's next preferred interval at
+the current accepted state. An *attempted* step is the actual
+forward clock interval after applying the stability, degree,
+caller and boundary limits. An *accepted* step commits exactly
+this interval and its rounded candidate. A rejected attempt
+changes the proposal and work counters while the accepted state,
+cached RHS and clock remain available for retry. The requested
+boundary limits accumulated advancement. Optional `max_dt` limits
+individual attempts independently of the boundary. Report the
+committed advance even if a later attempt fails.
+
+The following pseudocode specifies the Phase 1C starting policy.
+Use binary64 for the clock, proposal, limits, coefficient construction
+and scaling. The tolerance test must flag nonfinite values explicitly.
+Use the error arithmetic measured here (FP32 endpoint bracket with
+FP64-reduced scalar diagnostics) as a comparison point for a GPU
+implementation. Bound and normalization arithmetic may use a
+validated GPU precision. `score` accepts per-component signed inputs
+and uses their absolute values. In the startup probe its two fields
+are $p\Delta F$ and its weights use the old state alone.
+
+```text
+reset(state, model, time, tolerances):
+    validate finite state, physical model parameters, time and tolerance inputs
+    require atol_A > 0, atol_B > 0, rtol >= 0
+    set accepted state and accepted time
+    compute exact diffusion radius from dimensions and rounded diffusivities
+    invalidate the cached RHS, accepted reaction statistics and proposal
+
+limit(accepted_stats, max_dt):
+    rho = diffusion_radius + accepted_stats.g
+    # A zero denominator imposes no cap.
+    real_cap = 0.9 * L[64] / rho
+    real_cap = round inward if needed so real_cap * rho <= 0.9 * L[64]
+    return min(max_dt, real_cap, 1 / accepted_stats.omega)
+
+advance_to(boundary, max_dt = infinity):
+    require a finite boundary >= time and max_dt > 0
+    if boundary == time:
+        return success with zero advancement
+    t_start = time
+    if cache invalid:
+        F0 = full_rhs(accepted state)
+        record the initial RHS evaluation
+        accepted_stats = reduce g, omega, nonzero_rhs and validity of state and F0
+        if accepted_stats is invalid:
+            return invalid_base with no advancement
+    if proposal invalid:
+        rho = diffusion_radius + accepted_stats.g
+        cap = limit(accepted_stats, max_dt)
+        p = min(boundary - time, max_dt, 1 / rho)
+        probe_delta = direct_rhs_difference(accepted state, fp32(p) * F0)
+        record the startup RHS difference
+        probe_error = score(p * probe_delta, atol + rtol * abs(accepted state))
+        if probe evaluation is invalid:
+            return invalid_startup with no advancement
+        if probe_error == 0:
+            propose the available stability / caller cap, or boundary - time
+            if that cap is unbounded
+        else:
+            propose min(available cap, 0.1 * p / sqrt(probe_error))
+
+    while time < boundary:
+        failures = 0
+        grew_to_escape_stall = false
+        repeat:
+            if failures == 12:
+                return retry_limit with time - t_start advanced
+            rho = diffusion_radius + accepted_stats.g
+            cap = limit(accepted_stats, max_dt)
+            natural = min(proposal, cap)
+            remaining = boundary - time
+            shortened = remaining <= natural
+            if shortened:
+                target = boundary
+            else:
+                wanted = natural
+                if remaining < 1.1 * natural:
+                    wanted = remaining / 2
+                    shortened = true
+                target = fp64(time + wanted)
+                if target - time > wanted:
+                    target = previous_fp64_toward(target, time)
+            h = target - time
+            if target <= time or h <= 0:
+                return time_resolution with time - t_start advanced
+
+            m = smallest degree in 2..64 with h * rho <= 0.9 * L[m]
+            pack FP32 H1, mu, nu, H, K from FP64 coefficients with this h
+            derive h_eff from the FP32 pack's constant-RHS response
+            if a required scaled coefficient is zero or nonfinite,
+               or h_eff is nonpositive, nonfinite or differs from h by > 1e-5 relative:
+                return coefficient_resolution with time - t_start advanced
+
+            compute d_m by formulation C from accepted state and F0
+            reconstruct candidate Z = fp32(accepted state + d_m)
+            compute Fm = full_rhs(Z)
+            record the attempt, degree, stage RHS differences and endpoint RHS
+            in the endpoint reduction compute:
+                error = score(max_abs(E, Ec), atol + rtol * max(abs(old), abs(Z)))
+                rounding = score((Z - old) - d_m, same weights)
+                next_stats = candidate bound, omega, Fm nonzero flag
+                changed = any concentration differs between old and Z
+                valid = all candidate, RHS, stage and reduction data finite
+            if invalid or error is nonfinite:
+                record rejection
+                failures += 1
+                proposal = 0.25 * h
+                continue
+            if rounding > 1:
+                record rejection
+                return concentration_resolution with time - t_start advanced
+            if error > 1:
+                record rejection
+                failures += 1
+                proposal = h * max(0.1, 0.8 / cbrt(error))
+                continue
+            if not changed and accepted_stats.nonzero_rhs:
+                record rejection
+                larger = min(cap, remaining)
+                if grew_to_escape_stall or larger <= h:
+                    return concentration_resolution with time - t_start advanced
+                grew_to_escape_stall = true
+                failures += 1
+                proposal = larger
+                continue
+
+            commit Z and Fm together as accepted state and F0
+            replace accepted_stats with next_stats
+            time = target
+            factor = 4 if error is zero else clamp(0.8 / cbrt(error), 0.1, 4)
+            proposal = h * factor
+            if shortened and proposal >= h:
+                proposal = max(proposal, natural)
+            if failures > 0:
+                proposal = min(proposal, h)
+            record acceptance with h, m and actual work
+            break
+
+    return success with time - t_start advanced
+```
+
+`E` uses $d_m,F_0,F_m$ and $h_{\rm eff}$ in the slope bracket.
+`Ec` uses the precomputed third-order correction coefficient
+and nominal $h^3$. The exact sign of a zero error has no significance.
+Treat underflows or overflows in required host scalar operations as
+a failed setup or attempt as appropriate. Rejecting a candidate
+leaves the accepted data intact. In the case where a failed
+preparation could be recalculated using a smaller representable
+probe, the caller may reset and retry with a smaller first bound.
+The relative coefficient test of $10^{-5}$ is a provisional sanity
+limit motivated by packed response, independent of the local
+tolerances. Hardware subnormal handling and an appropriate
+application time origin require Phase 1D tests.
+
+Splitting only when the remaining time lies between one and
+1.1 natural steps avoids likely tiny terminal fragments without
+enlarging a step beyond its accuracy or stability prediction.
+A stationary test with proposal 0.96 to boundary 1 took two
+accepted steps of 0.5. On shortened or split steps, preserve
+the natural scale if the error prediction would grow the short
+step, and honor any proposed reduction. A retry can lower that
+scale. A deliberately rejected boundary step is followed by
+regular attempts until the boundary is reached. Re-select the
+degree and repack coefficients using the actual interval on each
+attempt. Endpoint clipping cannot be expected to preserve the
+same trajectory as an uninterrupted advance. Initialization is
+deterministic for the same state, model, tolerance, first
+advancement request and arithmetic. Changing the state or
+parameters resets the controller even at the same clock time.
+A tolerance change discards the proposal and reruns the accuracy
+startup, and can reuse the consistent RHS and model bounds.
+A new caller limit alone constrains future steps without a reset.
+
+### Phase 1D and GPU validation
+
+- Keep the accepted concentrations and their matching base RHS
+  immutable during an attempt. The recurrence needs two rolling
+  increment inputs and an output, with the final increment
+  retained through verification. The rounded candidate and its
+  corresponding full RHS become the next accepted pair together.
+  A rejection discards the candidate pair and its reaction
+  statistics. Reset invalidates the cache when required by
+  changed data or model parameters.
+- Candidate reconstruction, endpoint RHS and error reduction
+  are separate numerical operations. Reductions need per-field
+  squared error sums and maxima, rounding scores, a changed
+  flag, endpoint validity and nonzero RHS, and maxima for $g^2$
+  and $\omega$. They can share one endpoint reduction.
+  Organize the arithmetic so NaNs cannot be hidden by a max
+  reduction. Benchmark diagnostically with stage and endpoint
+  extrema. This information should flow as scalars and flags,
+  with no host concentration readback in the integration loop.
+- Under the specified IEEE recurrence an invalid stored increment
+  typically propagates through the nonzero coefficients to the
+  final stage. Reassociation, device-specific arithmetic and
+  implied concentration overflow need validation. Begin with a
+  sticky stage-invalid flag included in the endpoint decision,
+  with no intermediate host synchronization. Validate whether
+  endpoint-only finiteness catches the same cases before dropping
+  stage monitoring. Stage extrema are useful in qualification
+  and are not a controller condition.
+- There is a startup dependency on the initial RHS and analytical
+  bound, then on the probe, and a decision dependency on completed
+  endpoint statistics per attempt. This work includes more than
+  the RHS equivalents. One stage operation is driven by a
+  stencil in stages 2 through $m$, stage 1 is pointwise, and
+  reconstruction, reductions and scalar transfers have their
+  own costs. Work counts predict neither GPU dispatch counts nor
+  wall speed. Compare effective mixed-precision arithmetic,
+  cancellation behavior, shader lowering, reduction noise and
+  measured completed integration on the target hardware.
+- Compare the actual adaptive controller and fixed RKC2 against
+  Euler on the same frozen problem, tier and checkpoint horizon.
+  Timed trajectories must execute the controller with reductions,
+  retries and actual accepted time. A prerecorded step schedule
+  cannot measure these costs. Update the measurement protocol
+  only if the eventual measurement methodology changes.
+- Validate complex reaction and nonnormal transients, repeated
+  short advancement requests near the FP32 floor, and the
+  real/imaginary safety caps with longer and more varied runs.
+  Very low tolerances, relative-only scaling, degrees above 64,
+  arbitrary signed inputs and long pattern evolution have no
+  qualification here. Direct versus reconstructed RHS differences
+  remain a device-dependent performance choice, with formulation B
+  as fallback. Retain shared GPU simulation ownership, separate
+  integrator-specific procedures and explicit Euler and RKC2
+  naming. The eventual shader rename is `integrate.comp` to
+  `euler.comp`.
+
+- [10] R. A. Trompert and J. G. Verwer, *A static-regridding
+  method for two-dimensional parabolic partial differential equations*,
+  Applied Numerical Mathematics 8, 65–90 (1991), §§6–7.
+  [CWI full text](https://ir.cwi.nl/pub/1597/1597D.pdf)
+- [11] L. F. Shampine, B. P. Sommeijer and J. G. Verwer,
+  *IRKC: An IMEX solver for stiff diffusion–reaction PDEs*,
+  JCAM 196, 485–497 (2006).
+  [Journal record](https://doi.org/10.1016/j.cam.2005.09.014)
