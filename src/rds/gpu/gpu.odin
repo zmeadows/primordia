@@ -39,8 +39,9 @@ Reaction_Diffusion_Sim :: struct {
 	sampler:                       u32, // periodic nearest-texel sampler, 0 when not owned
 }
 
-// Defaults to Euler-only allocation. Fixed RKC2 capability also supports Euler.
-// Returns a zero simulation and false on allocation or OpenGL failure.
+// Defaults to Euler-only allocation. Fixed RKC2 capability also supports Euler,
+// and adaptive capability also supports fixed RKC2. Returns a zero simulation
+// and false on allocation or OpenGL failure.
 @(require_results)
 sim_create :: proc(
 	settings: rds.Reaction_Diffusion_Settings,
@@ -86,7 +87,7 @@ sim_create :: proc(
 	// The binding's debug wrappers consume GL errors. Check the underlying
 	// calls directly so allocation and transfer failures reach the caller.
 	texture_count := 2
-	if rkc2_capability == .Fixed do texture_count = 5
+	if rkc2_capability != .None do texture_count = 5
 	textures: [5]u32
 	gl.impl_CreateTextures(gl.TEXTURE_2D, i32(texture_count), raw_data(&textures))
 	sim.storage.current = textures[0]
@@ -105,7 +106,7 @@ sim_create :: proc(
 	sim.euler_program = graphics.compute_program_create(EULER_SOURCE)
 	if sim.euler_program == 0 do return {}, false
 
-	if rkc2_capability == .Fixed && !rkc2_resources_create(&sim.rkc2) do return {}, false
+	if rkc2_capability != .None && !rkc2_resources_create(&sim.rkc2, rkc2_capability, W, H) do return {}, false
 
 	// A sampler object overrides the sampling state of whichever texture is
 	// bound to its unit, so the integrator controls wrapping and filtering.
@@ -144,6 +145,7 @@ sim_destroy :: proc(sim: ^Reaction_Diffusion_Sim) {
 // only when the simulation's preconditions are violated, which debug builds
 // report through the binding's error-checking wrappers.
 sim_integrate_euler :: proc(sim: ^Reaction_Diffusion_Sim, dt: f32) {
+	sim_invalidate_rkc2_after_state_replacement(sim)
 	textures := &sim.storage
 
 	gl.UseProgram(sim.euler_program)
@@ -215,6 +217,8 @@ sim_read_state :: proc(sim: ^Reaction_Diffusion_Sim, #no_alias A_out: []f32, #no
 @(require_results)
 sim_write_state :: proc(sim: ^Reaction_Diffusion_Sim, A_in, B_in: []f32) -> bool {
 	if len(A_in) != sim.N_logical || len(B_in) != sim.N_logical do panic("Invalid concentration buffer length")
+	// Invalidate first, so a failed replacement leaves no stale RHS marked valid.
+	sim_invalidate_rkc2_after_state_replacement(sim)
 	return pack_and_upload(sim, A_in, B_in)
 }
 

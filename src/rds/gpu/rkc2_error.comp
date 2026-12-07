@@ -1,17 +1,20 @@
 #version 460 core
 
-// Fixed base evaluation and stage 1 share the same rounded RHS.
+// Full RHS evaluations of formulation C (.agents/rkc2_research.md). Keep the
+// bindings, workgroup size, uniform locations and record layout in step with
+// rkc2.odin. Fixed integration compiles this source as written: the base RHS
+// and stage 1 from the same rounded RHS. The adaptive variant defines
+// ADAPTIVE: it evaluates the accepted base, the startup probe or the endpoint
+// of an attempt, and reduces each workgroup's decision statistics to one
+// record.
 layout(local_size_x = 16, local_size_y = 16) in;
 
-layout(binding = 0) uniform sampler2D base_state;
-layout(binding = 0, rg32f) uniform writeonly image2D base_rhs;
-layout(binding = 1, rg32f) uniform writeonly image2D first_increment;
+// The stencil source: the base state, or the accepted RHS for the probe, or
+// the rounded candidate for the endpoint.
+layout(binding = 0) uniform sampler2D stencil_field;
+layout(binding = 0, rg32f) uniform writeonly image2D rhs_output;
 
 layout(location = 0) uniform vec4 model; // D_A, D_B, f, k
-layout(location = 1) uniform int mode;
-layout(location = 2) uniform float H1;
-
-const int FIXED_BASE = 0;
 
 // Same neighbor order and grouping as the increment stencil in rkc2.comp.
 vec2 laplacian(sampler2D field, ivec2 cell, ivec2 size, vec2 center)
@@ -45,19 +48,318 @@ vec2 full_rhs(vec2 base, vec2 L)
     return F0;
 }
 
+#ifndef ADAPTIVE
+layout(binding = 1, rg32f) uniform writeonly image2D first_increment;
+layout(location = 2) uniform float H1;
+
 void main()
 {
     ivec2 cell = ivec2(gl_GlobalInvocationID.xy);
-    ivec2 size = textureSize(base_state, 0);
+    ivec2 size = textureSize(stencil_field, 0);
     if (any(greaterThanEqual(cell, size))) {
         return;
     }
 
-    if (mode == FIXED_BASE) {
-        vec2 base = texelFetch(base_state, cell, 0).rg;
-        vec2 F0 = full_rhs(base, laplacian(base_state, cell, size, base));
-        precise vec2 d1 = H1 * F0;
-        imageStore(base_rhs, cell, vec4(F0, 0.0, 0.0));
-        imageStore(first_increment, cell, vec4(d1, 0.0, 0.0));
+    vec2 base = texelFetch(stencil_field, cell, 0).rg;
+    vec2 F0 = full_rhs(base, laplacian(stencil_field, cell, size, base));
+    precise vec2 d1 = H1 * F0;
+    imageStore(rhs_output, cell, vec4(F0, 0.0, 0.0));
+    imageStore(first_increment, cell, vec4(d1, 0.0, 0.0));
+}
+#else
+layout(binding = 1) uniform sampler2D base_state; // probe and endpoint
+layout(binding = 2) uniform sampler2D base_rhs; // endpoint
+layout(binding = 3) uniform sampler2D final_increment; // endpoint
+
+layout(location = 1) uniform int mode;
+layout(location = 3) uniform float probe_scale; // fp32(p)
+layout(location = 4) uniform double probe_interval; // p
+layout(location = 5) uniform float slope_scale; // fp32(0.4 h_eff)
+layout(location = 6) uniform double curvature_scale; // h^3 times the degree's correction factor
+layout(location = 7) uniform dvec2 atol;
+layout(location = 8) uniform double rtol;
+
+const int BASE = 0;
+const int PROBE = 1;
+const int ENDPOINT = 2;
+
+const uint CHANGED = 1u;
+const uint NONZERO_RHS = 2u;
+const uint INVALID_CONCENTRATION = 4u;
+const uint INVALID_RHS = 8u;
+const uint INVALID_DIAGNOSTIC = 16u;
+const uint INVALID_STAGE = 32u;
+
+const double FLT_MAX = 3.4028234663852886e38lf;
+
+// Squared sums and maxima of normalized magnitudes, per field. An invalid
+// contribution is zero and sets a flag instead.
+struct Record {
+    vec2 error_squared_sum;
+    vec2 error_max;
+    vec2 rounding_squared_sum;
+    vec2 rounding_max;
+    float g_squared;
+    float omega;
+    uint flags;
+    uint padding;
+};
+
+const Record EMPTY = Record(vec2(0.0), vec2(0.0), vec2(0.0), vec2(0.0), 0.0, 0.0, 0u, 0u);
+
+layout(std430, binding = 0) writeonly buffer Records {
+    Record records[];
+};
+
+// Written by the adaptive stages of rkc2.comp.
+layout(std430, binding = 1) readonly buffer Stage_Validity {
+    uint stage_invalid[];
+};
+
+shared Record partial[256];
+
+// Explicit tests, since arithmetic on some devices need not propagate NaN.
+bool finite(vec2 x)
+{
+    return !any(isnan(x)) && !any(isinf(x));
+}
+
+bool finite(dvec2 x)
+{
+    return !any(isnan(x)) && !any(isinf(x));
+}
+
+// The direct difference of rkc2.comp, for the probe.
+vec2 rhs_difference(vec2 base, vec2 d, vec2 L)
+{
+    float A = base.x;
+    float B = base.y;
+    float alpha = d.x;
+    float beta = d.y;
+
+    precise float B_stage = B + beta;
+    precise float dQ = (alpha * B_stage) * B_stage + (A * beta) * (2.0 * B + beta);
+    precise vec2 delta = vec2((model.x * L.x - dQ) - model.z * alpha,
+                              (model.y * L.y + dQ) - (model.z + model.w) * beta);
+    return delta;
+}
+
+// The Laplacian of the probe increment probe_scale * F, with center the
+// increment of this cell. Each product is rounded before its difference, as a
+// stored stage increment is, in the neighbor order and grouping of laplacian().
+vec2 probe_laplacian(ivec2 cell, ivec2 size, vec2 center)
+{
+    ivec2 low = ivec2(cell.x == 0 ? size.x - 1 : cell.x - 1,
+                     cell.y == 0 ? size.y - 1 : cell.y - 1);
+    ivec2 high = ivec2(cell.x == size.x - 1 ? 0 : cell.x + 1,
+                      cell.y == size.y - 1 ? 0 : cell.y + 1);
+
+    precise vec2 n = probe_scale * texelFetch(stencil_field, ivec2(cell.x, low.y), 0).rg - center;
+    precise vec2 w = probe_scale * texelFetch(stencil_field, ivec2(low.x, cell.y), 0).rg - center;
+    precise vec2 e = probe_scale * texelFetch(stencil_field, ivec2(high.x, cell.y), 0).rg - center;
+    precise vec2 s = probe_scale * texelFetch(stencil_field, ivec2(cell.x, high.y), 0).rg - center;
+    precise vec2 nw = probe_scale * texelFetch(stencil_field, low, 0).rg - center;
+    precise vec2 ne = probe_scale * texelFetch(stencil_field, ivec2(high.x, low.y), 0).rg - center;
+    precise vec2 sw = probe_scale * texelFetch(stencil_field, ivec2(low.x, high.y), 0).rg - center;
+    precise vec2 se = probe_scale * texelFetch(stencil_field, high, 0).rg - center;
+    precise vec2 axial = (n + w) + (e + s);
+    precise vec2 diagonal = (nw + ne) + (sw + se);
+    precise vec2 result = 0.2 * axial + 0.05 * diagonal;
+    return result;
+}
+
+// Adds the bounds of the reaction block G at the state: its squared Frobenius
+// norm, which bounds its 2-norm, and the norm of its skew part, which bounds
+// imaginary parts.
+void add_reaction_bounds(vec2 state, inout Record record)
+{
+    float A = state.x;
+    float B = state.y;
+    precise float B2 = B * B;
+    precise float AB2 = (2.0 * A) * B;
+    precise float G11 = model.z + B2;
+    precise float G22 = AB2 - (model.z + model.w);
+    precise float g_squared = (G11 * G11 + AB2 * AB2) + (B2 * B2 + G22 * G22);
+    precise float omega = 0.5 * abs(B2 + AB2);
+    if (finite(vec2(g_squared, omega))) {
+        record.g_squared = g_squared;
+        record.omega = omega;
+    } else {
+        record.flags |= INVALID_DIAGNOSTIC;
     }
 }
+
+// The magnitudes |x| / w and their squares, narrowed to FP32 only when in range.
+bool normalize_magnitudes(dvec2 x, dvec2 w, out vec2 squared, out vec2 magnitude)
+{
+    squared = vec2(0.0);
+    magnitude = vec2(0.0);
+    dvec2 normalized = abs(x) / w;
+    dvec2 normalized_squared = normalized * normalized;
+    if (!finite(normalized_squared) || any(greaterThan(normalized_squared, dvec2(FLT_MAX)))) {
+        return false;
+    }
+    squared = vec2(normalized_squared);
+    magnitude = vec2(normalized);
+    return true;
+}
+
+bool valid_weights(dvec2 w)
+{
+    return finite(w) && all(greaterThan(w, dvec2(0.0)));
+}
+
+Record base_record(ivec2 cell, ivec2 size)
+{
+    Record record = EMPTY;
+    vec2 Y = texelFetch(stencil_field, cell, 0).rg;
+    vec2 F = full_rhs(Y, laplacian(stencil_field, cell, size, Y));
+    imageStore(rhs_output, cell, vec4(F, 0.0, 0.0));
+
+    if (!finite(Y)) {
+        record.flags |= INVALID_CONCENTRATION;
+    }
+    if (!finite(F)) {
+        record.flags |= INVALID_RHS;
+    }
+    if (any(notEqual(F, vec2(0.0)))) {
+        record.flags |= NONZERO_RHS;
+    }
+    add_reaction_bounds(Y, record);
+    return record;
+}
+
+// The Netlib curvature probe with the direct difference at the increment
+// fp32(p) F, scaled by p and normalized by old-state weights.
+Record probe_record(ivec2 cell, ivec2 size)
+{
+    Record record = EMPTY;
+    vec2 F = texelFetch(stencil_field, cell, 0).rg;
+    vec2 Y = texelFetch(base_state, cell, 0).rg;
+    precise vec2 d = probe_scale * F;
+    vec2 delta = rhs_difference(Y, d, probe_laplacian(cell, size, d));
+
+    dvec2 w = atol + rtol * abs(dvec2(Y));
+    precise dvec2 scaled = probe_interval * dvec2(delta);
+    vec2 squared, magnitude;
+    if (finite(d) && finite(delta) && valid_weights(w) && normalize_magnitudes(scaled, w, squared, magnitude)) {
+        record.error_squared_sum = squared;
+        record.error_max = magnitude;
+    } else {
+        record.flags |= INVALID_DIAGNOSTIC;
+    }
+    return record;
+}
+
+// The full RHS at the rounded candidate Z, retained for acceptance, and the
+// Phase 1C decision statistics of the attempt from the accepted Y and F0.
+Record endpoint_record(ivec2 cell, ivec2 size)
+{
+    Record record = EMPTY;
+    vec2 Z = texelFetch(stencil_field, cell, 0).rg;
+    vec2 Fm = full_rhs(Z, laplacian(stencil_field, cell, size, Z));
+    imageStore(rhs_output, cell, vec4(Fm, 0.0, 0.0));
+
+    vec2 Y = texelFetch(base_state, cell, 0).rg;
+    vec2 F0 = texelFetch(base_rhs, cell, 0).rg;
+    vec2 dm = texelFetch(final_increment, cell, 0).rg;
+
+    if (!finite(Z)) {
+        record.flags |= INVALID_CONCENTRATION;
+    }
+    if (!finite(Fm)) {
+        record.flags |= INVALID_RHS;
+    }
+    // Signed zeros compare equal.
+    if (any(notEqual(Z, Y))) {
+        record.flags |= CHANGED;
+    }
+    if (any(notEqual(Fm, vec2(0.0)))) {
+        record.flags |= NONZERO_RHS;
+    }
+    add_reaction_bounds(Z, record);
+
+    // The classical estimate with the retained increment, in FP32 with the
+    // pack's effective step, and the Gray-Scott curvature correction from
+    // the accepted state and RHS, in FP64.
+    precise vec2 E = -0.8 * dm + slope_scale * (F0 + Fm);
+    double A = double(Y.x);
+    double B = double(Y.y);
+    double F0_A = double(F0.x);
+    double F0_B = double(F0.y);
+    precise double Q_second = ((2.0lf * A) * F0_B) * F0_B + ((4.0lf * B) * F0_A) * F0_B;
+    precise dvec2 E_corrected = dvec2(E) + curvature_scale * dvec2(-Q_second, Q_second);
+
+    // The rounding residual of the stored candidate.
+    precise dvec2 q = (dvec2(Z) - dvec2(Y)) - dvec2(dm);
+
+    dvec2 w = atol + rtol * max(abs(dvec2(Y)), abs(dvec2(Z)));
+    dvec2 error = max(abs(dvec2(E)), abs(E_corrected));
+    vec2 error_squared, error_max, rounding_squared, rounding_max;
+    if (finite(E) && finite(E_corrected) && finite(q) && valid_weights(w) &&
+        normalize_magnitudes(error, w, error_squared, error_max) &&
+        normalize_magnitudes(q, w, rounding_squared, rounding_max)) {
+        record.error_squared_sum = error_squared;
+        record.error_max = error_max;
+        record.rounding_squared_sum = rounding_squared;
+        record.rounding_max = rounding_max;
+    } else {
+        record.flags |= INVALID_DIAGNOSTIC;
+    }
+    return record;
+}
+
+// Same merge as rkc2_reduce.comp. Pairwise sums of nonnegative terms cannot
+// cancel; their only failure is overflow, which invalidates the record. The
+// maxima take validated operands, so no NaN can be discarded.
+Record merge(Record a, Record b)
+{
+    precise vec2 error_sum = a.error_squared_sum + b.error_squared_sum;
+    precise vec2 rounding_sum = a.rounding_squared_sum + b.rounding_squared_sum;
+    Record merged = Record(error_sum, max(a.error_max, b.error_max), rounding_sum,
+                           max(a.rounding_max, b.rounding_max), max(a.g_squared, b.g_squared),
+                           max(a.omega, b.omega), a.flags | b.flags, 0u);
+    if (!finite(error_sum) || !finite(rounding_sum)) {
+        merged.flags |= INVALID_DIAGNOSTIC;
+    }
+    return merged;
+}
+
+void main()
+{
+    ivec2 cell = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = textureSize(stencil_field, 0);
+
+    // Invocations outside the grid contribute empty records and still reach
+    // every barrier.
+    Record record = EMPTY;
+    if (all(lessThan(cell, size))) {
+        if (mode == BASE) {
+            record = base_record(cell, size);
+        } else if (mode == PROBE) {
+            record = probe_record(cell, size);
+        } else {
+            record = endpoint_record(cell, size);
+        }
+    }
+
+    uint lane = gl_LocalInvocationIndex;
+    partial[lane] = record;
+    barrier();
+    for (uint width = 128u; width > 0u; width >>= 1u) {
+        if (lane < width) {
+            partial[lane] = merge(partial[lane], partial[lane + width]);
+        }
+        barrier();
+    }
+
+    if (lane == 0u) {
+        uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+        Record total = partial[0];
+        if (mode == ENDPOINT && stage_invalid[group] != 0u) {
+            total.flags |= INVALID_STAGE;
+        }
+        records[group] = total;
+    }
+}
+#endif

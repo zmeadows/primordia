@@ -1,0 +1,75 @@
+#version 460 core
+
+// One level of the adaptive RKC2 decision reduction: merges up to 256 records
+// per workgroup into one. Keep the record layout and merge in step with
+// rkc2_error.comp, and the bindings, workgroup size and uniform location with
+// rkc2.odin.
+layout(local_size_x = 256) in;
+
+const uint INVALID_DIAGNOSTIC = 16u;
+
+struct Record {
+    vec2 error_squared_sum;
+    vec2 error_max;
+    vec2 rounding_squared_sum;
+    vec2 rounding_max;
+    float g_squared;
+    float omega;
+    uint flags;
+    uint padding;
+};
+
+const Record EMPTY = Record(vec2(0.0), vec2(0.0), vec2(0.0), vec2(0.0), 0.0, 0.0, 0u, 0u);
+
+layout(std430, binding = 0) readonly buffer Partial_Records {
+    Record partial_records[];
+};
+
+layout(std430, binding = 1) writeonly buffer Merged_Records {
+    Record merged_records[];
+};
+
+layout(location = 0) uniform uint record_count;
+
+shared Record partial[256];
+
+bool finite(vec2 x)
+{
+    return !any(isnan(x)) && !any(isinf(x));
+}
+
+// Pairwise sums of nonnegative terms cannot cancel; their only failure is
+// overflow, which invalidates the record. The maxima take validated operands,
+// so no NaN can be discarded.
+Record merge(Record a, Record b)
+{
+    precise vec2 error_sum = a.error_squared_sum + b.error_squared_sum;
+    precise vec2 rounding_sum = a.rounding_squared_sum + b.rounding_squared_sum;
+    Record merged = Record(error_sum, max(a.error_max, b.error_max), rounding_sum,
+                           max(a.rounding_max, b.rounding_max), max(a.g_squared, b.g_squared),
+                           max(a.omega, b.omega), a.flags | b.flags, 0u);
+    if (!finite(error_sum) || !finite(rounding_sum)) {
+        merged.flags |= INVALID_DIAGNOSTIC;
+    }
+    return merged;
+}
+
+void main()
+{
+    // Lanes past the last record contribute empty records and still reach
+    // every barrier.
+    uint lane = gl_LocalInvocationIndex;
+    uint index = gl_GlobalInvocationID.x;
+    partial[lane] = index < record_count ? partial_records[index] : EMPTY;
+    barrier();
+    for (uint width = 128u; width > 0u; width >>= 1u) {
+        if (lane < width) {
+            partial[lane] = merge(partial[lane], partial[lane + width]);
+        }
+        barrier();
+    }
+
+    if (lane == 0u) {
+        merged_records[gl_WorkGroupID.x] = partial[0];
+    }
+}

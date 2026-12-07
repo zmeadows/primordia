@@ -1,7 +1,10 @@
 #version 460 core
 
 // Formulation C of .agents/rkc2_research.md. Keep the field bindings,
-// workgroup size and uniform locations in step with rkc2.odin.
+// workgroup size and uniform locations in step with rkc2.odin. Fixed
+// integration compiles this source as written. The adaptive variant defines
+// ADAPTIVE, adding stage 1 and sticky validity monitoring, so fixed dispatches
+// carry no storage block, workgroup barrier or validity check.
 layout(local_size_x = 16, local_size_y = 16) in;
 
 layout(binding = 0) uniform sampler2D prev_field;
@@ -16,6 +19,22 @@ layout(location = 2) uniform vec4 stage; // mu, nu, H, K
 
 const int SECOND = 0;
 const int RECONSTRUCT = 2;
+
+#ifdef ADAPTIVE
+// Stage 1 reads the accepted RHS through prev_field.
+const int FIRST = 3;
+layout(location = 3) uniform float H1;
+
+// One slot per workgroup, nonzero once any of its cells has produced a
+// nonfinite increment, RHS difference, implied concentration or candidate in
+// the current attempt. Stage 1 overwrites the slot and later passes only set
+// it, so an invalid stage stays visible to the endpoint evaluation.
+layout(std430, binding = 1) buffer Stage_Validity {
+    uint stage_invalid[];
+};
+
+shared uint group_invalid;
+#endif
 
 vec2 laplacian(sampler2D field, ivec2 cell, ivec2 size, vec2 center)
 {
@@ -54,30 +73,69 @@ vec2 rhs_difference(vec2 base, vec2 d, vec2 L)
     return delta;
 }
 
+// Explicit tests, since arithmetic on some devices need not propagate NaN.
+bool finite(vec2 x)
+{
+    return !any(isnan(x)) && !any(isinf(x));
+}
+
 void main()
 {
     ivec2 cell = ivec2(gl_GlobalInvocationID.xy);
     ivec2 size = textureSize(prev_field, 0);
-    if (any(greaterThanEqual(cell, size))) {
-        return;
+
+    // Invocations outside the grid skip the field work but must still reach
+    // the adaptive variant's workgroup barriers.
+    bool valid = true;
+    if (all(lessThan(cell, size))) {
+        vec2 prev = texelFetch(prev_field, cell, 0).rg;
+        vec2 base = texelFetch(base_state, cell, 0).rg;
+        if (mode == RECONSTRUCT) {
+            precise vec2 candidate = base + prev;
+            imageStore(output_field, cell, vec4(candidate, 0.0, 0.0));
+            valid = finite(candidate);
+        }
+#ifdef ADAPTIVE
+        else if (mode == FIRST) {
+            precise vec2 d1 = H1 * prev;
+            precise vec2 implied = base + d1;
+            imageStore(output_field, cell, vec4(d1, 0.0, 0.0));
+            valid = finite(d1) && finite(implied);
+        }
+#endif
+        else {
+            vec2 prev2 = vec2(0.0);
+            if (mode != SECOND) {
+                prev2 = texelFetch(prev2_field, cell, 0).rg;
+            }
+            vec2 F0 = texelFetch(base_rhs, cell, 0).rg;
+            vec2 delta = rhs_difference(base, prev, laplacian(prev_field, cell, size, prev));
+
+            precise vec2 base_term = stage.x * prev + stage.y * prev2;
+            precise vec2 next = (base_term + stage.w * F0) + stage.z * delta;
+            precise vec2 implied = base + next;
+            imageStore(output_field, cell, vec4(next, 0.0, 0.0));
+            valid = finite(delta) && finite(next) && finite(implied);
+        }
     }
 
-    vec2 prev = texelFetch(prev_field, cell, 0).rg;
-    vec2 base = texelFetch(base_state, cell, 0).rg;
-    if (mode == RECONSTRUCT) {
-        precise vec2 candidate = base + prev;
-        imageStore(output_field, cell, vec4(candidate, 0.0, 0.0));
-        return;
+#ifdef ADAPTIVE
+    // Each slot has one writer, lane 0 of its group, so no global atomics.
+    if (gl_LocalInvocationIndex == 0u) {
+        group_invalid = 0u;
     }
-
-    vec2 prev2 = vec2(0.0);
-    if (mode != SECOND) {
-        prev2 = texelFetch(prev2_field, cell, 0).rg;
+    barrier();
+    if (!valid) {
+        atomicOr(group_invalid, 1u);
     }
-    vec2 F0 = texelFetch(base_rhs, cell, 0).rg;
-    vec2 delta = rhs_difference(base, prev, laplacian(prev_field, cell, size, prev));
-
-    precise vec2 base_term = stage.x * prev + stage.y * prev2;
-    precise vec2 next = (base_term + stage.w * F0) + stage.z * delta;
-    imageStore(output_field, cell, vec4(next, 0.0, 0.0));
+    barrier();
+    if (gl_LocalInvocationIndex == 0u) {
+        uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+        if (mode == FIRST) {
+            stage_invalid[group] = group_invalid;
+        } else if (group_invalid != 0u) {
+            stage_invalid[group] = 1u;
+        }
+    }
+#endif
 }
