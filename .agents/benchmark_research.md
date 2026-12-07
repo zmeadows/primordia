@@ -139,8 +139,8 @@ GPU Euler against the RK4 reference, developed states, T = 16, production dt:
   by 3.4-5.0e-2 max and 1.2-1.3e-2 RMS. With B displayed over [0, 0.45], one
   8-bit gray level is 1.8e-3, so the standard and strict tiers lie below one
   level; no perceptual testing was done.
-- GPU throughput: 15.5 us/step at 1024^2; the recorded 4K figure, 71,000
-  MCUPS, gives 117 us/step, so production dt at s = 16 advances about 16.7
+- GPU throughput: 15.5 us/step at 1024^2; the removed batch benchmark's
+  recorded 4K figure, 71,000 MCUPS, gives 117 us/step, so production dt at s = 16 advances about 16.7
   time units/s at 4K, against about 42 at dt = 1.25/s^2.
 
 Smooth-seeded states needed 2^-4/s^2 at s = 1 for standard, and no
