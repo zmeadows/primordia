@@ -346,9 +346,12 @@ main :: proc() {
 	case len(os.args) >= 2 && os.args[1] == "--accuracy":
 		evaluate_accuracy(os.args[2:])
 		return
+	case len(os.args) >= 2 && os.args[1] == "--performance":
+		measure_performance(os.args[2:])
+		return
 	case:
 		fatal(
-			"Use `just bench rds`, `just bench-record rds`, `just bench-prepare rds`, `just bench-reference rds` or `just bench-accuracy rds`.",
+			"Use `just bench rds`, `just bench-record rds`, `just bench-prepare rds`, `just bench-reference rds`, `just bench-accuracy rds` or `just bench-performance rds`.",
 		)
 	}
 

@@ -89,6 +89,16 @@ bench-accuracy simulation *args:
     @simulation="$1"; shift; \
         exec "build/benchmarks/$simulation" --accuracy "$@"
 
+# Measure the GPU integrator's production and accuracy-tuned performance over
+# fixed-horizon trajectories, e.g. `just bench-performance rds`. Name workloads
+# to select them; add --tier relaxed or strict and --mode recorded for longer
+# sampling. Caches are validated and never generated; nothing is recorded.
+bench-performance simulation *args:
+    @mkdir -p build/benchmarks
+    @odin build "benchmarks/$1" {{common_flags}} {{release_flags}} "-out:build/benchmarks/$1"
+    @simulation="$1"; shift; \
+        exec "build/benchmarks/$simulation" --performance "$@"
+
 # Record a Git-associated RDS suite with the standard release flags.
 bench-record simulation: && _publish-rds-record
     #!/bin/sh

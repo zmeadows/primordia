@@ -40,11 +40,25 @@ default tier is standard. Name workloads to select them, and add
 `--tier relaxed` or `--tier strict` to change the tier. It never prepares
 initial states or references.
 
-MCUPS is millions of logical cell updates per second. GPU MCUPS uses
-`GL_TIME_ELAPSED` queries around batches of integration steps; wall MCUPS uses
-the synchronized CPU time to submit and complete each batch. Both report the
-median and median absolute deviation (MAD) over batches. Submission and GPU
-execution overlap, so their difference is not a measurement of CPU overhead.
+`just bench-performance rds` measures each workload's production Euler timestep
+and the largest candidate that meets the tier, selected afresh as
+`bench-accuracy` does, in about 45 seconds. It takes workload names and
+`--tier` as `bench-accuracy` does, and `--mode recorded` for longer sampling;
+it records nothing. Every timed trajectory restores the frozen state on the GPU
+and integrates the accuracy evaluation's schedule to t = 16. Results are
+simulated time per second, median and MAD over samples of about 100 ms of
+queued trajectories. Wall time includes the GPU restorations and one
+synchronization per sample; GPU time, from timestamp queries, covers
+integration only. Production timesteps that fail the tier are measured for
+diagnosis only. Reported GPU memory counts the integrator's two state textures,
+not the benchmark's restore copy.
+
+MCUPS is millions of logical cell updates per second. In `just bench rds` and
+`just bench-record rds`, GPU MCUPS uses `GL_TIME_ELAPSED` queries around
+batches of integration steps; wall MCUPS uses the synchronized CPU time to
+submit and complete each batch. Both report the median and median absolute
+deviation (MAD) over batches. Submission and GPU execution overlap, so their
+difference is not a measurement of CPU overhead.
 
 Results are compared only when the protocol version, workload, grid, OpenGL
 vendor, renderer and version, CPU, Odin version and build configuration all
