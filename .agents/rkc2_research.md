@@ -1948,3 +1948,847 @@ A new caller limit alone constrains future steps without a reset.
   *IRKC: An IMEX solver for stiff diffusion–reaction PDEs*,
   JCAM 196, 485–497 (2006).
   [Journal record](https://doi.org/10.1016/j.cam.2005.09.014)
+
+## Phase 1D · GPU execution and implementation design
+
+Use host-controlled adaptation on one OpenGL 4.6 context. Dispatch one
+global pass per stage, reconstruct the rounded candidate in its own pass,
+then evaluate its full RHS and reduce the decision statistics. Read one
+scalar record per attempt. Fixed RKC2 uses the same recurrence and texture
+pool with a submission-only path. Keep Euler as an independent entry
+point and retain its shader arithmetic.
+
+### Texture ownership
+
+Use one immutable-storage, level-zero RG32F texture per field, with A in
+red and B in green. A live RKC2 simulation owns five distinct names.
+`Y` is always the current concentration texture. `F` is reserved for the
+accepted RHS and can hold undefined data while its cache is invalid.
+Three scratch names have attempt-local meanings. Compute their permutation
+with local variables. Only successful commitment changes ownership.
+
+| Operation | Accepted roles | Scratch roles and accesses |
+| --- | --- | --- |
+| Create or upload/reset | `Y` receives the initial state. `F` is invalid. | All three are available. Initialization only uploads `Y`. |
+| Initialize adaptive cache | Sample `Y`, write full RHS to `F` and reduce base statistics. | All three remain available. Publish the cache only after a valid result. |
+| Startup probe | Read `Y` and `F`. | No texture writes. Form the nine probe increments from slope samples in registers. |
+| Stage 1 | Sample `F`, and `Y` for the adaptive validity check. | Write `d₁` to scratch 0. `d₀=0` has no storage. |
+| Stage 2 | Read `Y,F`. | Stencil-read scratch 0, write `d₂` to scratch 1. Scratch 2 is free. |
+| Stages 3 through `m` | Read `Y,F`. | Read `prev2` pointwise and `prev` as a stencil, write the third scratch. Rotate `(prev2, prev, out) = (prev, out, prev2)` after each dispatch. Enter stage 3 with scratch roles `(0,1,2)`. |
+| After the final stage | `Y,F` remain intact. | Retain `prev = dₘ`. At `m=2` the two free names are scratch 0 and 2. At any degree use the local `prev2,out` names for the two dead outputs. |
+| Reconstruct | Read `Y`. | Sample `dₘ`, write the rounded candidate `Z` to `prev2`. |
+| Endpoint evaluation | Read `Y,F`. | Stencil-read `Z`, read `dₘ` pointwise, write `Fₘ=F(Z)` to `out`. Reduction reads/writes use their own buffers. |
+| Adaptively accept | `(Y,F) = (Z,Fₘ)`, with the candidate statistics. | Old `Y`, old `F` and `dₘ` become the three scratch names. |
+| Adaptively reject | Keep `Y,F`, accepted statistics and time. | Discard all attempt-local roles. Reuse the same three owned scratch names on retry. |
+| Advance with Euler | Read `Y`, then swap `Y` with scratch 0 after the dispatch barrier and invalidate any adaptive cache and proposal. | Euler's destination is scratch 0. It is the existing second texture on an Euler-only simulation. |
+| Advance with fixed RKC2 | Invalidate adaptive metadata, compute fresh `F` from `Y` while producing `d₁`. Keep both immutable through the recurrence. | Stages and reconstruction use the same rotation. Omit the endpoint evaluation. Swap only `Y` with the slot holding `Z`. |
+| Return to adaptive RKC2 | Initialize `F`, statistics and proposal from the latest `Y` after any Euler or fixed advance. | Keep the allocation and current scratch permutation. |
+
+Ownership rotation orders no GPU accesses by itself. The barriers below
+order every last read before reuse of that storage. Rejected trials need
+no restoration copy, and accepting a trial writes no further texels.
+Rendering and bulk transfer always use the current `Y` handle. Fetch it
+again after integration.
+
+Fully separate out-of-place buffers need seven fields (the two accepted
+fields, three increment fields and two candidate fields). Lifetime reuse
+saves two fields with the same dispatches and no aliasing. Four fields
+are possible in principle. Use two rolling increments and overwrite
+`dⱼ₋₂` through a single read/write image after each invocation has loaded
+its own texel, with `dⱼ₋₁` in a distinct stencil source. After the final
+stage the free increment field holds `Z`. Then the endpoint pass can load
+its own `dₘ` through a read/write image and replace it with `Fₘ` after
+forming the diagnostics. This depends on the older and final increments
+remaining strictly pointwise and trades sampler reads for image loads.
+Start with five fields and disjoint storage in each pass. A stencil
+input cannot be overwritten in that pass because neighboring invocations
+can still need it. Binding the same storage through another name, texture
+view or SSBO range does not remove that dependency. A read/write image
+uses one access path with `GL_READ_WRITE` and matching GLSL qualifiers.
+`restrict` promises access through one variable in the shader stage.
+Ordering is a separate requirement. Reduction input and output
+buffers are distinct. [12, §§7.8, 7.12–7.13] [9, §§4.10, 8.12]
+
+Select resources explicitly at simulation creation. Euler-only allocates
+its two textures and program. A fixed-capable simulation adds three
+textures and the two RKC2 field programs. Adaptive capability adds the
+reduction program and buffers and includes both fixed methods. Keep the
+existing sampler. Allocate and compile once, outside timed integration,
+and unwind partial GL and host allocation with the existing create/destroy
+pattern. Unconditional allocation costs three full fields for Euler-only
+callers. Lazy allocation saves the same memory but introduces compilation,
+allocation and failure on the first step or mode switch. Creation-time
+selection retains predictable failure behavior. A capable simulation can
+switch methods without allocation or copying.
+
+### Programs and field dispatches
+
+Keep the short Euler binding and submission code in `gpu.odin`. Rename
+`integrate.comp` to `euler.comp`, `sim_integrate` to
+`sim_integrate_euler`, `program` to `euler_program`,
+`INTEGRATE_SOURCE` to `EULER_SOURCE`, `WORKGROUP_SIZE` to
+`EULER_WORKGROUP_SIZE` and `Integrate_Uniform` to `Euler_Uniform`.
+Keep the Euler uniform locations and shader math. Give the RKC2 programs
+their own source, workgroup and uniform declarations in `rkc2.odin`.
+Use the existing `#load` and `graphics.compute_program_create` path.
+
+Use `16×16` workgroups for the field passes and dispatch
+`(ceil(W/16), ceil(H/16), 1)`. This is a starting geometry with existing
+Euler evidence, subject to RKC2 measurements. Use level-zero
+`texelFetch` with integer coordinates, wrapping each of the one-cell
+offsets explicitly (use `size-1` at the low edge and `0` at the high
+edge). A direct fetch performs no periodic wrapping. Use the shared
+nearest sampler for input units, and bind level-zero, nonlayered RG32F
+output images with `GL_WRITE_ONLY`. Take dimensions from an input
+texture and preserve Phase 1B's neighbor order, individual subtractions
+and pairwise grouping. [12, §§8.11, 8.17, 11.1.3.2, 19]
+[9, §§8.9, 8.12]
+
+| Program and mode | Sampler units 0–3, in order | Image outputs | Work |
+| --- | --- | --- | --- |
+| `rkc2.comp`, first | `F, Y, –, –` | 0 = `d₁` | Pointwise `H₁*F`, initialize adaptive stage flags. |
+| `rkc2.comp`, second | `d₁, Y, F, –` | 0 = `d₂` | Formulation C with literal zero for `d₀`. |
+| `rkc2.comp`, recurrence | `prev, Y, F, prev2` | 0 = `out` | Formulation C, with the same body as stage 2 after selecting `prev2`. |
+| `rkc2.comp`, reconstruct | `dₘ, Y, –, –` | 0 = `Z` | One FP32 addition per component. |
+| `rkc2_error.comp`, fixed base | `Y, –, –, –` | 0 = `F`, 1 = `d₁` | Full RHS and `H₁*F` from that FP32 result. No reduction. |
+| `rkc2_error.comp`, adaptive base | `Y, –, –, –` | 0 = `F` | Same full RHS, plus accepted reaction bounds, nonzero RHS and validity. |
+| `rkc2_error.comp`, startup probe | `F, Y, –, –` | None | Direct difference at `fp32(p)*F`, normalized curvature probe and first reduction. |
+| `rkc2_error.comp`, adaptive endpoint | `Z, Y, F, dₘ` | 0 = `Fₘ` | Full RHS, error, curvature, rounding, validity and reaction statistics, and first reduction. |
+| `rkc2_reduce.comp` | None | None | Merge reduction records in a `256×1×1` workgroup. |
+
+Use one dispatch-uniform integer mode per field program. Inactive operands
+are never fetched. Stage 2 needs a uniform branch or selection that skips
+the `prev2` load. Stage 1 and reconstruction take uniform pointwise
+branches before any stencil loads. Set an adaptive monitoring flag
+uniformly and mark the final recurrence dispatch. The final stage
+validates its increment. The reconstruction pass forms and validates
+`Z`, so the final addition occurs once. Group-dependent work for
+finiteness never changes the number or order of workgroup barriers.
+Isolated pointwise shaders could reduce register allocation for these
+passes, at the cost of program switches and more source. Start with the
+two field programs and measure register pressure before splitting them.
+
+Use explicit uniform locations with matching Odin declarations. In
+`rkc2.comp`, use locations 0–4 for the model `vec4(D_A,D_B,f,k)`, mode,
+stage `vec4(mu,nu,H,K)`, FP32 `H1` and a uint mask for monitoring and
+final-stage mode. In `rkc2_error.comp`, use locations 0–8 for the model,
+mode, FP32 `H1`, FP32 probe interval, FP64 probe interval, FP32 slope
+scale, FP64 curvature scale, FP64 `dvec2` absolute tolerances and FP64
+relative tolerance. The reducer takes the input record count at
+location 0. Upload model and other per-attempt values outside the stage
+loop. Supply the four coefficients with one `ProgramUniform4f` per
+recurrence dispatch. A host-side coefficient pack and ordinary uniforms
+keep the GPU data path free of coefficient-buffer updates. Consider
+uploading a packed array once only if stage submission profiles warrant it.
+
+Generate the Phase 1A differentiated Chebyshev tables once in FP64 for
+`m=2..64` with damping $2/13$. Retain $b_1w_1$,
+$(\mu_j,\nu_j,\widetilde\mu_j,q_{j-1})$,
+$L_m$ and the Phase 1C degree-dependent correction factor
+$\kappa_m=(r_3-r_{32})/[15(1/6-r_3)]$. Compute the third-order coefficients
+with the four-component recurrence in **Endpoint estimator and
+normalization**. For actual $h$, compute $H_{j,64}=h\widetilde\mu_j$
+and $K_{j,64}=H_{j,64}q_{j-1}$ in that order before the FP32 casts.
+Use $h(b_1w_1)$ for stage 1. Derive $h_{\rm eff}$ in FP64 from the pack
+and apply Phase 1C's coefficient-resolution checks. Supply
+$\mathrm{fp32}(0.4h_{\rm eff})$ and the FP64 $h^3\kappa_m$ to the
+endpoint program. Match the separate-product FP32 bracket when checking
+against the Phase 1C experiment. Treat unrepresentable required scalar
+packs as setup failures. Probe the device at the normal/subnormal
+boundary before claiming support for steps that rely on subnormal time
+coefficients.
+
+For fixed integration the sequence is fused base plus stage 1, stage 2
+through `m`, then reconstruction and the concentration swap. The fused
+base must use the same FP32 scalar/vector RHS both for the store and the
+pointwise product. Check this against separate base and stage-one
+dispatches on GPU, including subnormals. For adaptive startup the host
+needs the accepted reaction bound before sizing the probe, so the two
+startup dispatches cannot be folded together in this design. The probe
+evaluates the exact Phase 1B direct RHS difference using the nine
+pointwise products `fp32(p)*F[neighbor]`, rounded before taking their
+differences. Check that the FP32 probe coefficient is positive and
+finite, and flag any nonfinite product. Multiply the result by
+nominal `p` for the Phase 1C score with old-state weights. The probe
+uses increments throughout and writes only reduction records.
+The adaptive attempt takes stages 1 through `m`, reconstruction,
+endpoint plus first reduction, then the partial-record reductions.
+
+Combining the fixed base RHS with its pointwise stage-one product is
+legal because both outputs are distinct and each uses that invocation's
+own full RHS. Fixed final-stage fusion could write only the rounded
+endpoint into the distinct stage destination when no diagnostics use
+`dₘ`. Defer it until the shared sequence is verified. In adaptive mode
+a fused final-stage pass would need a second destination while both
+predecessors are live at degrees above two, or a pointwise in-place
+overwrite. The endpoint stencil must see the completed rounded
+candidate, so reconstruction and endpoint stencil evaluation use
+different dispatches. An extra halo calculation or multi-stage tile
+kernel is outside the initial design. Small repeated snippets for the
+difference stencil, direct-difference reaction and reduction join may
+live in their respective GLSL files. Keep their operation order in
+sync and use one full-RHS routine within `rkc2_error.comp` for both base
+and endpoint.
+
+Requested traffic counts 8 bytes per RG32F access, before cache
+reuse, driver write policies or metadata. The center of a stencil is
+reused in registers. Per-workgroup flag and record traffic is additional.
+
+| Pass | RG32F reads + writes per valid cell | Requested bytes/cell |
+| --- | ---: | ---: |
+| Euler | 9 + 1 | 80 |
+| Fixed base plus stage 1 | 9 + 2 | 88 |
+| Adaptive base | 9 + 1 | 80 |
+| Adaptive startup probe | 10 + 0 | 80 |
+| Adaptive stage 1, including `Y` for validity | 2 + 1 | 24 |
+| Formulation C stage 2 | 11 + 1 | 96 |
+| Formulation C stage 3 through `m` | 12 + 1 | 104 |
+| Reconstruction | 2 + 1 | 24 |
+| Adaptive endpoint and first reduction | 12 + 1 | 104 |
+| Reconstructed-RHS formulation B, stage 3 onward with both neighborhoods sampled | 20 + 1 | 168 |
+
+Euler scans one input field and writes one. Each usual C stage scans
+the prior increment texture and needs point samples from three other
+fields. The common lower count of one read per distinct sampled field
+would be 16 B/cell for Euler and 40 B/cell for a usual C stage, including
+one write per cell. Both are logical access models. Cache residency,
+stencil reuse, spills and synchronization determine external memory
+traffic. At 4K the five textures total 316.406 MiB, making the Euler
+cache/geometry measurements poor predictors of RKC2 throughput.
+
+### Endpoint diagnostics and reduction
+
+In the endpoint dispatch stencil-read the round-tripped `Z` texture
+and evaluate its full centered RHS once, with the same code and
+grouping as adaptive base initialization. Store that `Fₘ`. Use the
+in-register FP32 RHS value for diagnostics, checking the consistency
+of the store/read path in validation. For each valid cell compute the
+Phase 1C quantities
+
+$$
+\begin{aligned}
+E &= -0.8d_m+0.4h_{\rm eff}(F_0+F_m),&
+E_c &= E+h^3\kappa_m(-Q'',Q''),\\
+Q'' &= 2A F_{0,B}^2+4B F_{0,A}F_{0,B},&
+q &= (Z-Y_0)-d_m,\\
+w_X &= \mathrm{atol}_X+\mathrm{rtol}\max(|Y_{0,X}|,|Z_X|),&
+e_X &= \max(|E_X|,|E_{c,X}|)/w_X,\quad
+u_X=|q_X|/w_X.
+\end{aligned}
+$$
+
+The reaction curvature uses `Y,F`. With the Phase 1A block $G(Z)$
+reduce its squared Frobenius norm and
+$\frac12|Z_B^2+2Z_AZ_B|$. The corresponding base mode uses `Y,F` and
+leaves the unused error and rounding fields zero. For the probe reduce
+the two magnitudes of $p\Delta F(\mathrm{fp32}(p)F)$ divided by
+old-state weights, using the same error sum and max slots. Initially
+use FP32 for the endpoint bracket and for the candidate reaction
+bounds, and FP64 for the local curvature correction, weight and
+rounding-residual arithmetic and the outer probe scale. This preserves
+the residual of the stored operands on the qualified range and keeps
+the nominal cubic and probe scales in FP64. Compare the mixed path
+with a wide diagnostic reference before changing precision. FP32
+reaction-bound roundoff and the real/imaginary safety policy need
+device validation. Use shared application defaults
+$\mathrm{atol}_A=\mathrm{atol}_B=10^{-5}$ and
+$\mathrm{rtol}=10^{-4}$ for initial qualification.
+
+Use one 48-byte `std430` struct in a runtime-sized SSBO array. The
+members and the wire representation in Odin are as follows.
+
+| Byte offset | GLSL | Odin | Merge |
+| ---: | --- | --- | --- |
+| 0 | `vec2 error_squared_sum` | `[2]f32` | Sum |
+| 8 | `vec2 error_max` | `[2]f32` | Max |
+| 16 | `vec2 rounding_squared_sum` | `[2]f32` | Sum |
+| 24 | `vec2 rounding_max` | `[2]f32` | Max |
+| 32 | `float g_squared` | `f32` | Max |
+| 36 | `float omega` | `f32` | Max |
+| 40 | `uint flags` | `u32` | Bitwise OR |
+| 44 | `uint padding` | `u32` | Zero |
+
+Check offsets and size at compile time in Odin, and verify GLSL
+offsets/array stride with GL reflection during bring-up. Bits 0 through
+5 hold changed concentration, nonzero RHS, invalid concentration,
+invalid RHS, invalid diagnostic and invalid stage, in that order.
+Compare stored concentrations and computed RHS at working
+precision with signed zero treated as zero. The accepted base's
+nonzero flag, rather than the candidate's, is used in the stagnation
+decision. On device, validate operands before comparisons or maxima
+that could hide invalid data. Check candidate, slope, both estimates,
+weights (positive and finite), normalized magnitudes, squares and
+reaction-bound computations. Detect range overflow before narrowing a
+wide result to FP32. Report invalidity with OR flags and use zero as
+the contribution of a bad lane. Check sum overflow at tree merges
+and check the returned record again on the host. In particular, a
+validity check of a post-`max` result alone would miss NaNs discarded
+by the max operation.
+
+During adaptive stage 1 and nonfinal recurrence stages, check each
+in-bounds result increment and the implied FP32 concentration
+`Y + increment`. Check the direct RHS difference as well in the
+recurrence and probe. Observe overflowing intermediate values before
+an operation could mask them. Check the last increment in its own
+pass and the pre-store `Z` in reconstruction. Use one uint SSBO slot per
+field workgroup for sticky invalidity, indexed by
+`group_y * gl_NumWorkGroups.x + group_x`. Each monitored group uses
+one shared uint initialized by lane 0, a barrier, a shared
+`atomicOr` only on invalid lanes and a second barrier. Lane 0
+overwrites its slot in stage 1 every attempt, then sets it in a later
+stage or reconstruction only on invalidity. There are no competing
+global writers to a slot within a dispatch. The endpoint group adds
+that bit to its record. The buffer needs no CPU clear or readback.
+Evaluate adversarial overflow and injected nonfinites even on drivers
+whose arithmetic normally propagates them. Diagnostics can add
+stage extrema in a temporary build without using them as acceptance
+criteria.
+
+Field workgroups produce the first records into SSBO A at binding 0
+using the same group index. Use binding 1 for the field programs'
+stage flags. The reducer uses binding 0 for input and 1 for output
+with the two buffers swapped between passes. Initialize shared
+records with one record per lane, use `barrier()`, and halve the
+active width from 128 to 1 with a barrier after each merge level.
+All invocations reach every barrier, including excess field lanes
+and partial input groups, which contribute zero/clear records.
+A reduction lane reads `group_x * 256 + lane` only if that index is
+below the actual input length. Lane 0 writes one output record.
+Use $N=W H$ for all RMS divisors, independent of dispatch padding.
+The base and probe use the same reduction tree. No global atomics
+operate on sums or maxima.
+
+At each level use `ceil(input_count/256)` workgroups in one dimension.
+At creation check texture and dispatch limits, shader storage block
+size, index products and byte counts using wide host arithmetic.
+Check the first reduction's output group count against the device's
+X limit. The listed grids and ordinary GL 4.6 limits leave ample room.
+Report oversized configurations as creation failures. Later passes
+read only initialized records of the preceding pass, regardless of
+unused capacity. Read record zero from whichever buffer completes
+the tree. If the field pass makes one record, it is already final.
+GLSL's `barrier()` supplies both the rendezvous and the required
+visibility for the `shared` array. In particular the Euler early return
+for out-of-bounds lanes would be invalid in a partial group that reaches
+this rendezvous. [12, §§7.6.2.2, 7.8, 7.13.2, 19] [9, §§4.3.8, 8.11,
+8.16–8.17]
+
+The nominal shared payload per group is $256\cdot48=12{,}288$ bytes
+for either reduction, and four bytes for stage monitoring. Report
+actual compiler resource usage separately. Pairwise FP32 sums of
+nonnegative terms avoid cancellation. At 4K a complete padded path
+has 24 adds, so the sum-only relative error bound under nearest
+rounding with normal finite operands is about $24\cdot2^{-24}$, before
+the error in forming the terms. Compute each RMS and the final
+$\max(R_A,R_B,M_A/4,M_B/4)$ in FP64 on the host, for both error and
+rounding. Take the square root of the returned maximum $g^2$ there too.
+Validate the scores and decisions against an FP64 reference, especially
+near 1 and with one bad cell. FP64 accumulation preserves small terms
+and gives a better oracle for substantial dynamic range, but four wider
+sums would raise shared/record storage and device-dependent arithmetic
+cost. If needed, compare FP64 sums alone and also isolate the cost of
+wide *local* diagnostic arithmetic. Sensitivity near a threshold is a
+measurement question and the controller has no score hysteresis in this
+phase.
+
+| Grid | First-level records → later levels | Extra dispatches per reduction | SSBO A bytes | SSBO B bytes | Sticky bytes |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 256² | 256 → 1 | 1 | 12,288 | 48 | 1,024 |
+| 1024² | 4,096 → 16 → 1 | 2 | 196,608 | 768 | 16,384 |
+| 3840×2160 | 32,400 → 127 → 1 | 2 | 1,555,200 | 6,096 | 129,600 |
+
+A CPU merge of the first level would read 12 KiB, 192 KiB or about
+1.48 MiB per decision. It could avoid a dispatch for small grids,
+but still waits for the GPU and shifts work and transfer to the host.
+The hierarchy has the same 48-byte download at every size. Core
+integral atomics are suitable for flags. Float sums need facilities
+outside core or a contended CAS loop with unspecified merge order.
+Even an integer-bit maximum of positive finite floats needs prior
+validation and cannot supply the sums. Avoid both in the decision
+path. [9, §§8.3, 8.11–8.12]
+
+### Explicit GPU storage
+
+The field payload is $8WH$ bytes. The adaptive buffer payload is
+$52G+48\lceil G/256\rceil$ bytes, where
+$G=\lceil W/16\rceil\lceil H/16\rceil$. Use separate A and B data
+stores at those capacities. A benchmark adds one immutable restoration
+texture, irrespective of integrator. The figures count explicit
+texture and buffer storage, excluding driver backing/metadata, programs,
+queries, uniform state and transient per-workgroup shared memory.
+Coefficient tables and per-attempt packs are host data.
+
+| Grid | One RG32F field / reset | Euler production / with reset | Fixed RKC2 production / with reset | Adaptive buffers | Adaptive production / with reset |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 256² | 0.500 MiB | 1.000 / 1.500 MiB | 2.500 / 3.000 MiB | 13,360 B | 2.513 / 3.013 MiB |
+| 1024² | 8.000 MiB | 16.000 / 24.000 MiB | 40.000 / 48.000 MiB | 213,760 B | 40.204 / 48.204 MiB |
+| 3840×2160 | 63.281 MiB | 126.563 / 189.844 MiB | 316.406 / 379.688 MiB | 1,690,896 B | 318.019 / 381.300 MiB |
+
+At 4K the five-texture adaptive allocation is 333,466,896 bytes, or
+399,822,096 bytes including the restore. Seven separate adaptive fields
+would use 444.581 MiB for production with the same buffers. The
+four-field variant would save another 63.281 MiB at 4K. Fixed or Euler
+execution on an adaptive-capable owner keeps that owner's full allocation.
+Create each measured integrator at its own capability when reporting memory.
+
+### Synchronization and arithmetic guarantees
+
+All operations use the simulation's creating context. GL command order
+makes the intended producers precede the consumers in the stream.
+Shader stores are incoherent with later accesses unless the appropriate
+barrier is issued. Workgroups execute independently in unspecified
+order. Use the following host barriers, with the bits named for the
+*subsequent* accesses they synchronize. [12, §§2.1, 4.1, 7.13.2, 19]
+
+| Producer or boundary | Barrier before the consumer | Purpose |
+| --- | --- | --- |
+| Every pass writing a field, including final reconstruction or endpoint | `TEXTURE_FETCH_BARRIER_BIT \| SHADER_IMAGE_ACCESS_BARRIER_BIT` | Make new texels visible to later sampler fetches, including rendering, and prevent later image stores from overwriting storage that earlier commands still access. |
+| Adaptive stage → next stage or reconstruction → endpoint | Add `SHADER_STORAGE_BARRIER_BIT` to the field barrier | Publish sticky stage flags and order later flag writes on reuse. |
+| Adaptive endpoint/base/probe → first record reduction, and each record reduction → another | `SHADER_STORAGE_BARRIER_BIT`, combined with field bits if needed | Publish SSBO assignments and order later writes when swapping reducer buffers. A probe writes only the record buffer. |
+| Final record → host readback | `BUFFER_UPDATE_BARRIER_BIT`, combined with storage or field bits where those consumers also follow | Publish the shader data to an ordinary read mapping. Read precisely 48 bytes at offset zero. Keep the storage bit at the final producer for reuse by subsequent integration. |
+| Transfer of the current field through the existing state API | Existing `TEXTURE_UPDATE_BARRIER_BIT` at transfer | Order API transfers with shader stores. Preserve the pixel-store discipline. |
+| Timed benchmark restoration | Existing `ALL_BARRIER_BITS` before `CopyImageSubData` | Preserve protocol 1's existing restore path and validate the copy on each driver as below. |
+
+When a field pass also produces the final decision record, combine its
+applicable bits in one barrier. No per-stage CPU wait follows a memory
+barrier. The workgroup barrier only synchronizes the group and its
+shared data. `groupMemoryBarrier` and the other GLSL memory functions
+provide memory ordering for their access domains, without providing
+a global execution rendezvous. `coherent` does not make shader-written
+data automatically visible to a later sampler or CPU read. There is
+no grid-wide shader spinlock or atomic-counter rendezvous. Between
+simulations, calls bind the inputs, outputs, samplers and SSBOs that
+their modes access, independent of previous context bindings.
+[12, §7.13.2] [9, §§4.10, 8.16–8.17]
+
+Use desktop GLSL 4.60 with FP32 field operands and explicit
+parentheses. Put `precise` on the local results of the Laplacian,
+full RHS, direct difference, stage recurrence, probe products,
+candidate addition and classical endpoint bracket. Qualify inside
+each function that performs these calculations, or use a `precise
+out` parameter. Qualifying a caller's destination does not constrain
+arithmetic inside a callee. In particular, avoid contraction and
+reassociation in the separate-product baseline. The specification
+treats explicit `fma` consumed by a precise destination as a single
+operation and permits its precision to differ from separate
+multiplication and addition. This does not promise an x86
+`std::fma`-equivalent single rounding on every implementation.
+
+GLSL specifies floating-point encodings and operation accuracy, but
+rounding mode is not application-selectable, subnormals may flush to
+zero, and NaN generation and propagation are not universal. Check
+`isnan` and `isinf` explicitly, including intermediate operands
+where required before a subsequently finite result can hide them.
+The flags record observed invalid values and detected overflow.
+No GLSL qualifier makes this a fully IEEE-enforced trap mechanism.
+A computed zero slope can also be a device precision limit. Validate
+floating-texture round trips, the zero and near-stationary cases,
+underflow, exceptional operands, and whether drivers preserve the
+operation grouping. Use consistent code for the full base and
+endpoint RHS. Cross-driver bitwise identity is not a requirement.
+[12, §2.3.4] [9, §§4.1.4, 4.7.1, 4.9, 8.3]
+
+### Controller placement and readback
+
+Let `R` be the number of record passes after the first-level field
+reduction (one at 256² and two at 1024² and 4K). Ordinary adaptive
+startup takes $2(1+R)$ dispatches with two sequential scalar waits.
+An attempt with a cached base takes $m+2+R$ dispatches and one
+scalar wait. Its RHS equivalents are $m-1$ stencil differences
+and one endpoint RHS. Each standalone fixed step takes $m+1$
+dispatches and $m$ RHS equivalents, including its full base
+evaluation. It needs no scalar wait. Euler takes one of each.
+
+| Execution model | Work and synchronization | Consequences |
+| --- | --- | --- |
+| Host adaptive | Odin packs coefficients and submits precisely the selected stages and reductions. It synchronizes twice on cold startup and once for each attempted step. | Direct translation of the FP64 controller. Small-grid cases with low `m` may be latency dominated. At large grids, stencil, endpoint and reduction work may dominate, with a wait still visible at every decision. Uses the five-field allocation and listed buffers. |
+| GPU-resident controller | A controller dispatch could write the next coefficient pack, role indices and preallocated indirect commands. The host would still submit a bounded sequence of stage, reduction and decision slots, including inactive slots. | Removes per-attempt host readback inside a batch, adds control dispatches, persistent state and command storage, and must reproduce clock, coefficient, failure and retry semantics on GPU. Fixed bindings and shader-side handle selection complicate the five-field pool and reporting the committed texture. Empty commands still occupy slots in the submitted sequence. |
+| Fixed or occasional adaptation | Fixed submits qualified `(h,m)` intervals with no per-step readback. Updating the choice between blocks could sample statistics occasionally. | Cheapest submission dependency and easiest batched timing. A bound or accuracy estimate taken only at block boundaries cannot provide Phase 1C acceptance, invalidity and stagnation checks for every intervening step. A block with rollback and replay would be another algorithm with extra storage/work. |
+
+OpenGL 4.6 indirect compute reads three uint group counts at a
+four-byte-aligned buffer offset, with equivalent zero-count behavior
+to direct dispatch. A shader can fill those words through an SSBO.
+Use `COMMAND_BARRIER_BIT` after production and also the storage bit
+for accompanying shader-read state. Clamp or construct the counts
+within queried limits before consumption. Excess indirect counts
+have undefined results. The buffer supplies only counts. The host
+still selects the program and binds resources and cannot ask a
+core GLSL shader to launch more dispatches. There is no unbounded
+GPU-generated command loop. A bounded resident controller merits
+revisiting only if latency measurements warrant its extra GPU
+control, debugging and verification work. An occasional adaptation
+prototype belongs with qualified fixed blocks. [12, §§7.13.2, 19]
+
+Allocate both reduction buffers with `MAP_READ_BIT` if using immutable
+storage. After the buffer-update barrier, use `MapNamedBufferRange`
+with offset 0, size 48 and `MAP_READ_BIT`, copy to a local record and
+call `UnmapNamedBuffer`. The map synchronizes pending buffer operations
+and replaces an explicit completion wait. Reject a null map or a
+failed unmap before consuming data. Core §7.13.2 explicitly includes
+the mapping commands in §6.3. A direct `GetNamedBufferSubData` would
+be a single blocking copy, and the Khronos barrier reference page
+and original extension name `GetBufferSubData`. The 4.6 core barrier
+cross-references omit §6.7, which defines that getter and its DSA
+variant. Prefer the explicit core mapping guarantee initially.
+An API copy of the record into a separate staging buffer before
+the getter would also provide an explicitly ordered path (§6.6).
+[12, §§6.2–6.3, 6.6–6.7, 7.13.2] [13]
+
+A persistent read mapping needs a fence and a successful client wait
+before dereferencing the record. A noncoherent persistent map requires
+`CLIENT_MAPPED_BUFFER_BARRIER_BIT` before the fence. A coherent
+persistent map still requires completion of the fence. Guarantee
+submission when waiting, for example with a same-context
+`ClientWaitSync` using `SYNC_FLUSH_COMMANDS_BIT`, and handle wait
+failure. A persistently mapped result slot must stay live and must
+not be overwritten while the CPU reads it. None of these options
+removes the dependency of acceptance and the next interval on the
+completed reduction. Independent CPU work or simulations can overlap
+the wait in principle. There is little independent work in the
+single-simulation loop. Revisit persistent mapping if measurements
+justify its additional sync and lifetime management. [12, §§4.1,
+6.2–6.3, 7.13.2]
+
+### Odin interface and state changes
+
+Keep shared resource ownership and transfers in `gpu.odin`. Keep
+coefficient generation, RKC2 resources, dispatch sequences and
+adaptation in `rkc2.odin`. The proposed layout is structural
+pseudocode. Keep zero handles and nil pointers usable for destruction
+after any partial creation failure.
+
+```text
+Reaction_Diffusion_Sim
+    width_logical, height_logical, N_logical
+    D_A, D_B, f, k: f32
+    current_texture: u32
+    scratch_textures: [3]u32             # Euler owns only scratch[0]
+    euler_program, sampler: u32
+    rkc2: RKC2_Resources
+
+RKC2_Resources
+    base_rhs, stage_program, error_program: u32
+    coefficients: owned host table for degrees 2..64
+    # The remaining GPU handles are present only for adaptive capability.
+    reduce_program, reduction_a, reduction_b, stage_flags: u32
+    adaptive: RKC2_Controller
+
+RKC2_Controller
+    cache_valid, proposal_valid: bool
+    model_bits: [4]u32
+    diffusion_radius, accepted_g, accepted_omega: f64
+    accepted_nonzero_rhs: bool
+    tolerances: RKC2_Tolerances
+    proposal: f64
+
+sim_create(settings, rkc2_capability = None) -> (sim, ok)
+sim_destroy(sim)
+sim_read_state(sim, A, B) -> ok
+sim_write_state(sim, A, B) -> ok
+sim_current_texture(sim) -> u32
+sim_invalidate_rkc2_after_state_replacement(sim)
+
+sim_integrate_euler(sim, dt: f32)
+sim_integrate_rkc2_fixed(sim, h: f64, stages: int) -> RKC2_Status
+sim_integrate_rkc2_adaptive(sim, time: f64, boundary: f64,
+                            tolerances: RKC2_Tolerances, max_dt: f64 = +inf)
+    -> RKC2_Advance
+
+RKC2_Tolerances
+    atol: [2]f64
+    rtol: f64
+
+RKC2_Advance
+    time, advanced: f64
+    status: RKC2_Status
+    work: RKC2_Work
+
+RKC2_Work
+    accepted_steps, rejected_attempts, total_stages, max_stages
+    base_rhs_evaluations, endpoint_rhs_evaluations
+    stage_rhs_differences, startup_rhs_differences
+    dispatches, scalar_waits
+```
+
+A table can use contiguous host-owned rows indexed by degree and
+stage. It is immutable after creation. Attempt coefficients and
+texture roles are local. Keep counters in the returned per-call
+work record (or derive fixed counts from its submitted schedule)
+rather than making measurement state part of the controller.
+Use capability values `None`, `Fixed` and `Adaptive` as allocation
+choices. They do not dispatch integration implicitly. Preserve the
+caller's responsibility to supply a current context. Check program,
+texture and buffer creation with the repository's error-handling
+convention, including raw binding calls where debug wrappers consume
+GL errors. Delete each owned name once after its current permutation.
+Keep dimensions and rounded model parameters available to the current
+application and reference comparison callers.
+
+The adaptive public operation advances to an exact boundary. Use a
+private loop for one accepted step and all retries from that base.
+Expose a separate accepted-step API only when application scheduling
+has a demonstrated need. The current caller owns the clock, passing
+the accepted time of its current field, and uses the returned absolute
+`time` as its next start. Inside the adaptive call use one FP64 clock.
+A successful call returns the requested boundary, including an
+immediate zero-work success at the same time. A numerical failure
+reports the last accepted time and `advanced = time - call_start`,
+even if earlier attempts in that call progressed. Only acceptance
+mutates `Y,F`, their associated statistics and the clock. Fixed
+submits one step with exactly the supplied interval and degree,
+committing by submission order. Its result reports host validation
+and pack failure. Fixed is a qualified-configuration path without
+per-step GPU numeric checks or adaptive rejection. For fixed
+qualification, use checkpoint validity and temporary stage checks
+to catch finite endpoints following failed intermediates. Keep the
+fixed and adaptive semantics explicit to callers.
+
+Implement **Proposed algorithm** verbatim for adaptive interval,
+degree and controller decisions. Compute $\rho_D$ in FP64 from logical
+dimensions and the rounded diffusivities using the finite-grid
+cosine minimum from Phase 1A. Use fresh accepted-state $g,\omega$,
+the smallest degree in the experimental range satisfying the
+$0.9L_m$ inequality, the inward-rounded real cap, the $1/\omega$
+cap and the independent caller limit. Preserve clock rounding,
+boundary splitting and the natural proposal across shortened steps
+exactly as specified. Report time resolution, coefficient resolution,
+invalid base, invalid startup, concentration resolution and retry
+limit distinctly. Distinguish invalid inputs or resource/GL failure
+from numeric rejection. No GL error or lost context is treated as an
+accepted result. Finite slightly negative concentrations are possible.
+
+Test validity before using scores. On invalid attempts shrink by
+a quarter. Respect the rounding floor, separately from the
+truncation test. Use the proportional factors, the one bounded
+stagnation-growth retry, the no-growth-after-rejection rule and the
+12-failure limit from the pseudocode. Count rejected work, leave time
+unchanged on rejection, and count only attempts actually dispatched.
+A real/imaginary bound is a frozen-field heuristic for the coupled
+problem, with no general nonlinear stability guarantee. One edge
+case for Phase 2 coverage is a stagnation retry subject to the
+near-boundary split. The prescribed split can prevent the larger
+proposal from producing a longer attempted interval. Keep the
+Phase 1C outcome and measure whether that combination warrants
+revisiting the controller policy.
+
+A state upload or direct restoration invalidates RHS, statistics and
+proposal. Invalidate before a texture replacement can occur, or
+immediately after an externally ordered copy. Do the same on Euler
+and fixed advances when the owner has adaptive resources. At adaptive
+entry compare the four rounded model values with the cached snapshot.
+A model change invalidates the cache and proposal and recomputes the
+diffusion bound on initialization. Verify finite, physical rounded inputs and
+valid times and tolerances at the API boundary. The initial-field
+pass checks that the uploaded field and computed slope are finite,
+with no extra field readback. A tolerance change resets the proposal
+and repeats the probe while reusing a valid RHS and bounds. A caller
+limit change only constrains future intervals. For a new trajectory
+start the caller clock at its new origin. The autonomous model and
+its RHS require no time tag on the textures.
+
+### Benchmark and application integration
+
+For benchmark experiments, add an explicit quick-mode integrator
+choice parsed in `accuracy.odin` and `performance.odin`. Keep the
+existing Euler default, schedule and selection. Preserve the
+frozen FP32 input and independent FP64 RK4 reference and verify
+their existing digests. `workloads.odin` remains the workload source.
+Allow its simulation creator to request RKC2 resources. Change the
+Euler call in `initial_states.odin` only for the rename. Frozen-state
+development itself remains Euler, and cached payloads need no change.
+
+Reuse checkpoint comparison and near-threshold reporting at $t=1,4,16$
+over $[0,16]$. Require finite, complete trajectories and both the
+existing max and RMS tier thresholds per field at every checkpoint.
+For fixed RKC2 begin with the Phase 1B/1C candidate pairs and bracket
+them with a small explicit list. Prefer dyadic nominal intervals
+to reuse exact tick-based checkpoint scheduling. At a shortened
+step keep the chosen degree and repack using the shortened interval.
+Inspect the real margin and reaction cap against actual trajectory
+diagnostics, and fail configurations showing unstable or invalid
+stages. Mark any fixed schedule exceeding the adaptive caps and
+qualify it independently. For the first quick comparison, select the
+passing fixed pair with the fewest scheduled dispatches, using a
+declared list order to break ties. Report that rule and measure the
+selected pair afresh. A dispatch count is a screening criterion.
+Subsequent exploratory timing can distinguish passing configurations
+whose stages or dispatches have different costs.
+For adaptive RKC2 try the three Phase 1C profiles in loose, middle,
+tight order and select the first passing profile. Use the same
+checkpoint calls in accuracy and timing. A local tolerance is an
+input to the controller, and pass/fail comes from measured trajectory
+error. Report configuration, actual errors and near-threshold results.
+
+In `performance.odin` keep one benchmark-only restoration texture.
+Each trajectory restores into the *current* handle, invokes
+`sim_invalidate_rkc2_after_state_replacement`, and restarts the
+controller clock at zero. The existing same-format
+`CopyImageSubData` path and the issued barrier are validated on
+radeonsi according to `benchmarking.md`. The spec enables same-format
+copying, and its generic API synchronization covers the copy's
+relationship to other API writes. The list of texture-update barrier
+consumers does not expressly name `CopyImageSubData` after
+incoherent shader stores. `ALL_BARRIER_BITS` combines the listed
+guarantees. Validate exact restoration after recent compute writes
+and role rotation on each target driver. For an incompatible driver
+a pointwise compute copy with the field barriers gives a specified
+image-store/fetch path. Evaluate the resulting change in restoration
+cost and protocol comparability before adopting it. [12, §§7.13.2,
+18.3.2]
+
+Keep `performance.odin`'s current wall interval, timestamp boundaries,
+sample calibration and median/MAD. Put reset and host invalidation
+outside the integration timestamp pair. Include initialization of
+the accepted RHS, the probe, all attempted steps, GPU reductions,
+required scalar readbacks and actual controller decisions inside the
+pair. The wall result includes restoration, submission, decision
+waits and the sample-end completion wait. GPU integration timestamps
+exclude restores and include intervals where the GPU waits on host
+decision or submission. They do not report isolated shader duration.
+The accuracy pass reads checkpoint concentrations. Timing makes the
+same integration calls to reach those checkpoints.
+The adaptive trajectory executes its actual controller every time.
+Report latency breakdowns in diagnostic runs using additional
+timestamps and host measurements, without modifying the headline
+intervals. Keep the same sampling policy even though adaptive
+decisions prevent queuing those attempts ahead of completion.
+Do not infer speed from the number of stages or submitted commands.
+[12, §4.3]
+
+Measure actual accepted simulated time in both efficiency numerators.
+Require each timed trajectory to reach all boundaries and the horizon
+or report it as a failed configuration. Report accepted steps,
+rejected attempts, total internal stages (sum of attempted degrees),
+mean and maximum degree over attempts, full base and endpoint RHS
+evaluations, direct stage differences, startup differences, GPU
+dispatches and scalar waits. An RHS equivalent is one full RHS or
+one direct RHS difference. Stage 1 and reconstruction are not
+additional RHS equivalents. For a cold adaptive run that reuses
+accepted RHS, the total is one base RHS plus one probe difference
+plus the sum of degrees across all attempts. Count additional
+refreshes if they occur. For fixed, sum the provided degrees.
+For Euler, each accepted step counts one stage and one full RHS.
+Report accepted-step MCUPS and RHS-equivalent MCUPS as descriptive
+diagnostics alongside simulated time per wall/GPU second. Include
+explicit field and buffer bytes separately from restoration bytes.
+
+Use side-by-side quick output or a scratch report from the same
+session, at equal workload and tier, with build and GL vendor,
+renderer and version provenance and the actual method parameters.
+Preserve the Euler history comparability path. `history.odin`
+currently serializes a scalar Euler timestep with exact-match
+integrator and timestep columns. It cannot uniquely identify a
+fixed `(h,m)` pair or an adaptive policy/profile as written. Keep
+the RKC2 experiments outside permanent history, including the
+existing `--record` route, until schema/protocol decisions are
+approved. Keep the current protocol for unchanged Euler measurements.
+Reassess its version only if an eventual methodology change
+invalidates historical comparisons.
+
+Application scheduling remains deferred. Initially keep the
+main loop's Euler behavior with the renamed call. Once qualified,
+request adaptive resources for an adaptive application mode and
+render the handle returned by `sim_current_texture` after advancement
+or a failure. Track actual returned time, debit actual accepted
+advance from accumulated simulated-time credit, and display the last
+accepted field if a failure pauses advancement. Reset discards
+credit and reinitializes time, concentrations and adaptive metadata.
+Paused or minimized wall time does not build credit. Cap elapsed
+wall-time credit and backlog, and bound work per frame so slow
+hardware slows simulation instead of causing runaway catch-up.
+A decision readback can block, so such a budget is best effort.
+
+Hard frame-by-frame target times would repeatedly shorten steps and
+can turn a resolvable change into concentration stagnation. Use exact
+boundary calls for explicit targets such as benchmark checkpoints.
+For interactive pacing retain credit across render frames and
+allow a natural accepted step to span the render target, with a
+bounded overshoot debited against later credit. Alternatively wait
+until sufficient credit accrues for a natural step. A small
+accepted-step entry point sharing the existing internal adaptive
+loop is the likely application seam if qualification supports it.
+It would use a genuine safety limit on step size and a bounded
+catch-up budget, with a finite initial probe horizon, rather than
+the current render-frame clock as a compulsory endpoint. Measure
+the rate, render lag, retries and precision-floor cases before
+selecting that policy. Keep a single context and main thread.
+
+### Phase 2 and Phase 3 sequence
+
+1. **Name and establish ownership.** Rename the Euler shader and
+   Odin names and update direct callers in `src/program/main.odin`,
+   `benchmarks/rds/{accuracy,initial_states}.odin` and
+   `tests/rds_gpu/main.odin`. Keep Euler math, storage footprint
+   and benchmark configuration. Add explicit optional RKC2 resources
+   and verify failure cleanup and awkward grid sizes. Run
+   `just check`, `just test rds_cpu` and `just test rds_gpu`
+   as applicable. Establish unchanged Euler results before relying
+   on them as a baseline.
+2. **Validate fixed RKC2.** Add `rkc2.odin`, `rkc2.comp` and the
+   fixed-base mode in `rkc2_error.comp`. Check coefficients and
+   packed constant-slope response against Phases 1A–1C. Temporarily
+   compare each relevant GPU stage and the rounded endpoint to
+   Phase 1B arithmetic and the independent FP64 RKC2 map, and
+   check second-order behavior against refined FP64 RK4 above the
+   FP32 floor. Cover degree 2 and wraparound permutations up to
+   64, awkward and odd periodic grids, stationary and near-stationary
+   fields, diffusion modes, sharp seeds, stiff crests and subnormals.
+   Verify the fused fixed base against the split version. Establish
+   the candidate and barrier invariants before adding adaptive
+   acceptance.
+3. **Complete adaptive RKC2.** Add the remaining error shader
+   modes, `rkc2_reduce.comp`, sticky validation and the host
+   controller. Check record layouts and reduce known synthetic
+   diagnostics with partial groups, a single bad lane, localized
+   errors and FP64 aggregation as an oracle. Check that rejected
+   attempts preserve both accepted textures and time, and that
+   subsequent retry, acceptance, explicit restoration, model
+   change, tolerance change and mode switches use the right base and
+   proposal. Exercise time/coefficients/rounding floors, growth
+   retry, invalid startup, retry limit and partial advancement before
+   failure. Validate curvature on the reaction cancellation case,
+   and retain complex/nonnormal, high-frequency and sharp-transient
+   controls. A valid fixed path and agreement of the device diagnostics
+   with the Phase 1C contract gate adaptive qualification.
+4. **Phase 3, qualify and measure.** Add quick comparison support in
+   `benchmarks/rds/{accuracy,performance,main,workloads}.odin` where
+   needed and verify exact restored input for every role on each
+   target driver before timing. Qualify all six workloads, all
+   requested tiers and the identical checkpoint calls. Use
+   `just bench-accuracy rds`, existing validation and same-session
+   quick measurements as extended by the experiment. Measure
+   completed integration, checkpoint errors, timing drift, actual
+   stage/dispatch counts, scalar round trips and resource use on
+   AMD and NVIDIA where available. Retain the existing workloads,
+   caches and history. Use temporary validation and scratch reports.
+   Permanent tests require separate approval.
+5. **Choose after measurements.** Assess scalar readback overhead,
+   local FP64 diagnostics and FP32 reduction sensitivity, precise
+   GLSL lowering, register/shared-memory pressure, alternative
+   workgroup geometries, in-place storage and fixed final-stage
+   fusion. Consider formulation B, alternate coefficient upload or
+   resident adaptation only if an identified bottleneck and numerical
+   evidence warrant them. Leave application scheduling and any default
+   integrator change for after the numerical and performance results.
+
+Phase 1D checked the specifications, texture-role permutations for
+degrees 2–64 with mode switches and rejections, and static memory
+and reduction counts. It performed no shader compilation, device
+arithmetic, restoration or GPU timing experiment. In particular,
+AMD/NVIDIA lowering, FP32 estimator decisions and GPU performance
+remain unverified. Future GPU experiments must use an already
+authorized context or separately approved isolated compositor setup.
+
+- [12] Khronos Group, *The OpenGL Graphics System*, 4.6 Core Profile,
+  May 5, 2022. Execution and completion §§2.1, 4.1, 4.3, buffers
+  §§6.2–6.3 and 6.6–6.7, block layout and shader memory §§7.6.2.2, 7.8,
+  7.12–7.13, textures §§8.11, 8.17 and 11.1.3.2, image copy
+  §18.3.2, compute dispatch chapter 19.
+  [Core specification](https://registry.khronos.org/OpenGL/specs/gl/glspec46.core.pdf)
+- [13] Khronos Group, `glMemoryBarrier` reference page and the
+  original `ARB_shader_image_load_store` text.
+  [Reference-page source](https://github.com/KhronosGroup/OpenGL-Refpages/blob/main/gl4/glMemoryBarrier.xml)
+  [Extension specification](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_shader_image_load_store.txt)
+- [9] GLSL 4.60.8, the language sections cited above and the linked PDF
+  in Phase 1B are also available in the
+  [official HTML specification](https://registry.khronos.org/OpenGL/specs/gl/GLSLangSpec.4.60.html).
