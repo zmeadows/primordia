@@ -1,19 +1,26 @@
 # RDS benchmarks
 
-- `just bench rds` runs a quick check with median throughput, sample dispersion,
-  and deltas against compatible results in the latest recorded suite. Append
-  Odin flags for experiments. This command can run with local changes.
-- `just bench-record rds` runs the reference suite with the standard release
-  flags and appends results to [history/rds.csv](history/rds.csv). It reports
-  median confidence intervals and keeps results from grids that hit the time cap.
+The RDS benchmark measures the production FP32 GPU integrator on a fixed
+workload defined in [rds/main.odin](rds/main.odin), independently of
+application presets. The CPU reference is not benchmarked;
+[history/rds_cpu_history.csv](history/rds_cpu_history.csv) archives its earlier
+results.
 
-MCUPS is millions of logical cell updates per second. P is simulation time
-advanced per wall-clock second. MAD is median absolute deviation.
+- `just bench rds` runs a quick suite in about 30 seconds and compares each grid
+  with the latest comparable recorded result. Append Odin flags for
+  experiments. This command can run with local changes.
+- `just bench-record rds` runs the longer suite in about two minutes and appends
+  one row per grid to [history/rds_gpu_history.csv](history/rds_gpu_history.csv).
+  It requires a clean Git worktree apart from the history file, and records
+  nothing if it fails or is interrupted.
 
-Sampling and workload settings are in [rds/main.odin](rds/main.odin). See the
-[justfile](../justfile) for the Clang path, compiler flags, and the `default_cpu`
-and `default_nice` overrides. Use an available CPU and a permitted nice level,
-and match the compiler, CPU, affinity, and priority for comparisons.
+MCUPS is millions of logical cell updates per second. GPU MCUPS uses
+`GL_TIME_ELAPSED` queries around batches of integration steps; wall MCUPS uses
+the synchronized CPU time to submit and complete each batch. Both report the
+median and median absolute deviation (MAD) over batches. Submission and GPU
+execution overlap, so their difference is not a measurement of CPU overhead.
 
-Record one run at a time from a clean Git worktree. The history CSV must exist
-and may have local changes. Use Ctrl-C to cancel a recording.
+Results are compared only when the protocol version, workload, grid, OpenGL
+vendor, renderer and version, CPU, Odin version and build configuration all
+match. Mesa renderer strings include the LLVM and kernel versions, so updating
+either starts a new baseline. Keep the machine otherwise idle while measuring.

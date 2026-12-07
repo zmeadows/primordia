@@ -19,7 +19,7 @@ profile_flags := release_flags + " -debug"
 test_runner_flags := "-define:ODIN_TEST_INLINE=true -define:ODIN_TEST_LOG_LEVEL=info -define:ODIN_TEST_SHORT_LOGS=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 
 # i5-12600K: logical CPUs 0-11 are P-cores; 12-15 are E-cores.
-# Override on the command line, e.g. just default_cpu=2 default_nice=-10 bench rds.
+# Override on the command line, e.g. just default_cpu=2 default_nice=-10 run.
 export default_cpu := "2"
 export default_nice := "-10"
 
@@ -49,18 +49,18 @@ profile simulation *extra:
         rm -f -- perf.data perf.data.old && \
         exec perf record --event cycles:u --freq "$profile_freq" --call-graph dwarf --output perf.data -- "build/benchmarks/$1-profile"
 
-# Run an exploratory benchmark, e.g. `just bench rds`, with optional compiler flags.
+# Run a quick benchmark without recording it, e.g. `just bench rds`, with optional compiler flags.
 # Add future benchmark packages under benchmarks/<simulation>/; no recipe changes needed.
-# Compile without scheduling restrictions; apply affinity and priority only at execution.
+# GPU benchmarks run without CPU affinity or priority changes: pinning the process to one
+# CPU lowered RDS wall-clock throughput by up to 3.5% without reducing dispersion.
 bench simulation *extra:
     @mkdir -p build/benchmarks
     @simulation="$1"; shift; \
         if [ "$#" -gt 0 ]; then printf '%s\n' 'Warning: extra Odin compiler flags may affect comparability.' >&2; fi; \
         odin build "benchmarks/$simulation" {{common_flags}} {{release_flags}} "-out:build/benchmarks/$simulation" "$@"
-    @renice --priority "$default_nice" -p "$$" >/dev/null && \
-        exec taskset -c "$default_cpu" "build/benchmarks/$1"
+    @exec "build/benchmarks/$1"
 
-# Record a Git-associated RDS suite with the standard release flags and scheduling.
+# Record a Git-associated RDS suite with the standard release flags.
 bench-record simulation: && _publish-rds-record
     #!/bin/sh
     set -eu
@@ -74,20 +74,14 @@ bench-record simulation: && _publish-rds-record
     [ "$1" = rds ] || die 'Only `just bench-record rds` is supported.'
     root=$(git rev-parse --show-toplevel)
     cd "$root"
-    history=benchmarks/history/rds.csv
+    history=benchmarks/history/rds_gpu_history.csv
 
     status=$(git status --porcelain=v1 --untracked-files=all --no-renames -- . ":(exclude,top,literal)$history")
     [ -z "$status" ] || die "Benchmark recording requires a clean source tree. Changed paths:
     $status"
-    [ -f "$history" ] || die "Benchmark history file is missing or invalid: $history"
+    [ -f "$history" ] || die "Benchmark history file is missing: $history"
     commit=$(git rev-parse --verify HEAD)
-    tags=$(git tag --points-at "$commit" --sort=refname)
-    tag=$(printf '%s\n' "$tags" | head -n 1)
-    compiler=$(odin version)
-    compiler=$(printf '%s' "$compiler" | tr '\r\n' '  ')
-    cpu=$(awk '/^model name[[:space:]]*:/ { sub(/^[^:]*:[[:space:]]*/, ""); print; exit }' /proc/cpuinfo)
-    [ -n "$compiler" ] && [ -n "$cpu" ] || die 'Could not determine the Odin version or CPU model.'
-    timestamp=$(date -u '+%Y-%m-%dT%H:%M:%S.%NZ')
+    tag=$(git tag --points-at "$commit" --sort=refname | head -n 1)
 
     mkdir -p build/benchmarks
     batch=build/benchmarks/rds-batch.{{just_pid()}}
@@ -97,11 +91,8 @@ bench-record simulation: && _publish-rds-record
     trap 'die "Benchmark recording interrupted."' HUP INT QUIT TERM
 
     odin build benchmarks/rds {{common_flags}} {{release_flags}} "-out:$binary"
-    renice --priority "$default_nice" -p "$$" >/dev/null
-    nice=$(ps -o ni= -p "$$")
     printf 'Measuring RDS for %s at %s%s\n' "$history" "$commit" "${tag:+ ($tag)}"
-    taskset -c "$default_cpu" "$binary" --record \
-        "$batch" "$timestamp" "$commit" "$tag" "$compiler" "$cpu" "$default_cpu" "$nice"
+    "$binary" --record "$batch" "$commit" "$tag"
     rm -f -- "$binary"
     trap - EXIT
 
@@ -119,7 +110,7 @@ _publish-rds-record:
 
     root=$(git rev-parse --show-toplevel)
     cd "$root"
-    history=benchmarks/history/rds.csv
+    history=benchmarks/history/rds_gpu_history.csv
     batch=build/benchmarks/rds-batch.{{just_pid()}}
     pending=''
     trap 'rm -f -- "$batch" "$pending"' EXIT
