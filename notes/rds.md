@@ -18,6 +18,7 @@
 8. Universality-Complexity Classes for Partial Differential Equation Systems (https://www.mrob.com/pub/comp/xmorphia/pde-uc-classes.html)
 
 # IDEAS
+  !* Collapse I, pg 33, Leibniz "god maximizes complexity of world, minimizes complexity of underlying rules/concepts"
   !* show Pearson/Munafo extended classifications
   !* visualize different functions of A/B (e.g. sqrt(B), log(A))
   !* title-card "DIFFUSION REACTION SYSTEMS" that surprisingly turns out to be simulation input and morphs/evolves
