@@ -222,8 +222,9 @@ checkpoints, max(A, B) max / RMS; RX 6900 XT, Mesa 25.0.7:
 - Selected (largest passing candidate): relaxed and standard 1.1875/s^2 at
   all six workloads, with standard ratios (worst error / threshold) of at
   most 0.37; strict 0.25/s^2 at s = 1 (ratio 0.70-0.79) and 1.1875/s^2 at
-  s = 4, 8, 16 (0.19, 0.07, 0.43). The production timestep fails strict only
-  at 4K s = 16 (A RMS 2.4e-5, max 1.04e-4). Every selection lay at least 21%
+  s = 4, 8, 16 (0.19, 0.07, 0.43). The production timestep fails strict at
+  s = 1 (A RMS 1.4e-5, ratio 1.40-1.59) and at 4K s = 16 (A RMS 2.4e-5, max
+  1.04e-4), and meets it at s = 4 and 8. Every selection lay at least 21%
   inside its thresholds. The only result marked near a threshold was
   0.375/s^2 at 256^2 (strict ratio 1.04), the candidate before the strict
   selection, which other FP32 arithmetic could plausibly select.
