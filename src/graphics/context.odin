@@ -6,8 +6,8 @@ import "vendor:glfw"
 
 // Call on the main thread with GLFW uninitialized. On success, the caller owns
 // GLFW and the returned window until context_destroy. On failure, returns nil.
-// The default is a hidden context for offscreen work; a visible window is
-// resizable, with its size given in screen coordinates.
+// The default is a hidden context for offscreen work. A visible window has a
+// fixed size in screen coordinates, which tiling compositors such as sway float.
 context_create :: proc(
 	visible := false,
 	width: i32 = 1,
@@ -26,7 +26,7 @@ context_create :: proc(
 	glfw.WindowHint(glfw.CONTEXT_VERSION_MINOR, MINOR)
 	glfw.WindowHint(glfw.OPENGL_PROFILE, glfw.OPENGL_CORE_PROFILE)
 	glfw.WindowHint(glfw.VISIBLE, b32(visible))
-	glfw.WindowHint(glfw.RESIZABLE, true)
+	glfw.WindowHint(glfw.RESIZABLE, false)
 
 	window := glfw.CreateWindow(width, height, title, nil, nil)
 	if window == nil {
