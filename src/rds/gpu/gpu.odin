@@ -7,10 +7,10 @@ import "primordia:rds"
 import gl "vendor:OpenGL"
 
 @(private)
-State_Textures :: distinct [enum {
-	Current,
-	Next,
-}]u32
+State_Textures :: struct {
+	current: u32,
+	scratch: [3]u32, // Euler uses only scratch[0].
+}
 
 // Workgroup size, bindings, and uniform locations declared in euler.comp.
 @(private)
@@ -33,7 +33,7 @@ Reaction_Diffusion_Sim :: struct {
 	width_logical, height_logical: int,
 	N_logical:                     int,
 	D_A, D_B, f, k:                f32,
-	storage:                       Maybe(State_Textures), // nil for a zero or destroyed simulation
+	storage:                       State_Textures,
 	euler_program:                 u32, // Euler compute program, 0 when not owned
 	sampler:                       u32, // periodic nearest-texel sampler, 0 when not owned
 }
@@ -77,9 +77,9 @@ sim_create :: proc(settings: rds.Reaction_Diffusion_Settings) -> (result: Reacti
 
 	// The binding's debug wrappers consume GL errors. Check the underlying
 	// calls directly so allocation and transfer failures reach the caller.
-	textures: State_Textures
+	textures: [2]u32
 	gl.impl_CreateTextures(gl.TEXTURE_2D, len(textures), raw_data(&textures))
-	sim.storage = textures
+	sim.storage.current, sim.storage.scratch[0] = textures[0], textures[1]
 	defer if !ok do sim_destroy(&sim)
 	if !gl_succeeded("creating simulation textures") do return {}, false
 
@@ -107,7 +107,8 @@ sim_create :: proc(settings: rds.Reaction_Diffusion_Settings) -> (result: Reacti
 
 // Deletes all simulation resources and clears the owner. A zero simulation owns nothing.
 sim_destroy :: proc(sim: ^Reaction_Diffusion_Sim) {
-	if textures, live := sim.storage.(State_Textures); live {
+	if sim.storage.current != 0 || sim.storage.scratch[0] != 0 {
+		textures := [4]u32{sim.storage.current, sim.storage.scratch[0], sim.storage.scratch[1], sim.storage.scratch[2]}
 		gl.DeleteTextures(len(textures), raw_data(&textures))
 	}
 	if sim.euler_program != 0 do gl.DeleteProgram(sim.euler_program)
@@ -121,7 +122,7 @@ sim_destroy :: proc(sim: ^Reaction_Diffusion_Sim) {
 // only when the simulation's preconditions are violated, which debug builds
 // report through the binding's error-checking wrappers.
 sim_integrate_euler :: proc(sim: ^Reaction_Diffusion_Sim, dt: f32) {
-	textures := &sim.storage.(State_Textures)
+	textures := &sim.storage
 
 	gl.UseProgram(sim.euler_program)
 	gl.ProgramUniform1f(sim.euler_program, i32(Euler_Uniform.D_A), sim.D_A)
@@ -130,9 +131,9 @@ sim_integrate_euler :: proc(sim: ^Reaction_Diffusion_Sim, dt: f32) {
 	gl.ProgramUniform1f(sim.euler_program, i32(Euler_Uniform.k), sim.k)
 	gl.ProgramUniform1f(sim.euler_program, i32(Euler_Uniform.dt), dt)
 
-	gl.BindTextureUnit(0, textures[.Current])
+	gl.BindTextureUnit(0, textures.current)
 	gl.BindSampler(0, sim.sampler)
-	gl.BindImageTexture(0, textures[.Next], 0, false, 0, gl.WRITE_ONLY, gl.RG32F)
+	gl.BindImageTexture(0, textures.scratch[0], 0, false, 0, gl.WRITE_ONLY, gl.RG32F)
 
 	// Cover every logical cell; the shader discards the excess invocations.
 	groups_x := (sim.width_logical + EULER_WORKGROUP_SIZE - 1) / EULER_WORKGROUP_SIZE
@@ -145,18 +146,18 @@ sim_integrate_euler :: proc(sim: ^Reaction_Diffusion_Sim, dt: f32) {
 	// overwrite have completed. Transfers issue their own barrier.
 	gl.MemoryBarrier(gl.TEXTURE_FETCH_BARRIER_BIT | gl.SHADER_IMAGE_ACCESS_BARRIER_BIT)
 
-	textures[.Current], textures[.Next] = textures[.Next], textures[.Current]
+	textures.current, textures.scratch[0] = textures.scratch[0], textures.current
 }
 
 // The RG32F texture holding the current state, A in red and B in green, with
 // row-major cell order starting at texel row 0. The simulation keeps ownership.
 // Integration swaps textures, so fetch the handle again after each step.
 // Sampling it between steps needs no further synchronization. Each step's
-// barrier makes its writes visible to later texture fetches, and makes later
-// image stores wait for earlier fetches; the earliest store to this texture
-// comes two steps on, after at least one such barrier.
+// barrier makes its writes visible to later texture fetches. Before recycling
+// the old current texture, a field pass's barrier orders its last fetches,
+// including any earlier rendering, before later image stores.
 sim_current_texture :: proc(sim: ^Reaction_Diffusion_Sim) -> u32 {
-	return sim.storage.(State_Textures)[.Current]
+	return sim.storage.current
 }
 
 @(private)
@@ -237,7 +238,7 @@ transfer_rg :: proc(sim: ^Reaction_Diffusion_Sim, rg: [][2]f32, $readback: bool)
 	// Order both readback and replacement after those writes complete.
 	gl.MemoryBarrier(gl.TEXTURE_UPDATE_BARRIER_BIT)
 
-	texture := sim.storage.(State_Textures)[.Current]
+	texture := sim.storage.current
 	W, H := sim.width_logical, sim.height_logical
 	when readback {
 		// GLsizei limits a single read to a signed 32-bit byte count.
