@@ -178,8 +178,9 @@ and no investigated dt met strict to T = 64 at s = 1 or 4.
 - Horizon T = 16 with checkpoints t = 1, 4, 16; keep max and RMS per field.
 - Default target standard; strict optional, mainly measuring FP32
   accumulation at high s; relaxed adds nothing for Euler.
-- Reference: RK4 at h0 = min(1/4, 1/s^2) and h0/2 to T = 16, storing the h0/2
-  solution, not an extrapolation. Accept when the raw difference at every
+- Reference (superseded; see FP64 references below): RK4 at
+  h0 = min(1/4, 1/s^2) and h0/2 to T = 16, storing the h0/2 solution, not an
+  extrapolation. Accept when the raw difference at every
   checkpoint is below the strict budget (1e-5 max, 1e-6 RMS); target strict
   from the start, since it cost nothing extra here. Otherwise add h0/4,
   require 3.5 <= p <= 5.5 and D1/15 within budget, and stop with an error
@@ -193,6 +194,24 @@ and no investigated dt met strict to T = 64 at s = 1 or 4.
   for four 4K workloads take about 2 GB.
 - Search Euler dt downward from the largest stable value, and report a tier as
   FP32-limited when halving stops reducing the error.
+
+## FP64 references (2026-12)
+
+`just bench-reference rds` adopted RK4 from h0 = 1/s^2 with direct
+successive-solution acceptance at 1e-5 max and 1e-6 RMS per field and
+checkpoint, without order checks or extrapolation (`references.odin`).
+
+- 256^2 and 1024^2 at s = 1 accepted h = 1/2 against h = 1: max differences
+  0.3-2.5e-8, RMS 0.3-2.3e-9, worst at t = 16, about 400x within budget.
+  1024^2 exceeded 256^2 by at most 17%.
+- With temporarily tightened budgets, 256^2 differences fell 19-20x per
+  halving (max 2.2e-8, 1.1e-9, 6.1e-11 at h = 1/2, 1/4, 1/8), order about 4.3.
+- An independent NumPy RK4 from the promoted state reproduced the stored
+  checkpoints to 2.2e-16; a fresh CPU simulation and regeneration reproduced
+  them bit for bit on this machine.
+- Plain FP64 summation of a constant 4K difference field gave RMS with 7e-12
+  relative error; compensated summation is unnecessary.
+- Unpinned RK4 took 12-13 ms/step at 1024^2, against 10.6 pinned.
 
 ## Open questions
 
