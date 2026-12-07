@@ -38,7 +38,7 @@ homogeneous_trivial :: proc(t: ^testing.T) {
 	defer delete(B)
 
 	for step in 1 ..= NSTEPS {
-		rds_cpu.sim_integrate(&sim, TEST_DT)
+		rds_cpu.sim_integrate_euler(&sim, TEST_DT)
 		rds_cpu.sim_read_state(&sim, A, B)
 
 		for index in 0 ..< sim.N_logical {
@@ -107,7 +107,7 @@ homogeneous_nontrivial :: proc(t: ^testing.T) {
 	defer delete(B)
 
 	for step in 1 ..= NSTEPS {
-		rds_cpu.sim_integrate(&sim, TEST_DT)
+		rds_cpu.sim_integrate_euler(&sim, TEST_DT)
 		rds_cpu.sim_read_state(&sim, A, B)
 
 		for index in 0 ..< sim.N_logical {
@@ -181,7 +181,7 @@ homogeneous_exponential_relaxation :: proc(t: ^testing.T) {
 	max_error_index := 0
 
 	for step in 1 ..= NSTEPS {
-		rds_cpu.sim_integrate(&sim, TEST_DT)
+		rds_cpu.sim_integrate_euler(&sim, TEST_DT)
 		rds_cpu.sim_read_state(&sim, A, B)
 
 		Atest := 1. + (A0 - 1) * math.pow(1 - F * TEST_DT, f64(step))
@@ -305,7 +305,7 @@ sinusoidal_diffusion :: proc(t: ^testing.T) {
 
 	for step in 0 ..= NSTEPS {
 		if step > 0 {
-			rds_cpu.sim_integrate(&sim, TEST_DT)
+			rds_cpu.sim_integrate_euler(&sim, TEST_DT)
 			amplitude *= decay
 		}
 		rds_cpu.sim_read_state(&sim, A, B)
@@ -422,7 +422,7 @@ b_diffusion_corner_impulse :: proc(t: ^testing.T) {
 		Btest := B_initial[:]
 		tol := f64(0)
 		if step > 0 {
-			rds_cpu.sim_integrate(&sim, DT)
+			rds_cpu.sim_integrate_euler(&sim, DT)
 			Btest = B_expected[:]
 			tol = TOL
 		}
@@ -527,7 +527,7 @@ conservation_of_concentration :: proc(t: ^testing.T) {
 	max_error_step := 1
 
 	for step in 1 ..= NSTEPS {
-		rds_cpu.sim_integrate(&sim, TEST_DT)
+		rds_cpu.sim_integrate_euler(&sim, TEST_DT)
 		rds_cpu.sim_read_state(&sim, A, B)
 
 		actual := mean_concentration(A, B)

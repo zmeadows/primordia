@@ -84,7 +84,7 @@ compare_cpu_and_gpu :: proc(t: ^testing.T, settings: rds.Reaction_Diffusion_Sett
 
 		for step in 1 ..= NSTEPS {
 			rds_gpu.sim_integrate(&gpu_sim, TEST_DT)
-			rds_cpu.sim_integrate(&cpu_sim, f64(TEST_DT))
+			rds_cpu.sim_integrate_euler(&cpu_sim, f64(TEST_DT))
 
 			if !single_step && step < NSTEPS do continue
 

@@ -45,7 +45,11 @@ logical_row_to_physical_span :: #force_inline proc "contextless" (
 	return physical_start_index, physical_start_index + sim.width_logical
 }
 
-sim_halo_refresh :: proc "contextless" (sim: ^Reaction_Diffusion_Sim) {
+// Refreshes the periodic halos of a pair of concentration arrays with the simulation's physical layout.
+sim_halo_refresh :: proc "contextless" (sim: ^Reaction_Diffusion_Sim, #no_alias A: []f64, #no_alias B: []f64) {
+	assert_contextless(len(A) == sim.N_physical)
+	assert_contextless(len(B) == sim.N_physical)
+
 	W := sim.width_physical
 	H := sim.height_physical
 
@@ -54,20 +58,20 @@ sim_halo_refresh :: proc "contextless" (sim: ^Reaction_Diffusion_Sim) {
 		start := irow * W
 		end := start + W - 1
 
-		sim.A[start] = sim.A[end - 1]
-		sim.A[end] = sim.A[start + 1]
-		sim.B[start] = sim.B[end - 1]
-		sim.B[end] = sim.B[start + 1]
+		A[start] = A[end - 1]
+		A[end] = A[start + 1]
+		B[start] = B[end - 1]
+		B[end] = B[start + 1]
 	}
 
 	// Top and bottom halos, including corners.
 	bottom_logical := (H - 2) * W
 	bottom_halo := (H - 1) * W
 
-	cmn.copy_non_overlapping(sim.A[:W], sim.A[bottom_logical:bottom_logical + W])
-	cmn.copy_non_overlapping(sim.B[:W], sim.B[bottom_logical:bottom_logical + W])
-	cmn.copy_non_overlapping(sim.A[bottom_halo:], sim.A[W:2 * W])
-	cmn.copy_non_overlapping(sim.B[bottom_halo:], sim.B[W:2 * W])
+	cmn.copy_non_overlapping(A[:W], A[bottom_logical:bottom_logical + W])
+	cmn.copy_non_overlapping(B[:W], B[bottom_logical:bottom_logical + W])
+	cmn.copy_non_overlapping(A[bottom_halo:], A[W:2 * W])
+	cmn.copy_non_overlapping(B[bottom_halo:], B[W:2 * W])
 }
 
 sim_create :: proc(settings: rds.Reaction_Diffusion_Settings) -> Reaction_Diffusion_Sim {
@@ -124,8 +128,8 @@ sim_destroy :: proc(sim: ^Reaction_Diffusion_Sim) {
 	delete(sim.B_next)
 }
 
-sim_integrate :: #force_no_inline proc "contextless" (sim: ^Reaction_Diffusion_Sim, dt: f64) {
-	sim_integrate_kernel(
+sim_integrate_euler :: #force_no_inline proc "contextless" (sim: ^Reaction_Diffusion_Sim, dt: f64) {
+	sim_integrate_euler_kernel(
 		sim.A,
 		sim.B,
 		sim.A_next,
@@ -143,18 +147,41 @@ sim_integrate :: #force_no_inline proc "contextless" (sim: ^Reaction_Diffusion_S
 	sim.A, sim.A_next = sim.A_next, sim.A
 	sim.B, sim.B_next = sim.B_next, sim.B
 
-	sim_halo_refresh(sim)
+	sim_halo_refresh(sim, sim.A, sim.B)
 }
 
 // Preserve the rounding of the written expressions in the CPU reference.
 @(fast_math = {})
-sim_integrate_kernel :: #force_inline proc "contextless" (
+sim_integrate_euler_kernel :: #force_inline proc "contextless" (
 	#no_alias A: []f64,
 	#no_alias B: []f64,
 	#no_alias A_next: []f64,
 	#no_alias B_next: []f64,
 	W_logical, H_logical, W_physical: int,
 	D_A, D_B, f, k, dt: f64,
+) {
+	for irow_logical in 0 ..< H_logical {
+		start_physical := (irow_logical + 1) * W_physical + 1
+		end_physical := start_physical + W_logical
+
+		for i_physical in start_physical ..< end_physical {
+			dA_dt, dB_dt := gray_scott_rhs(A, B, i_physical, W_physical, D_A, D_B, f, k)
+
+			A_next[i_physical] = A[i_physical] + dA_dt * dt
+			B_next[i_physical] = B[i_physical] + dB_dt * dt
+		}
+	}
+}
+
+// Time derivatives of both concentrations at one physical cell, whose halo neighbors must be current.
+// Preserve the rounding of the written expressions in the CPU reference.
+@(fast_math = {})
+gray_scott_rhs :: #force_inline proc "contextless" (
+	A, B: []f64,
+	i_physical, W_physical: int,
+	D_A, D_B, f, k: f64,
+) -> (
+	dA_dt, dB_dt: f64,
 ) {
 	@(fast_math = {})
 	mehrstellen_stencil :: #force_inline proc "contextless" (M: []f64, i_physical, W_physical: int) -> f64 {
@@ -173,20 +200,14 @@ sim_integrate_kernel :: #force_inline proc "contextless" (
 		return 0.2 * axial + 0.05 * diagonal
 	}
 
-	for irow_logical in 0 ..< H_logical {
-		start_physical := (irow_logical + 1) * W_physical + 1
-		end_physical := start_physical + W_logical
+	LA := mehrstellen_stencil(A, i_physical, W_physical)
+	LB := mehrstellen_stencil(B, i_physical, W_physical)
 
-		for i_physical in start_physical ..< end_physical {
-			LA := mehrstellen_stencil(A, i_physical, W_physical)
-			LB := mehrstellen_stencil(B, i_physical, W_physical)
+	Ai, Bi := A[i_physical], B[i_physical]
 
-			Ai, Bi := A[i_physical], B[i_physical]
-
-			A_next[i_physical] = Ai + (D_A * LA - Ai * Bi * Bi + f * (1. - Ai)) * dt
-			B_next[i_physical] = Bi + (D_B * LB + Ai * Bi * Bi - (k + f) * Bi) * dt
-		}
-	}
+	dA_dt = D_A * LA - Ai * Bi * Bi + f * (1. - Ai)
+	dB_dt = D_B * LB + Ai * Bi * Bi - (k + f) * Bi
+	return
 }
 
 // Each output buffer holds N_logical concentrations in row-major order.
@@ -218,5 +239,5 @@ sim_write_state :: proc "contextless" (sim: ^Reaction_Diffusion_Sim, #no_alias A
 		cmn.copy_non_overlapping(sim.B[to_start:to_end], B_in[from_start:from_end])
 	}
 
-	sim_halo_refresh(sim)
+	sim_halo_refresh(sim, sim.A, sim.B)
 }
