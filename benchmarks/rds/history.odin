@@ -225,18 +225,21 @@ COMPARABLE_COLUMNS :: bit_set[Column] {
 	.Target_Sample_Seconds,
 }
 
-// The row of a workload's measured configuration, in the temporary allocator.
+// The row of a workload's measured Euler configuration, in the temporary
+// allocator. History cannot describe other integrators' configurations.
 history_row :: proc(session: Session, result: Workload_Performance) -> [Column]string {
+	if result.integrator != .Euler do fatal("History rows describe only Euler configurations")
 	workload := result.workload
 	D_A, D_B, f, k := workload_coefficients(workload)
 	thresholds := ACCURACY_THRESHOLDS
 	policies := SAMPLING_POLICIES
 	mode_names := PERFORMANCE_MODE_NAMES
 	tier_names := ACCURACY_TIER_NAMES
+	integrator_names := INTEGRATOR_NAMES
 	policy := policies[session.mode]
 	evaluation := result.evaluation
 	worst := worst_errors(evaluation)
-	counters := result.counters
+	work := evaluation.work
 	measurement := result.measurement
 
 	checkpoints := strings.builder_make(context.temp_allocator)
@@ -273,25 +276,25 @@ history_row :: proc(session: Session, result: Workload_Performance) -> [Column]s
 		.Reference_Policy_Version = fmt.tprint(REFERENCE_POLICY_VERSION),
 		.Comparison_Horizon = fmt.tprint(COMPARISON_HORIZON),
 		.Comparison_Checkpoints = strings.to_string(checkpoints),
-		.Integrator = EULER_INTEGRATOR,
+		.Integrator = integrator_names[.Euler],
 		.Tier = tier_names[session.tier],
 		.Tier_Max_Error = fmt.tprint(thresholds[session.tier].max),
 		.Tier_RMS_Error = fmt.tprint(thresholds[session.tier].rms),
-		.Dt = fmt.tprint(f64(evaluation.schedule.dt)),
-		.Mean_Dt = fmt.tprint(euler_mean_dt(evaluation.schedule)),
+		.Dt = fmt.tprint(f64(evaluation.configuration.schedule.dt)),
+		.Mean_Dt = fmt.tprint(evaluation.time / f64(work.accepted_steps)),
 		.Numerically_Valid = fmt.tprint(evaluation.invalid == ""),
 		.Meets_Tier = fmt.tprint(meets_tier(evaluation, session.tier)),
 		.A_Max_Error = fmt.tprint(worst.A.max),
 		.A_RMS_Error = fmt.tprint(worst.A.rms),
 		.B_Max_Error = fmt.tprint(worst.B.max),
 		.B_RMS_Error = fmt.tprint(worst.B.rms),
-		.Executed_Steps = fmt.tprint(evaluation.executed_steps),
-		.Accepted_Steps = fmt.tprint(counters.accepted_steps),
-		.Rejected_Steps = fmt.tprint(counters.rejected_steps),
-		.RHS_Evaluations = fmt.tprint(counters.rhs_evaluations),
-		.RHS_Evaluations_Per_Time = fmt.tprint(f64(counters.rhs_evaluations) / COMPARISON_HORIZON),
-		.Mean_Stages = fmt.tprint(counters.mean_stages),
-		.Max_Stages = fmt.tprint(counters.max_stages),
+		.Executed_Steps = fmt.tprint(attempted_steps(work)),
+		.Accepted_Steps = fmt.tprint(work.accepted_steps),
+		.Rejected_Steps = fmt.tprint(work.rejected_attempts),
+		.RHS_Evaluations = fmt.tprint(rhs_equivalents(work)),
+		.RHS_Evaluations_Per_Time = fmt.tprint(f64(rhs_equivalents(work)) / COMPARISON_HORIZON),
+		.Mean_Stages = fmt.tprint(f64(work.total_stages) / f64(attempted_steps(work))),
+		.Max_Stages = fmt.tprint(work.max_stages),
 		.Wall_Efficiency_Median = fmt.tprint(measurement.wall_efficiency.median),
 		.Wall_Efficiency_MAD = fmt.tprint(measurement.wall_efficiency.mad),
 		.GPU_Integration_Efficiency_Median = fmt.tprint(measurement.gpu_integration_efficiency.median),

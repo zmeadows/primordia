@@ -57,8 +57,9 @@ profile simulation *args:
         exec perf record --event cycles:u --freq "$profile_freq" --call-graph dwarf --output perf.data -- "build/benchmarks/$simulation-profile" "$@"
 
 # Measure quick accuracy-constrained performance without recording it, e.g. `just bench rds`.
-# Name workloads to select them, and add --tier relaxed or strict to change the default
-# standard tier. Add future benchmark packages under benchmarks/<simulation>/.
+# Name workloads to select them, add --tier relaxed or strict to change the default
+# standard tier, and --integrator rkc2-fixed, rkc2-adaptive or all instead of Euler.
+# Add future benchmark packages under benchmarks/<simulation>/.
 # GPU benchmarks run without CPU affinity or priority changes: pinning the process to one
 # CPU lowered RDS wall-clock throughput by up to 3.5% without reducing dispersion.
 bench simulation *args:
@@ -87,10 +88,11 @@ bench-reference simulation *args:
         commit=$(git describe --always --dirty --abbrev=40 --exclude='*'); \
         exec "build/benchmarks/$simulation" --reference "$commit" "$@"
 
-# Evaluate the GPU integrator's accuracy against the cached FP64 references,
-# e.g. `just bench-accuracy rds`. Name workloads to select them, and add
-# --tier relaxed or strict to change the default standard tier. Caches are
-# validated and never generated.
+# Evaluate the GPU integrators' accuracy against the cached FP64 references,
+# e.g. `just bench-accuracy rds`. Name workloads to select them, add --tier
+# relaxed or strict to change the default standard tier, and --integrator
+# rkc2-fixed, rkc2-adaptive or all instead of Euler. Caches are validated and
+# never generated.
 bench-accuracy simulation *args:
     @mkdir -p build/benchmarks
     @odin build "benchmarks/$1" {{common_flags}} {{release_flags}} "-out:build/benchmarks/$1"

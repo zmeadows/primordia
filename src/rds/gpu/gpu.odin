@@ -184,6 +184,24 @@ sim_current_texture :: proc(sim: ^Reaction_Diffusion_Sim) -> u32 {
 	return sim.storage.current
 }
 
+// The bytes of the simulation's explicitly allocated textures and buffers, as
+// requested from OpenGL. Excludes driver metadata and padding, programs,
+// samplers and uniform state.
+sim_storage_bytes :: proc(sim: ^Reaction_Diffusion_Sim) -> int {
+	textures := 2
+	if sim.rkc2.base_rhs != 0 do textures = 5
+	bytes := textures * sim.N_logical * size_of([2]f32)
+
+	buffers := [3]u32{sim.rkc2.reduction[0], sim.rkc2.reduction[1], sim.rkc2.stage_validity}
+	for buffer in buffers {
+		if buffer == 0 do continue
+		size: i64
+		gl.GetNamedBufferParameteri64v(buffer, gl.BUFFER_SIZE, &size)
+		bytes += int(size)
+	}
+	return bytes
+}
+
 @(private)
 gl_succeeded :: proc(operation: string) -> bool {
 	err := gl.impl_GetError()

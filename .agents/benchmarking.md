@@ -13,7 +13,9 @@ i5-12600K, with automatic DPM (`power_dpm_force_performance_level` = auto).
 
 `just bench rds` and `just bench-record rds` are the only GPU performance
 measurement. Protocol 1 restarted the numbering when the continuous-trajectory
-MCUPS benchmark was removed.
+MCUPS benchmark was removed. Adding fixed and adaptive RKC2 (Phase 4,
+`rkc2_research.md`) left Euler's problem, schedule and timing unchanged, so
+Euler stays protocol 1 and keeps comparing with history.
 
 - Problem identity: each of the six workloads (`workloads.odin`) starts from a
   frozen FP32 developed state and is compared with a cached FP64 RK4 reference,
@@ -27,21 +29,33 @@ MCUPS benchmark was removed.
   numerically invalid and stops at that checkpoint; a finite trajectory above a
   threshold is an accuracy failure.
 - Configuration: one per integrator, workload and requested tier, selected
-  before any timing. The accuracy search, run afresh every time, evaluates the
-  candidates from the largest timestep down and selects the first that meets
-  the tier, which is therefore numerically valid. Only the selection is
-  measured; `bench-accuracy` reports the other candidates. When no candidate
+  before any timing by an accuracy search run afresh every time. Euler
+  evaluates its timesteps from the largest down and adaptive RKC2 its
+  tolerance profiles from the loosest, each selecting the first that meets the
+  tier. Fixed RKC2 evaluates every (h, m) candidate of the workload's scale and
+  selects the passing one with the fewest scheduled dispatches. The selection
+  is therefore numerically valid. Only it is measured; `bench-accuracy`
+  reports the other candidates. When no candidate
   meets the tier, the workload is reported and nothing is measured or
   allocated for it: a quick run measures the remaining workloads and then
   fails, and a recording fails at once and publishes nothing.
-- Schedule: every timed trajectory submits the accuracy evaluation's exact
-  Euler schedule from t = 0 to 16, including the shortened steps that land on
-  checkpoints, so the mean dt is below the nominal dt. Compare per step, not
-  per simulated time, when relating it to continuous integration.
-- Trajectory: restore the frozen state into the simulation's current texture
-  (`glMemoryBarrier(ALL_BARRIER_BITS)`, `glCopyImageSubData` from a
-  benchmark-only immutable RG32F texture), then submit the schedule without
-  readbacks.
+- Schedule: every timed trajectory makes the accuracy evaluation's exact
+  integration calls from t = 0 to 16 through the checkpoints, omitting only
+  their readbacks and comparisons. Euler and fixed RKC2 take the tick-exact
+  step schedule, including the shortened steps that land on checkpoints
+  (fixed RKC2 keeps the degree and repacks for the shorter step), so the mean
+  step is below the nominal one. Compare per step, not per simulated time,
+  when relating it to continuous integration. Adaptive RKC2 calls its
+  controller once per checkpoint boundary, and runs it in every timed
+  trajectory; no recorded step sequence is replayed.
+- Trajectory: restore the frozen state into the simulation's current texture,
+  whichever RKC2 texture role that is (`glMemoryBarrier(ALL_BARRIER_BITS)`,
+  `glCopyImageSubData` from a benchmark-only immutable RG32F texture), call
+  `sim_invalidate_rkc2_after_state_replacement` so that no adaptive RHS cache,
+  reaction bounds or proposal survives, restart the clock at zero, then
+  integrate without readbacks. Each timed trajectory must reach t = 16 with
+  exactly the accuracy evaluation's work, or the benchmark fails rather than
+  count it.
 - Sample: `glFinish`; start the wall clock; timestamp; K queued trajectories,
   each with a timestamp after its restore and after its last step; `glFinish`;
   stop the wall clock; read the timestamps; check `glGetError`. Warmup
@@ -51,11 +65,17 @@ MCUPS benchmark was removed.
   recorded 2 s, 10 s and 5. Results are the median and MAD over samples. The
   MAD is within-run dispersion only: it does not capture variation between
   runs or drift within a session (`optimization_research.md`).
-- Counters describe one complete trajectory of the selection: accepted and
-  rejected steps, full-field RHS evaluations, and mean and maximum stages per
-  attempted step (Euler: steps, 0, steps, 1, 1).
-- Memory: each workload reports the production GPU memory (the integrator's two
-  RG32F state textures) and, separately, the benchmark-only reset texture.
+- Work describes one complete trajectory of the selection, in `RKC2_Work`
+  terms: accepted steps, rejected attempts, stages, full base and endpoint RHS
+  evaluations, direct stage and startup RHS differences, dispatches and
+  blocking scalar waits. An RHS equivalent is a full RHS or a direct
+  difference; stage 1 and reconstruction are pointwise and not counted. An
+  Euler step is one stage, RHS and dispatch; a fixed RKC2 step of degree m is
+  m RHS equivalents and m + 1 dispatches; adaptive counts are the
+  controller's own, rejected attempts and startup included.
+- Memory: each integrator runs on a simulation created with only its own
+  capability, and reports its explicit production textures and buffers
+  (`sim_storage_bytes`) and, separately, the benchmark-only reset texture.
 
 ### Metrics
 
@@ -64,15 +84,23 @@ MCUPS benchmark was removed.
 - GPU integration efficiency, `sim time/GPU s`: K * 16 / the summed
   integration intervals, each from the end of a restore to the end of its last
   step. It excludes the restores but includes any GPU idle time while waiting
-  for submission, so it is not pure shader time.
+  for submission, or for the host's adaptive decisions, so it is not pure
+  shader time.
 - Non-integration GPU duration: the GPU interval of a sample (first timestamp
   to last) minus its integration intervals: restores, barriers and gaps. The
   reported fraction is its share of the GPU interval, not of wall time.
-- MCUPS on either time base are diagnostics. For Euler, RHS MCUPS equals MCUPS.
+- MCUPS (accepted steps) and RHS MCUPS (RHS equivalents) on either time base
+  are diagnostics, not numerical efficiency: an RKC2 stage costs a different
+  amount from an Euler step. For Euler they are equal.
 
 The two efficiencies answer different questions: practical throughput of this
 benchmark loop versus the integration work alone. Neither is primary in
 general; `optimization.md` chooses between them by objective.
+
+Euler and fixed RKC2 submit asynchronously and queue whole trajectories, as
+before. Adaptive RKC2 blocks on one decision record per evaluation, so its
+trajectories cannot queue ahead; that latency is part of its cost and is in
+both efficiencies. Do not synchronize the other integrators to resemble it.
 
 Restoration overhead: each trajectory pays one full-field copy, measured at
 1.6 us at 256^2, about 16 us at 1024^2 and 175-211 us at 4K, about the cost of
@@ -105,9 +133,13 @@ texture updates including blit destinations, which is how it implements the
 copy, and radeonsi synchronizes its copies itself. The reset texture's creation
 (`TextureSubImage2D`, then a copy) involves only API commands.
 
-The copy into the current texture is bit-exact on radeonsi. Timed runs never
-read the restored state back, so the benchmark would not detect a broken copy
-on another driver: validate it there first (see New GPU or driver). A
+The copy into the current texture is bit-exact on radeonsi, including into
+every RKC2 texture role after rotation and after adaptive acceptances and
+rejections; restored trajectories reproduced the work and final state of an
+uploaded one bit for bit (Phase 4). Timed runs never read the restored state
+back, and a broken copy need not change the work, so the benchmark would not
+reliably detect one on another driver: validate it there first (see New GPU
+or driver). A
 compute-shader copy guarded only by `SHADER_IMAGE_ACCESS` and `TEXTURE_FETCH`
 barriers would be fully specified; it was bit-exact too, but 20% faster at
 256^2 and 9% slower at 4K, so it was not adopted without evidence of a driver
@@ -115,8 +147,9 @@ problem.
 
 ## Quick, recorded and scratch measurements
 
-- Quick, `just bench rds [workloads] [--tier t]`: quick sampling, any tree
-  state, selected workloads; compares with history and records nothing.
+- Quick, `just bench rds [workloads] [--tier t] [--integrator i]`: quick
+  sampling, any tree state, selected workloads; compares Euler with history
+  and records nothing.
 - Recorded, `just bench-record rds [--tier t]`: recorded sampling of all six
   workloads, published to `benchmarks/history/rds_gpu_history.csv`. Recording
   and publishing require user approval.
@@ -137,7 +170,8 @@ problem.
   publication. The labels are written as given and are not verified Git
   identities. Write scratch batches outside the history file, preferably
   outside the repository, and never publish them: they are not definitive
-  records.
+  records. Recorded mode measures Euler only; for RKC2 at recorded length,
+  build a scratch copy whose quick mode uses the recorded policy.
 
 ## Recording and history
 
@@ -180,9 +214,11 @@ problem.
 - A reported change combines the code change with any drift in conditions
   since the record; it does not show that conditions are unchanged.
   `optimization.md` describes same-session reference runs.
-- Comparing different integrators or timesteps on one workload needs the same
-  columns except integrator and timestep, with both rows meeting the tier.
-  Nothing implements this yet.
+- History records Euler only. Its `dt` column cannot identify a fixed RKC2
+  degree or an adaptive tolerance profile, so `--record` refuses RKC2 rather
+  than serialize a misleading row; compare integrators within one
+  `just bench rds --integrator all` session instead, whose summary divides by
+  that session's Euler rate.
 - Increment `PROTOCOL_VERSION` (`main.odin`) when the methodology changes in a
   way that invalidates comparisons, as listed there, not when an integrator's
   implementation changes.
@@ -192,10 +228,11 @@ problem.
 Results on one GPU and driver establish nothing about another. On
 substantially different hardware, such as the planned NVIDIA GPU:
 
-1. Validate before measuring: `just test rds_gpu`, and `just bench-accuracy rds`
-   at standard and strict against the existing caches, and a temporary check
-   that the restore copy is bit-exact on the new driver. Investigate failures;
-   do not relax tiers or tests.
+1. Validate before measuring: `just test rds_gpu`, and
+   `just bench-accuracy rds --integrator all` at standard and strict against
+   the existing caches, and a temporary check that the restore copy is
+   bit-exact on the new driver, into every RKC2 texture role. Investigate
+   failures; do not relax tiers or tests.
 2. Keep the frozen initial states and FP64 references. They serve unchanged on
    any GPU, and `bench-prepare` and `bench-reference` only validate them;
    `--replace` would change the problem.

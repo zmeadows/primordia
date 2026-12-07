@@ -37,9 +37,10 @@ The class decides what to compare and how to validate:
   step counts for numerical efficiency. Where a controlled comparison at a
   fixed timestep is needed, measure both binaries temporarily with that
   timestep as the only candidate; do not add a permanent second configuration.
-- The benchmark measures only forward Euler, and history does not yet compare
-  integrators (`benchmarking.md`), so a new integrator needs benchmark support,
-  agreed with the user.
+- The benchmark measures Euler, fixed RKC2 and adaptive RKC2
+  (`--integrator`), but history records only Euler (`benchmarking.md`).
+  Compare RKC2 changes with same-session reference runs, and a new integrator
+  needs benchmark support, agreed with the user.
 
 ## 2. References and drift
 

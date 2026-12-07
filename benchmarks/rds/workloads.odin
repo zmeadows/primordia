@@ -53,9 +53,13 @@ workload_coefficients :: proc(workload: Workload) -> (D_A, D_B, f, k: f32) {
 }
 
 // Creates the production GPU simulation of a workload in the trivial state
-// A = 1, B = 0, for the caller to replace. Fails unless the simulation
-// represents the workload's dimensions and canonical coefficients exactly.
-workload_gpu_sim_create :: proc(workload: Workload) -> rds_gpu.Reaction_Diffusion_Sim {
+// A = 1, B = 0, for the caller to replace, with the resources of the RKC2
+// capability. Fails unless the simulation represents the workload's
+// dimensions and canonical coefficients exactly.
+workload_gpu_sim_create :: proc(
+	workload: Workload,
+	rkc2_capability := rds_gpu.RKC2_Capability.None,
+) -> rds_gpu.Reaction_Diffusion_Sim {
 	name := workload_name(workload)
 
 	settings := rds.Reaction_Diffusion_Settings {
@@ -68,7 +72,7 @@ workload_gpu_sim_create :: proc(workload: Workload) -> rds_gpu.Reaction_Diffusio
 			slice.fill(B, 0)
 		},
 	}
-	sim, created := rds_gpu.sim_create(settings)
+	sim, created := rds_gpu.sim_create(settings, rkc2_capability)
 	if !created do fatal("Could not create the %s GPU simulation", name)
 
 	// The shared model derives these; the workload must not change with it.
