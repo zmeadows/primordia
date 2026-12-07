@@ -188,12 +188,15 @@ accuracy_evaluator_destroy :: proc(evaluator: ^Accuracy_Evaluator) {
 }
 
 // A trajectory that produces a nonfinite concentration or metric is
-// numerically invalid: evaluation stops there, and errors holds only the
-// preceding checkpoints. A finite but inaccurate trajectory is valid.
+// numerically invalid: evaluation stops at that checkpoint, after executing
+// the steps that reach it, and errors holds only the preceding checkpoints. A
+// finite but inaccurate trajectory is valid and reaches the horizon.
 Euler_Evaluation :: struct {
-	schedule: Euler_Schedule,
-	errors:   [len(COMPARISON_CHECKPOINTS)]Concentration_Error, // against the reference at each checkpoint
-	invalid:  string, // why the trajectory is numerically invalid, or empty
+	schedule:       Euler_Schedule, // planned
+	executed_steps: int, // steps submitted before evaluation stopped; schedule.steps when valid
+	compared:       int, // leading checkpoints compared; all of them when valid
+	errors:         [len(COMPARISON_CHECKPOINTS)]Concentration_Error, // against the reference, at the compared checkpoints
+	invalid:        string, // why the trajectory is numerically invalid, or empty
 }
 
 // Integrates the schedule of the nominal timestep from the frozen initial state
@@ -210,6 +213,8 @@ evaluate_euler :: proc(evaluator: ^Accuracy_Evaluator, dt: f32) -> (evaluation: 
 
 	for t, c in COMPARISON_CHECKPOINTS {
 		euler_integrate_interval(sim, evaluation.schedule, c)
+		interval := evaluation.schedule.intervals[c]
+		evaluation.executed_steps += interval.full_steps + (1 if interval.final_dt > 0 else 0)
 
 		if !rds_gpu.sim_read_state(sim, evaluator.A, evaluator.B) do fatal("Could not read the %s state at t = %v", name, t)
 		for i in 0 ..< len(evaluator.A) {
@@ -223,15 +228,17 @@ evaluate_euler :: proc(evaluator: ^Accuracy_Evaluator, dt: f32) -> (evaluation: 
 			evaluation.invalid = fmt.tprintf("t = %v, %s", t, problem)
 			break
 		}
+		evaluation.compared += 1
 	}
 
 	if err := gl.GetError(); err != gl.NO_ERROR do fatal("OpenGL error %#x while evaluating %s", err, name)
 	return
 }
 
-// The largest max and RMS errors of each field across the evaluated checkpoints.
+// The largest max and RMS errors of each field across the compared checkpoints.
 worst_errors :: proc(evaluation: Euler_Evaluation) -> (worst: Concentration_Error) {
-	for error in evaluation.errors {
+	for error, c in evaluation.errors {
+		if c >= evaluation.compared do break
 		worst.A = {max(worst.A.max, error.A.max), max(worst.A.rms, error.A.rms)}
 		worst.B = {max(worst.B.max, error.B.max), max(worst.B.rms, error.B.rms)}
 	}

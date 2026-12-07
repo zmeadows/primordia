@@ -52,44 +52,72 @@ SAMPLING_POLICIES :: [Performance_Mode]Sampling_Policy {
 	.Recorded = {warmup_seconds = 2, target_timed_seconds = 10, target_sample_seconds = 0.1, min_samples = 5},
 }
 
-// The work of one fixed-horizon trajectory. Forward Euler accepts every step,
-// takes one stage per step and evaluates the full-field right-hand side once
-// per stage; adaptive and multistage integrators distinguish these counts.
+// The work of one complete fixed-horizon trajectory. Forward Euler accepts
+// every step, takes one stage per step and evaluates the full-field right-hand
+// side once per stage; adaptive and multistage integrators distinguish these
+// counts and must count the work of rejected steps.
 Integration_Counters :: struct {
 	accepted_steps:  int,
 	rejected_steps:  int,
 	rhs_evaluations: int, // full-field evaluations, including those of rejected steps
-	max_stages:      int, // per attempted step
+	mean_stages:     f64, // per attempted step
+	max_stages:      int,
 }
 
-euler_counters :: proc(schedule: Euler_Schedule) -> Integration_Counters {
-	return {accepted_steps = schedule.steps, rejected_steps = 0, rhs_evaluations = schedule.steps, max_stages = 1}
+// The counters of a trajectory that reached the horizon. Only the work of
+// valid evaluations is known to complete: an invalid one stops early, and its
+// evaluation records the steps executed before it stopped.
+euler_counters :: proc(evaluation: Euler_Evaluation) -> Maybe(Integration_Counters) {
+	if evaluation.invalid != "" do return nil
+	steps := evaluation.schedule.steps
+	return Integration_Counters {
+		accepted_steps = steps,
+		rejected_steps = 0,
+		rhs_evaluations = steps,
+		mean_stages = 1,
+		max_stages = 1,
+	}
 }
 
-// Timed seconds are sums over samples. Wall and GPU seconds include each
-// trajectory's restoration; GPU integration seconds exclude it. Elapsed seconds
-// also include the synchronization before each sample and query retrieval.
+// Timed durations are sums over samples (time_euler_sample defines their
+// boundaries). The GPU interval exceeds the GPU integration duration by the
+// non-integration GPU duration: the restorations and their barriers, and any
+// gaps between them and the integrations. Elapsed seconds also include the
+// completion of earlier work before each sample and query retrieval.
+//
 // Efficiencies are simulated time per second within each sample, summarized
-// over samples: wall time with restorations, GPU time without.
+// over samples. Wall-clock efficiency divides by wall time, which includes the
+// benchmark-only restorations; GPU integration efficiency divides by the GPU
+// integration duration, which excludes them. They answer different questions,
+// and wall-clock efficiency carries a fixed cost per trajectory that weighs
+// more on faster integrators.
 Performance_Measurement :: struct {
-	warmup_trajectories:       int,
-	warmup_seconds:            f64,
-	trajectories_per_sample:   int,
-	samples:                   int,
-	timed_wall_seconds:        f64,
-	timed_gpu_seconds:         f64,
-	timed_integration_seconds: f64, // GPU
-	sampling_seconds:          f64,
-	wall_efficiency:           Summary,
-	gpu_efficiency:            Summary,
+	warmup_trajectories:           int,
+	warmup_seconds:                f64,
+	trajectories_per_sample:       int,
+	samples:                       int,
+	timed_wall_seconds:            f64,
+	timed_gpu_interval_seconds:    f64,
+	timed_gpu_integration_seconds: f64,
+	sampling_seconds:              f64,
+	wall_efficiency:               Summary,
+	gpu_integration_efficiency:    Summary,
 }
 
+non_integration_gpu_fraction :: proc(measurement: Performance_Measurement) -> f64 {
+	return 1 - measurement.timed_gpu_integration_seconds / measurement.timed_gpu_interval_seconds
+}
+
+// The nominal timestep is candidate's; the evaluation holds the planned
+// schedule, the work executed and the errors at each compared checkpoint.
+// Counters and measurement exist only for numerically valid trajectories,
+// which reach the horizon.
 Euler_Configuration :: struct {
 	candidate:   int, // index into EULER_DT_MULTIPLES
 	evaluation:  Euler_Evaluation, // owns a nonempty invalid description
 	meets_tier:  bool,
-	counters:    Integration_Counters,
-	measurement: Maybe(Performance_Measurement), // nil when numerically invalid
+	counters:    Maybe(Integration_Counters),
+	measurement: Maybe(Performance_Measurement),
 }
 
 // The selected configuration is the largest tested timestep that meets the
@@ -136,9 +164,15 @@ MAX_SAMPLE_GROWTH :: 16.0
 // restorations and the schedules with their uniform updates, bindings and
 // barriers, and waiting once for completion. Timestamps are recorded when all
 // previous commands have completed (OpenGL 4.6 section 4.3): the GPU interval
-// runs from before the first restoration to the end of the last trajectory, and
-// the integration intervals exclude the restorations. Both include any GPU
-// idle time while waiting for submission, so they are not pure shader time.
+// runs from before the first restoration to the end of the last integration,
+// and each integration interval from the end of its restoration to the end of
+// its last step. Both include any GPU idle time while waiting for submission,
+// so they are not pure shader time.
+//
+// GL calls here fail only when preconditions are violated. As in the
+// simulation, debug builds report such errors at the failing call through the
+// binding's wrappers, which also clear them; release builds detect them after
+// the sample, outside the timed interval.
 time_euler_sample :: proc(
 	sim: ^rds_gpu.Reaction_Diffusion_Sim,
 	reset_texture: u32,
@@ -146,7 +180,7 @@ time_euler_sample :: proc(
 	schedule: Euler_Schedule,
 	count: int,
 ) -> (
-	wall_seconds, gpu_seconds, integration_seconds: f64,
+	wall_seconds, gpu_interval_seconds, gpu_integration_seconds: f64,
 ) {
 	W, H := i32(sim.width_logical), i32(sim.height_logical)
 	gl.Finish()
@@ -175,6 +209,8 @@ time_euler_sample :: proc(
 	gl.Finish()
 	wall := time.tick_since(start)
 
+	if err := gl.GetError(); err != gl.NO_ERROR do fatal("OpenGL error %#x while measuring performance", err)
+
 	// Every query is complete after Finish; QUERY_RESULT would otherwise wait.
 	first, last, integration_ns: u64
 	gl.GetQueryObjectui64v(timestamps[0], gl.QUERY_RESULT, &first)
@@ -183,14 +219,14 @@ time_euler_sample :: proc(
 		begin, end: u64
 		gl.GetQueryObjectui64v(timestamps[1 + 2 * k], gl.QUERY_RESULT, &begin)
 		gl.GetQueryObjectui64v(timestamps[2 + 2 * k], gl.QUERY_RESULT, &end)
-		if begin < last || end <= begin do fatal("Invalid GPU timestamps: %d, %d after %d", begin, end, last)
+		if begin < last || end <= begin do fatal("Invalid GPU timestamps: %d and %d after %d", begin, end, last)
 		integration_ns += end - begin
 		last = end
 	}
 
 	wall_seconds = time.duration_seconds(wall)
-	gpu_seconds = f64(last - first) * 1e-9
-	integration_seconds = f64(integration_ns) * 1e-9
+	gpu_interval_seconds = f64(last - first) * 1e-9
+	gpu_integration_seconds = f64(integration_ns) * 1e-9
 	if !(wall_seconds > 0) do fatal("Invalid wall-clock sample duration: %v s", wall_seconds)
 	return
 }
@@ -221,14 +257,14 @@ measure_euler :: proc(
 
 	wall_efficiency := make([dynamic]f64, 0, 128)
 	defer delete(wall_efficiency)
-	gpu_efficiency := make([dynamic]f64, 0, 128)
-	defer delete(gpu_efficiency)
+	gpu_integration_efficiency := make([dynamic]f64, 0, 128)
+	defer delete(gpu_integration_efficiency)
 
 	// Ratios of each sample's work and time, not means of trajectory rates.
 	simulated_time := f64(count) * COMPARISON_HORIZON
 	sampling_start := time.tick_now()
 	for measurement.timed_wall_seconds < policy.target_timed_seconds || len(wall_efficiency) < policy.min_samples {
-		wall_seconds, gpu_seconds, integration_seconds := time_euler_sample(
+		wall_seconds, gpu_interval_seconds, gpu_integration_seconds := time_euler_sample(
 			sim,
 			reset_texture,
 			timestamps,
@@ -236,22 +272,20 @@ measure_euler :: proc(
 			count,
 		)
 		append(&wall_efficiency, simulated_time / wall_seconds)
-		append(&gpu_efficiency, simulated_time / integration_seconds)
+		append(&gpu_integration_efficiency, simulated_time / gpu_integration_seconds)
 		measurement.timed_wall_seconds += wall_seconds
-		measurement.timed_gpu_seconds += gpu_seconds
-		measurement.timed_integration_seconds += integration_seconds
+		measurement.timed_gpu_interval_seconds += gpu_interval_seconds
+		measurement.timed_gpu_integration_seconds += gpu_integration_seconds
 	}
 	measurement.sampling_seconds = time.duration_seconds(time.tick_since(sampling_start))
 	measurement.samples = len(wall_efficiency)
-
-	if err := gl.GetError(); err != gl.NO_ERROR do fatal("OpenGL error %#x while measuring performance", err)
 
 	summarize :: proc(xs: []f64) -> Summary {
 		median := cmn.median_in_place(xs)
 		return {median, cmn.mad_in_place(xs, median)}
 	}
 	measurement.wall_efficiency = summarize(wall_efficiency[:])
-	measurement.gpu_efficiency = summarize(gpu_efficiency[:])
+	measurement.gpu_integration_efficiency = summarize(gpu_integration_efficiency[:])
 	return
 }
 
@@ -272,7 +306,7 @@ measure_configuration :: proc(
 		candidate  = candidate,
 		evaluation = evaluation,
 		meets_tier = meets_tier(evaluation, tier),
-		counters   = euler_counters(evaluation.schedule),
+		counters   = euler_counters(evaluation),
 	}
 	if evaluation.invalid != "" {
 		configuration.evaluation.invalid = strings.clone(evaluation.invalid)
@@ -328,14 +362,18 @@ measure_workload :: proc(
 	if !rds_gpu.sim_write_state(sim, evaluator.initial_state.A, evaluator.initial_state.B) {
 		fatal("Could not upload the %s initial state", name)
 	}
+	// Allocation can fail at run time. As in the simulation, these calls bypass
+	// the binding's debug wrappers, which would consume their errors first.
 	reset_texture: u32
-	gl.CreateTextures(gl.TEXTURE_2D, 1, &reset_texture)
+	gl.impl_CreateTextures(gl.TEXTURE_2D, 1, &reset_texture)
 	defer gl.DeleteTextures(1, &reset_texture)
 	W, H := i32(workload.width), i32(workload.height)
-	gl.TextureStorage2D(reset_texture, 1, gl.RG32F, W, H)
+	gl.impl_TextureStorage2D(reset_texture, 1, gl.RG32F, W, H)
 	current := rds_gpu.sim_current_texture(sim)
-	gl.CopyImageSubData(current, gl.TEXTURE_2D, 0, 0, 0, 0, reset_texture, gl.TEXTURE_2D, 0, 0, 0, 0, W, H, 1)
-	if err := gl.GetError(); err != gl.NO_ERROR do fatal("OpenGL error %#x while preparing the %s reset texture", err, name)
+	gl.impl_CopyImageSubData(current, gl.TEXTURE_2D, 0, 0, 0, 0, reset_texture, gl.TEXTURE_2D, 0, 0, 0, 0, W, H, 1)
+	if err := gl.impl_GetError(); err != gl.NO_ERROR {
+		fatal("OpenGL error %#x while preparing the %s reset texture", err, name)
+	}
 
 	policies := SAMPLING_POLICIES
 	policy := policies[mode]
@@ -417,12 +455,13 @@ measure_performance :: proc(args: []string) {
 	}
 
 	counter_bits: i32
-	gl.GetQueryiv(gl.TIMESTAMP, gl.QUERY_COUNTER_BITS, &counter_bits)
+	gl.impl_GetQueryiv(gl.TIMESTAMP, gl.QUERY_COUNTER_BITS, &counter_bits)
 	if counter_bits == 0 do fatal("The OpenGL implementation has no TIMESTAMP timer")
 	timestamps := make([]u32, 1 + 2 * MAX_QUEUED_TRAJECTORIES)
 	defer delete(timestamps)
-	gl.CreateQueries(gl.TIMESTAMP, i32(len(timestamps)), raw_data(timestamps))
+	gl.impl_CreateQueries(gl.TIMESTAMP, i32(len(timestamps)), raw_data(timestamps))
 	defer gl.DeleteQueries(i32(len(timestamps)), raw_data(timestamps))
+	if err := gl.impl_GetError(); err != gl.NO_ERROR do fatal("OpenGL error %#x while creating timestamp queries", err)
 
 	cpu := strings.trim_space(sysinfo.cpu_name())
 	build := fmt.aprintf(
@@ -461,9 +500,15 @@ measure_performance :: proc(args: []string) {
 		"Each trajectory restores the frozen state on the GPU and integrates it to t = %v.",
 		COMPARISON_HORIZON,
 	)
-	fmt.println("Rates are simulated time per second, median ± MAD over samples. Wall time includes the")
-	fmt.println("restorations and one synchronization per sample; GPU time is integration only, and")
-	fmt.println("restore is the restorations' share of the GPU interval. For Euler, RHS MCUPS equals MCUPS.")
+	fmt.printfln("Errors are the worst max and RMS of each field over the checkpoints t = %v;", COMPARISON_CHECKPOINTS)
+	fmt.println("ratio is the largest error / threshold. `just bench-accuracy rds` reports each checkpoint.")
+	fmt.println("Rates are simulated time per second, median ± MAD over samples of queued trajectories:")
+	fmt.println("  sim time/wall s  wall-clock time of each sample, including the benchmark-only GPU state")
+	fmt.println("                   restorations and one synchronization")
+	fmt.println("  sim time/GPU s   GPU integration duration from timestamps, excluding the restorations;")
+	fmt.println("                   it may include GPU idle time during submission, not only shader time")
+	fmt.println("  non-int GPU      share of the samples' GPU interval outside the integration intervals")
+	fmt.println("MCUPS use the same two time bases. For Euler, RHS MCUPS equals MCUPS and every step has one stage.")
 
 	results := make([dynamic]Workload_Performance)
 	defer {
@@ -480,7 +525,7 @@ measure_performance :: proc(args: []string) {
 		report_workload_performance(result)
 	}
 
-	fmt.printfln("\nSummary: wall-clock simulated time per second, median; %s tier", tier_names[tier])
+	fmt.printfln("\nSummary: sim time/wall s, median; %s tier", tier_names[tier])
 	fmt.printfln("  %-17s %-22s %-22s %s", "workload", "production (dt s^2)", "tuned (dt s^2)", "speedup")
 	for result in results {
 		format_rate :: proc(workload: Workload, configuration: Euler_Configuration) -> string {
@@ -554,7 +599,7 @@ report_workload_performance :: proc(result: Workload_Performance) {
 		"dt s^2",
 		"steps",
 		"mean dt",
-		"A max",
+		"worst A max",
 		"A rms",
 		"B max",
 		"B rms",
@@ -564,23 +609,24 @@ report_workload_performance :: proc(result: Workload_Performance) {
 	for configuration, i in configurations {
 		evaluation := configuration.evaluation
 		schedule := evaluation.schedule
-		if evaluation.invalid != "" {
+		counters, completed := configuration.counters.?
+		if !completed {
 			fmt.printfln(
-				"  %-18s %-7v %6d %-9.4g  numerically invalid, not measured: %s",
+				"  %-18s %-7v numerically invalid after %d of %d planned steps, not measured: %s",
 				labels[i],
 				multiples[configuration.candidate],
-				configuration.counters.accepted_steps,
-				euler_mean_dt(schedule),
+				evaluation.executed_steps,
+				schedule.steps,
 				evaluation.invalid,
 			)
 			continue
 		}
 		worst := worst_errors(evaluation)
 		fmt.printfln(
-			"  %-18s %-7v %6d %-9.4g  %.3e %.3e %.3e %.3e %6.3f  %s %s",
+			"  %-18s %-7v %6d %-9.4g  %.3e   %.3e %.3e %.3e %6.3f  %s %s",
 			labels[i],
 			multiples[configuration.candidate],
-			configuration.counters.accepted_steps,
+			counters.accepted_steps,
 			euler_mean_dt(schedule),
 			worst.A.max,
 			worst.A.rms,
@@ -594,13 +640,13 @@ report_workload_performance :: proc(result: Workload_Performance) {
 	if !found do fmt.printfln("  No tested timestep meets the %s tier; no tuned configuration is measured.", tier_names[result.tier])
 
 	fmt.printfln(
-		"  %-18s %-32s %-32s %10s %10s %7s  %-11s %7s %8s",
+		"  %-18s %-32s %-32s %11s %11s %11s  %-11s %7s %8s",
 		"",
-		"wall time/s",
-		"GPU time/s",
-		"wall MCUPS",
-		"GPU MCUPS",
-		"restore",
+		"sim time/wall s",
+		"sim time/GPU s",
+		"MCUPS/wall",
+		"MCUPS/GPU",
+		"non-int GPU",
 		"samples",
 		"timed s",
 		"elapsed s",
@@ -610,15 +656,15 @@ report_workload_performance :: proc(result: Workload_Performance) {
 		format_summary :: proc(s: Summary) -> string {
 			return fmt.tprintf("%11.2f ± %9.2f (%5.2f%%)", s.median, s.mad, 100 * s.mad / s.median)
 		}
-		steps := configuration.counters.accepted_steps
+		steps := configuration.counters.?.accepted_steps
 		fmt.printfln(
-			"  %-18s %-32s %-32s %10.0f %10.0f %6.2f%%  %-11s %7.2f %8.2f%s",
+			"  %-18s %-32s %-32s %11.0f %11.0f %10.2f%%  %-11s %7.2f %8.2f%s",
 			labels[i],
 			format_summary(measurement.wall_efficiency),
-			format_summary(measurement.gpu_efficiency),
+			format_summary(measurement.gpu_integration_efficiency),
 			mcups(workload, steps, measurement.wall_efficiency.median),
-			mcups(workload, steps, measurement.gpu_efficiency.median),
-			100 * (1 - measurement.timed_integration_seconds / measurement.timed_gpu_seconds),
+			mcups(workload, steps, measurement.gpu_integration_efficiency.median),
+			100 * non_integration_gpu_fraction(measurement),
 			fmt.tprintf("%d x %d", measurement.samples, measurement.trajectories_per_sample),
 			measurement.timed_wall_seconds,
 			measurement.sampling_seconds,
@@ -631,9 +677,9 @@ report_workload_performance :: proc(result: Workload_Performance) {
 		tuned := selected.measurement.?
 		if production_measured && result.production.meets_tier {
 			fmt.printfln(
-				"  speedup            tuned / production: wall %.3fx, GPU %.3fx",
+				"  speedup            tuned / production: sim time/wall s %.3fx, sim time/GPU s %.3fx",
 				tuned.wall_efficiency.median / production.wall_efficiency.median,
-				tuned.gpu_efficiency.median / production.gpu_efficiency.median,
+				tuned.gpu_integration_efficiency.median / production.gpu_integration_efficiency.median,
 			)
 		} else {
 			fmt.printfln("  speedup            none: production does not meet the %s tier", tier_names[result.tier])
