@@ -125,6 +125,7 @@ The agent may freely create and run temporary tests, scripts, diagnostic program
 - Do not sacrifice correctness for performance without explicit user approval of the tradeoff.
 - Compare performance using equivalent workloads, initial conditions, compiler options, and execution conditions. Distinguish measured results from predictions.
 - Use existing benchmark and profiling infrastructure. Temporary benchmarks and profiling experiments are permitted; do not add persistent benchmarking infrastructure speculatively.
+- When optimizing GPU integrator performance, follow `.agents/optimization.md`, use the measurement definitions and recording policy in `.agents/benchmarking.md`, and consult the relevant findings in `.agents/optimization_research.md`. Scale the workflow to the change.
 
 ## Dependencies and tooling
 
@@ -163,6 +164,7 @@ The agent may freely create and run temporary tests, scripts, diagnostic program
 - Use the existing test infrastructure: `tests/rds_cpu` holds the analytical validation of the CPU reference, and `tests/rds_gpu` compares the FP32 GPU solver against the FP64 CPU reference. Preserve both.
 - Preserve both established comparison modes: single-step comparisons from equivalent starting states to isolate integration errors, and multi-step comparisons of independently evolved states to measure accumulated numerical differences. Use equivalent model parameters, initial conditions, and timesteps, accounting for the precision difference. Do not require bitwise equality between different floating-point precisions or execution architectures.
 - The permanent-test approval policy applies regardless of existing TODOs suggesting additional tests. Do not weaken existing numerical checks or change their tolerances merely to obtain passing results.
+- For numerical integration research, or changes to integrators, timesteps, accuracy tiers or benchmark workloads, consult `.agents/benchmark_research.md` for the established findings on initial states, references and FP32 accuracy.
 
 ### Benchmarking and tooling
 

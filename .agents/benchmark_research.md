@@ -1,8 +1,10 @@
 # Benchmark research
 
-Exploratory findings for redesigning the RDS benchmark around accurate simulated
-time per wall-clock second (2026-12). Recommendations here are provisional and
-not an adopted specification. Hardware: i5-12600K, RX 6900 XT, Mesa 25.0.7.
+Findings behind the RDS benchmark's design around accurate simulated time per
+wall-clock second (2026-12): initial conditions, FP64 references, FP32 Euler
+accuracy and performance measurement. These are observations and the reasons
+for rejecting alternatives; the adopted methodology is in `benchmarking.md` and
+the source. Hardware: i5-12600K, RX 6900 XT, Mesa 25.0.7.
 
 ## Method
 
@@ -159,25 +161,23 @@ investigated dt met strict to T = 64 at s = 1 or 4.
 - t = 0.25 is unreachable for Euler at dt = 0.5 (s = 1), and its developed
   errors were tiny.
 
-## Provisional recommendations
+## Exploratory recommendations
 
-- Workload: the frozen t = 500 developed state above as the only IC class;
-  seeded and sharp variants measure seed transients rather than sustained
-  dynamics. Identify workloads by IC definition and a content hash of the
-  frozen FP32 state.
-- Horizon T = 16 with checkpoints t = 1, 4, 16; keep max and RMS per field.
-- Default target standard; strict optional, mainly measuring FP32
-  accumulation at high s; relaxed adds nothing for Euler.
-- Reference (superseded; see FP64 references below): RK4 at
-  h0 = min(1/4, 1/s^2) and h0/2 to T = 16, storing the h0/2 solution, not an
-  extrapolation. Accept when the raw difference at every
-  checkpoint is below the strict budget (1e-5 max, 1e-6 RMS); target strict
-  from the start, since it cost nothing extra here. Otherwise add h0/4,
-  require 3.5 <= p <= 5.5 and D1/15 within budget, and stop with an error
-  after four levels. Treat differences below about 1e-13 as roundoff without
-  an order check, and fail on nonfinite values.
-- T = 64 would quadruple the reference cost (about 110 min for the four 4K
-  workloads), and a third level would add about 64 min.
+The benchmark adopted these, except the reference policy:
+
+- The frozen t = 500 developed state as the only IC class, identified by IC
+  definition and a content hash; seeded and sharp variants measure seed
+  transients rather than sustained dynamics.
+- Horizon T = 16 with checkpoints t = 1, 4, 16, and max and RMS per field.
+  T = 64 would quadruple the reference cost (about 110 min for the four 4K
+  workloads).
+- Standard as the default tier; strict mainly measures FP32 accumulation at
+  high s; relaxed adds nothing for Euler.
+- The proposed reference policy (successive RK4 levels with an observed-order
+  check of 3.5 <= p <= 5.5 and a roundoff exemption near 1e-13) was replaced by
+  direct successive-solution acceptance at the strict budget, without order
+  checks or extrapolation (FP64 references below). An order requirement would
+  reject references already at the FP64 floor (RK4 reference convergence).
 
 ## FP64 references (2026-12)
 
@@ -259,6 +259,64 @@ checkpoints, max(A, B) max / RMS; RX 6900 XT, Mesa 25.0.7:
 - Step counts to T = 16 at the standard selection: 15 instead of 32 at s = 1
   and 217, 863, 3450 instead of 512, 2048, 8192 at s = 4, 8, 16 (2.1-2.4x
   fewer); strict at s = 1 needs 64.
+
+## Performance measurement design (2026-12)
+
+These experiments led to protocol 1's queued, GPU-restored trajectories. The
+quantitative results describe this GPU's clock management and need not hold
+elsewhere.
+
+### Continuous-trajectory batch benchmark (removed)
+
+The former `just bench rds` timed batches of production Euler steps on one
+continuous trajectory per grid, after 20,000 settling steps, and reported
+MCUPS. Its history was deleted with the protocol restart.
+
+- Restoring a fixed state with `sim_write_state` before every batch idled the
+  GPU during the upload. The shader clock then varied between about 1600 and
+  2600 MHz, and large-grid batches became bimodal and up to 11% slower.
+  Evolving one continuous trajectory gave 0.1% MAD. Desktop use during a run
+  also produced multi-percent outliers.
+- Throughput depends slightly on the state: it fell by 1-2% at 1024x1024 as
+  patterns developed from the seeds.
+- Batch length affects both metrics. Uncalibrated 16-step batches changed GPU
+  MCUPS by +4% on three large grids and by -31% on 1920x1080, plausibly through
+  clock changes during the sync gaps. Wall MCUPS rose 1-2% from 50 ms to
+  100 ms batches as the per-batch synchronization cost was amortized.
+- Pinning the process to one CPU with `taskset`, with or without `nice -10`,
+  left GPU MCUPS unchanged and lowered wall MCUPS by up to 3.5% at 256x256,
+  without reducing dispersion. The benchmark recipes set neither.
+
+### Fixed-horizon trajectories
+
+Measured with the desktop session running (sporadic 0-6% GPU busy when
+otherwise idle). A run during which another application started gave 256^2
+rates 1.5-2.5% above a repeat on the idle desktop.
+
+- Synchronizing after every trajectory (restore, `glFinish`, time one
+  trajectory) is distorted by clock management whenever trajectories are short.
+  At 256^2 and 1024^2 the GPU idled most of the time and the shader clock stayed
+  near 1560-1600 MHz instead of 2270-2570; GPU time per step rose 1.46-1.57x,
+  and with a host round trip of about 150-200 us per trajectory, wall rates were
+  2.0-6.1x below queued trajectories. At 4K s = 1 the idle gaps instead raised
+  the clock (about 2350 against 2246 MHz) and trajectories ran 4-6% faster on
+  the GPU than queued or continuous integration. At 4K s = 16 (0.4-1 s
+  trajectories) every method agreed within 1%.
+- Queued trajectories matched continuous integration per step within 3%.
+- Timestamp pairs and `TIME_ELAPSED` gave identical intervals (within 0.1 us).
+  Omitting queries changed wall time by under 0.5%. Integration ran at the same
+  speed with and without a preceding restore copy, within 2%.
+- Without restores the non-integration GPU fraction fell to 0.00-0.16%, so the
+  timestamps isolate the integration and the fraction is essentially the copy.
+  The barrier did not matter: all bits, the texture-update bit alone and no
+  barrier gave the same rates and bit-exact states. At 4K the copy reads and
+  writes about 760 GB/s, so a different copy mechanism is unlikely to remove
+  much of it. Wall time per 100 ms sample was 1-2% above the GPU interval.
+- Per-sample rates were unimodal, within -2.8% and +2.2% of the median, with
+  0.02-0.54% MAD; GPU-resident restoration removed the batch benchmark's
+  bimodality. Quick and recorded medians, and repeated recorded runs, agreed
+  within 0.5%. During sampling the shader clock held near 2570 MHz at 256^2,
+  2265 at 1024^2 and 2222 at 4K.
 
 ## Open questions
 

@@ -23,7 +23,8 @@ results.
   It can run with local changes.
 - `just bench-record rds` measures the whole suite with longer sampling, in about
   three minutes, and appends it to
-  [history/rds_gpu_history.csv](history/rds_gpu_history.csv).
+  [history/rds_gpu_history.csv](history/rds_gpu_history.csv). It is the only
+  command that publishes history.
 
 Name workloads, e.g. `just bench rds 3840x2160_s16`, to select them in every
 command but `bench-record`. `bench-accuracy`, `bench` and `bench-record` take
@@ -61,16 +62,20 @@ measuring.
 ## History
 
 `bench-record` builds with the standard release flags, requires a clean Git
-worktree apart from the history file, and publishes the session only if every
-workload succeeds and HEAD and the worktree are unchanged afterwards. It writes
-one row per distinct production or tuned configuration; a timestep in both
-roles is one `production+tuned` row, and a workload without a tuned row had no
-timestep meeting the tier. Empty fields are unavailable, never zero. The schema
-is documented in [rds/history.odin](rds/history.odin).
+worktree apart from the history file, records HEAD and the first tag pointing at
+it, and publishes the session only if every workload succeeds and HEAD and the
+worktree are unchanged afterwards. It writes one row per distinct production or
+tuned configuration; a timestep in both roles is one `production+tuned` row, and
+a workload without a tuned row had no timestep meeting the tier. Empty fields
+are unavailable, never zero. The schema is documented in
+[rds/history.odin](rds/history.odin).
 
 `bench` and `bench-record` compare each configuration with its most recent
 comparable record. Records are comparable when their protocol, workload,
 initial state, reference, tier, integrator and timestep, GPU, driver, CPU, Odin
-build and sample length all match, so updating Mesa, LLVM or the kernel starts a
-new baseline. Increment `PROTOCOL_VERSION` in [rds/main.odin](rds/main.odin)
-when the measurement methodology changes, not when the integrator does.
+version, build flags and sample length all match, so updating Mesa, LLVM or the
+kernel starts a new baseline. A comparison includes any change in measurement
+conditions since the record. Increment `PROTOCOL_VERSION` in
+[rds/main.odin](rds/main.odin) when the measurement methodology changes, not
+when the integrator does. Methodology and recording policy are detailed in
+[.agents/benchmarking.md](../.agents/benchmarking.md).

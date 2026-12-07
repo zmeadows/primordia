@@ -1,141 +1,205 @@
 # Benchmarking
 
-Hardware for all findings: RX 6900 XT, Mesa 25.0.7 radeonsi, i5-12600K, with
-automatic DPM (`power_dpm_force_performance_level` = auto).
+Authoritative methodology and recording policy for the RDS GPU benchmark
+(`benchmarks/rds`, protocol 1). The source (`performance.odin`, `history.odin`,
+`main.odin`) is authoritative for details. The experiments behind these choices
+are in `benchmark_research.md`; the optimization workflow that uses them is in
+`optimization.md`; user-facing commands are in `benchmarks/README.md`.
 
-## Final methodology (protocol 1)
+Measured figures below are from an RX 6900 XT with Mesa 25.0.7 radeonsi and an
+i5-12600K, with automatic DPM (`power_dpm_force_performance_level` = auto).
 
-`just bench rds` and `just bench-record rds` (`performance.odin`) are the only
-GPU performance measurement; the source is authoritative for details. Protocol
-1 restarted the numbering when the continuous-trajectory MCUPS benchmark was
-removed (see Historical findings).
+## Protocol 1
 
+`just bench rds` and `just bench-record rds` are the only GPU performance
+measurement. Protocol 1 restarted the numbering when the continuous-trajectory
+MCUPS benchmark was removed.
+
+- Problem identity: each of the six workloads (`workloads.odin`) starts from a
+  frozen FP32 developed state and is compared with a cached FP64 RK4 reference,
+  both identified by SHA-256 content digest. Benchmarks validate the caches on
+  every run and never regenerate them. A state regenerated with different
+  content, as on another GPU, is a different initial-value problem, and
+  replacing a state requires replacing its reference.
+- Accuracy constraint: max and RMS error per field at t = 1, 4 and 16 against
+  the reference; tiers and timestep candidates are in `accuracy.odin`, standard
+  by default. A trajectory with a nonfinite concentration or metric is
+  numerically invalid and stops at that checkpoint; a finite trajectory above a
+  threshold is an accuracy failure.
 - Configurations: per workload and tier, the production timestep and the
-  largest candidate meeting the tier, both evaluated afresh by the accuracy
-  search; identical configurations are measured once. Only numerically valid
-  evaluations are measured; a failing production timestep is measured for
-  diagnosis and excluded from speedups.
+  largest candidate meeting the tier (tuned), both evaluated afresh by the
+  accuracy search on every run; a timestep in both roles is measured once. Only
+  numerically valid configurations are measured. A production timestep that
+  fails the tier is measured for diagnosis and excluded from speedups; a
+  workload with no passing candidate has no tuned configuration.
+- Schedule: every timed trajectory submits the accuracy evaluation's exact
+  Euler schedule from t = 0 to 16, including the shortened steps that land on
+  checkpoints, so the mean dt is below the nominal dt. Compare per step, not
+  per simulated time, when relating it to continuous integration.
 - Trajectory: restore the frozen state into the simulation's current texture
   (`glMemoryBarrier(ALL_BARRIER_BITS)`, `glCopyImageSubData` from a
-  benchmark-only immutable RG32F texture), then submit the accuracy
-  evaluation's exact Euler schedule from t = 0 to 16, without readbacks.
-- Sample: `glFinish`; start the wall clock; timestamp; K trajectories, each
-  with a timestamp after its restore and after its last step; `glFinish`; stop
-  the wall clock; read the timestamps; check `glGetError`. K is calibrated
-  during warmup toward 100 ms of wall time (1 for longer trajectories, at most
-  4096) and then fixed.
-- Metrics per sample, median and MAD over samples: wall-clock efficiency
-  K * 16 / wall time, which includes the K restores and one synchronization;
-  GPU integration efficiency K * 16 / summed integration intervals. The
-  non-integration GPU fraction is the rest of the GPU interval (restores,
-  barriers, gaps), not a share of wall time. The two efficiencies answer
-  different questions: practical throughput of this benchmark loop versus the
-  integration work alone, and the latter may include GPU idle time during
-  submission.
-- Fixed-overhead bias: each trajectory pays one full-field copy (measured
-  1.6 us at 256^2, about 16 us at 1024^2, 175-211 us at 4K), the cost of about
-  one Euler step. Its share of the GPU interval, the non-integration fraction,
-  grows as integrators get faster: 5.6% and 10.7% for tuned Euler at 256^2 and
-  4K s = 1, under 1% at s >= 4, and, for example, about 19% at 4K s = 1 for an
-  integrator twice as fast as tuned Euler. Wall time exceeds the GPU interval
-  by only 1-2% per sample, so its share of wall time is similar. Compare
-  faster integrators on GPU integration efficiency as well.
-- Warmup and sampling: quick 0.5 s warmup, at least 2 s timed wall time and 3
-  samples; recorded 2 s, 10 s and 5. Quick results compare with recorded
-  history because the two differ only in duration (see findings).
-- Counters exist only for valid evaluations, which complete the horizon:
-  accepted and rejected steps, full-field RHS evaluations, mean and maximum
+  benchmark-only immutable RG32F texture), then submit the schedule without
+  readbacks.
+- Sample: `glFinish`; start the wall clock; timestamp; K queued trajectories,
+  each with a timestamp after its restore and after its last step; `glFinish`;
+  stop the wall clock; read the timestamps; check `glGetError`. Warmup
+  calibrates K toward 100 ms of wall time (1 for longer trajectories, at most
+  4096), then K is fixed.
+- Warmup and sampling: quick 0.5 s warmup, at least 2 s timed and 3 samples;
+  recorded 2 s, 10 s and 5. Results are the median and MAD over samples. The
+  MAD is within-run dispersion only: it does not capture variation between
+  runs or drift within a session (`optimization_research.md`).
+- Counters exist only for valid configurations, which complete the horizon:
+  accepted and rejected steps, full-field RHS evaluations, and mean and maximum
   stages per attempted step (Euler: steps, 0, steps, 1, 1). An invalid
-  evaluation records the steps executed before it stopped, the checkpoints
-  compared and the failure.
-- Errors: preparation calls that can fail at run time (reset texture, query
-  creation) use `gl.impl_*` with an immediate `impl_GetError` check, as the
-  simulation does, because the binding's debug wrappers (`GL_DEBUG`, on with
-  `-debug`) clear errors after every call. Calls in the timed loop use the
-  wrappers: release builds detect their errors after each sample; debug builds
-  print them at the failing call and continue, so the post-sample check cannot
-  see them. Such builds are reported as diagnostic, never compare with history,
-  and `--record` refuses them. The profile recipe defines `GL_DEBUG=false`.
-- Synchronization of the restore copy is not fully specified. OpenGL 4.6
-  section 7.13.2 synchronizes API commands with each other implicitly but not
-  shader image stores, and no barrier bit lists `CopyImageSubData`;
-  `TEXTURE_UPDATE_BARRIER_BIT` lists `CopyTex*`, and `ALL_BARRIER_BITS` covers
-  only the listed operations. Mesa 25.0.7 maps `TEXTURE_UPDATE_BARRIER_BIT` to
-  texture updates including blit destinations, which is how it implements the
-  copy, and radeonsi synchronizes its copies itself. The reset texture's
-  creation (`TextureSubImage2D`, then a copy) involves only API commands. The
-  copy into the current texture is bit-exact on radeonsi; validate it on
-  NVIDIA before trusting other drivers. A compute-shader copy guarded only by
-  `SHADER_IMAGE_ACCESS` and `TEXTURE_FETCH` barriers would be fully specified;
-  it was bit-exact too, but 20% faster at 256^2 and 9% slower at 4K, so it was
-  not adopted without evidence of a driver problem.
+  configuration reports the steps executed before it stopped and the failure.
+- Memory: each workload reports the production GPU memory (the integrator's two
+  RG32F state textures) and, separately, the benchmark-only reset texture.
 
-## Recording and publication
+### Metrics
 
-- Just 1.40 could leave sampling running after SIGTERM to the launcher alone.
-  Publishing in a subsequent recipe prevents that interrupted invocation from
-  updating history even if the child finishes (`1c11cea`).
+- Wall-clock efficiency, `sim time/wall s`: K * 16 / wall time per sample. It
+  includes submission, the K benchmark-only restores and one synchronization.
+- GPU integration efficiency, `sim time/GPU s`: K * 16 / the summed
+  integration intervals, each from the end of a restore to the end of its last
+  step. It excludes the restores but includes any GPU idle time while waiting
+  for submission, so it is not pure shader time.
+- Non-integration GPU duration: the GPU interval of a sample (first timestamp
+  to last) minus its integration intervals: restores, barriers and gaps. The
+  reported fraction is its share of the GPU interval, not of wall time.
+- MCUPS on either time base are diagnostics. For Euler, RHS MCUPS equals MCUPS.
+
+The two efficiencies answer different questions: practical throughput of this
+benchmark loop versus the integration work alone. Neither is primary in
+general; `optimization.md` chooses between them by objective.
+
+Restoration overhead: each trajectory pays one full-field copy, measured at
+1.6 us at 256^2, about 16 us at 1024^2 and 175-211 us at 4K, about the cost of
+one Euler step. Its share grows as integrators get faster: 5.6% and 10.7% of
+the GPU interval for tuned Euler at 256^2 and 4K s = 1, under 1% at s >= 4,
+and, for example, about 19% at 4K s = 1 for an integrator twice as fast as
+tuned Euler. Wall time exceeded the GPU interval by only 1-2% per sample, so
+the share of wall time is similar. Compare faster integrators on GPU
+integration efficiency as well.
+
+### GL errors and debug builds
+
+Preparation calls that can fail at run time (reset texture, query creation)
+use `gl.impl_*` with an immediate `impl_GetError` check, as the simulation
+does, because the binding's debug wrappers (`GL_DEBUG`, on with `-debug`) clear
+errors after every call. Calls in the timed loop use the wrappers: release
+builds detect their errors after each sample; debug builds print them at the
+failing call and continue, so the post-sample check cannot see them. Such
+builds are reported as diagnostic, never compare with history, and `--record`
+refuses them. The profile recipe defines `GL_DEBUG=false`.
+
+### Restore-copy synchronization (portability)
+
+Synchronization of the restore copy is not fully specified. OpenGL 4.6
+section 7.13.2 synchronizes API commands with each other implicitly but not
+shader image stores, and no barrier bit lists `CopyImageSubData`;
+`TEXTURE_UPDATE_BARRIER_BIT` lists `CopyTex*`, and `ALL_BARRIER_BITS` covers
+only the listed operations. Mesa 25.0.7 maps `TEXTURE_UPDATE_BARRIER_BIT` to
+texture updates including blit destinations, which is how it implements the
+copy, and radeonsi synchronizes its copies itself. The reset texture's creation
+(`TextureSubImage2D`, then a copy) involves only API commands.
+
+The copy into the current texture is bit-exact on radeonsi. Timed runs never
+read the restored state back, so the benchmark would not detect a broken copy
+on another driver: validate it there first (see New GPU or driver). A
+compute-shader copy guarded only by `SHADER_IMAGE_ACCESS` and `TEXTURE_FETCH`
+barriers would be fully specified; it was bit-exact too, but 20% faster at
+256^2 and 9% slower at 4K, so it was not adopted without evidence of a driver
+problem.
+
+## Quick, recorded and scratch measurements
+
+- Quick, `just bench rds [workloads] [--tier t]`: quick sampling, any tree
+  state, selected workloads; compares with history and records nothing.
+- Recorded, `just bench-record rds [--tier t]`: recorded sampling of all six
+  workloads, published to `benchmarks/history/rds_gpu_history.csv`. Recording
+  and publishing require user approval.
+- Scratch recorded-length, for experiments: run a benchmark binary built with
+  the justfile's common and release flags (`optimization.md`) directly, from
+  the repository root:
+
+  ```sh
+  build/benchmarks/rds-variant --record <scratch.csv> <commit-label> <tag-label> [--tier t]
+  ```
+
+  The three positional arguments are required; pass `''` for no tag. Recorded
+  mode always measures all six workloads (about 2.5 minutes) and rejects
+  workload names. It writes the CSV header and rows to the scratch path,
+  replacing it, only after every workload succeeds, and compares with the
+  published history as quick runs do. It bypasses every safeguard of
+  `bench-record`: the build flags, clean-tree, HEAD and header checks and
+  publication. The labels are written as given and are not verified Git
+  identities. Write scratch batches outside the history file, preferably
+  outside the repository, and never publish them: they are not definitive
+  records.
+
+## Recording and history
+
+- Procedure: commit the implementation, tag the commit if it needs a name
+  (lowercase with underscores, such as `rds_gpu_euler_baseline`), run
+  `just bench-record rds`, check the reported comparison, then commit the
+  history rows alone (`chore: record ...`). The recipe stores HEAD and the first
+  tag pointing at it, so tag before recording.
+- Safeguards: the recipe builds with the standard release flags and refuses
+  `bench_flags`; it requires a clean worktree apart from the history file; the
+  executable writes a batch only after the whole suite succeeds; publication,
+  a separate recipe, checks the header, the clean tree and that HEAD still
+  matches, then appends atomically. Just 1.40 could leave sampling running
+  after SIGTERM to the launcher alone; publishing in a subsequent recipe keeps
+  such an interrupted invocation from updating history (`1c11cea`).
 - Publication reads and replaces the history under `flock` on the history
   directory. Locking the file itself would not serialize: the rename gives the
   path a new inode, so a later publisher could lock that while an earlier
   waiter still holds the old one. Concurrent measurements are unsupported, not
   prevented; they would perturb each other.
-- History rows hold four worst-case errors rather than twelve checkpoint
-  errors: the tier is decided by the per-metric worst, `bench-accuracy` reports
-  checkpoints, and evaluations were bitwise reproducible on one GPU and driver.
+- Rows: one per distinct configuration, with the role `production`, `tuned` or
+  `production+tuned`; empty fields are unavailable, never zero. Rows hold four
+  worst-case errors rather than twelve checkpoint errors: the tier is decided by
+  the per-metric worst, `bench-accuracy` reports checkpoints, and evaluations
+  were bitwise reproducible on one GPU and driver. The schema is in
+  `history.odin`; preserve it and its column order.
+- Comparability (`COMPARABLE_COLUMNS`): a run compares each configuration with
+  the most recent record whose protocol, workload, model, initial state,
+  reference, tier, integrator, timestep, GL vendor, renderer and version, CPU,
+  Odin version, revision and build flags, and sample length match. Mesa
+  renderer strings include the LLVM and kernel versions, so updating any of
+  them starts a new baseline. Commit, tag, role, errors and results are free,
+  so a rounding-changing optimization still compares. Quick and recorded
+  sampling differ only in warmup and total duration, and their medians agreed
+  within 0.5%, so either compares with records.
+- A reported change combines the code change with any drift in conditions
+  since the record; it does not show that conditions are unchanged.
+  `optimization.md` describes same-session reference runs.
+- Comparing different integrators or timesteps on one workload needs the same
+  columns except integrator and timestep, with both rows meeting the tier.
+  Nothing implements this yet.
+- Increment `PROTOCOL_VERSION` (`main.odin`) when the methodology changes in a
+  way that invalidates comparisons, as listed there, not when an integrator's
+  implementation changes.
 
-## Historical findings
+## New GPU or driver
 
-### Continuous-trajectory batch benchmark (removed)
+Results on one GPU and driver establish nothing about another. On
+substantially different hardware, such as the planned NVIDIA GPU:
 
-The former `just bench rds` timed batches of production Euler steps on one
-continuous trajectory per grid, after 20,000 settling steps, and reported
-MCUPS. Its history was deleted with the protocol restart.
-
-- Restoring a fixed state with `sim_write_state` before every batch idled the
-  GPU during the upload. The shader clock then varied between about 1600 and
-  2600 MHz, and large-grid batches became bimodal and up to 11% slower.
-  Evolving one continuous trajectory gave 0.1% MAD. Desktop use during a run
-  also produced multi-percent outliers.
-- Throughput depends slightly on the state: it fell by 1-2% at 1024x1024 as
-  patterns developed from the seeds.
-- Batch length affects both metrics. Uncalibrated 16-step batches changed GPU
-  MCUPS by +4% on three large grids and by -31% on 1920x1080, plausibly through
-  clock changes during the sync gaps. Wall MCUPS rose 1-2% from 50 ms to
-  100 ms batches as the per-batch synchronization cost was amortized.
-- Pinning the process to one CPU with `taskset`, with or without `nice -10`, left
-  GPU MCUPS unchanged and lowered wall MCUPS by up to 3.5% at 256x256, without
-  reducing dispersion. The benchmark recipes set neither.
-
-### Fixed-horizon experiments (2026-12)
-
-Measured with the desktop session running (sporadic 0-6% GPU busy when
-otherwise idle). A run during which another application started gave 256^2
-rates 1.5-2.5% above a repeat on the idle desktop.
-
-- Synchronizing after every trajectory (restore, `glFinish`, time one
-  trajectory) is distorted by clock management whenever trajectories are short.
-  At 256^2 and 1024^2 the GPU idled most of the time and the shader clock stayed
-  near 1560-1600 MHz instead of 2270-2570; GPU time per step rose 1.46-1.57x,
-  and with a host round trip of about 150-200 us per trajectory, wall rates were
-  2.0-6.1x below queued trajectories. At 4K s = 1 the idle gaps instead raised
-  the clock (about 2350 against 2246 MHz) and trajectories ran 4-6% faster on
-  the GPU than queued or continuous integration. At 4K s = 16 (0.4-1 s
-  trajectories) every method agreed within 1%.
-- Queued trajectories matched continuous integration per step within 3%.
-  Compare per step, not per simulated time: shortened checkpoint steps lower
-  the mean dt.
-- Timestamp pairs and `TIME_ELAPSED` gave identical intervals (within 0.1 us).
-  Omitting queries changed wall time by under 0.5%. Integration ran at the same
-  speed with and without a preceding restore copy, within 2%.
-- Without restores the non-integration GPU fraction fell to 0.00-0.16%, so the
-  timestamps isolate the integration and the fraction is essentially the copy.
-  The barrier did not matter: all bits, the texture-update bit alone and no
-  barrier gave the same rates and bit-exact states. At 4K the copy reads and
-  writes about 760 GB/s, so a different copy mechanism is unlikely to remove
-  much of it. Wall time per 100 ms sample was 1-2% above the GPU interval.
-- Per-sample rates were unimodal, within -2.8% and +2.2% of the median, with
-  0.02-0.54% MAD; GPU-resident restoration removed the batch benchmark's
-  bimodality. Quick and recorded medians, and repeated recorded runs, agreed
-  within 0.5%. During sampling the shader clock held near 2570 MHz at 256^2,
-  2265 at 1024^2 and 2222 at 4K.
+1. Validate before measuring: `just test rds_gpu`, and `just bench-accuracy rds`
+   at standard and strict against the existing caches, and a temporary check
+   that the restore copy is bit-exact on the new driver. Investigate failures;
+   do not relax tiers or tests.
+2. Keep the frozen initial states and FP64 references. They serve unchanged on
+   any GPU, and `bench-prepare` and `bench-reference` only validate them;
+   `--replace` would change the problem.
+3. With user approval, record the unchanged implementation as the new
+   environment's baseline. Its comparability columns start new comparisons
+   automatically.
+4. Revisit hardware-dependent findings before relying on them: workgroup
+   geometry and noise levels (`optimization_research.md`), and restore cost,
+   clock behaviour and quick-versus-recorded agreement
+   (`benchmark_research.md`).
+5. Compare later optimizations only with records and reference runs from the
+   new environment.
