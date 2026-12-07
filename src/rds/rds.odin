@@ -2,8 +2,6 @@ package rds
 
 @(require) import cmn "primordia:common"
 
-MAX_DT: f64 : 0.5
-
 Diffusion_Preset :: enum u8 {
 	Null,
 	Equal,

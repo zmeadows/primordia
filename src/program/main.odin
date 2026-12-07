@@ -27,10 +27,11 @@ VISUALIZATION_SOURCES :: [Visualization]string {
 }
 DEFAULT_VISUALIZATION :: Visualization.Ink_Contours
 
-// Simulated time advances by STEPS_PER_SECOND * DT = 900 units per second of
-// real time, the pace of the earlier CPU application at 30 steps per 60 Hz frame.
-DT :: f32(rds.MAX_DT)
-STEPS_PER_SECOND :: 1800.0
+// Simulated time advances by 900 units per second of real time, the pace of
+// the earlier CPU application at 30 steps of 0.5 per 60 Hz frame. Smaller
+// timesteps take proportionally more steps. When the GPU cannot keep up, the
+// frame limit below slows the simulation rather than letting work accumulate.
+SIMULATED_TIME_PER_SECOND :: 900.0
 
 // The most real time credited to the simulation in one frame. Time lost to
 // longer stalls is skipped rather than caught up with a burst of steps. On
@@ -82,6 +83,16 @@ main :: proc() {
 	}
 	defer rds_gpu.sim_destroy(&sim)
 
+	// Forward Euler with the nine-point stencil is stable for diffusion alone
+	// up to dt = 1.25 / D, where D is the larger diffusion coefficient. The
+	// reaction rates, up to about 1 for concentrations in [0, 1], narrow this
+	// when D is small: dt = 1 diverged at D = 1 with zero feed and kill rates.
+	// This keeps the linearized step stable for reaction rates up to 2 + 0.4 D,
+	// tends to 80% of the diffusion bound as D grows, and needs no floor without
+	// diffusion. It was tested on the presets and guarantees neither nonlinear
+	// stability nor accuracy. A reset keeps the settings and so the timestep.
+	dt := 1 / (1 + max(sim.D_A, sim.D_B))
+
 	// Link every visualization up front so that switching only selects a program.
 	visualization_programs: [Visualization]u32
 	defer for program in visualization_programs {
@@ -101,7 +112,7 @@ main :: proc() {
 	glfw.SetKeyCallback(window, key_callback)
 
 	paused := false
-	step_seconds := 1 / STEPS_PER_SECOND
+	step_seconds := f64(dt) / SIMULATED_TIME_PER_SECOND
 	unsimulated_seconds := 0.0
 	previous_tick := time.tick_now()
 
@@ -146,7 +157,7 @@ main :: proc() {
 		}
 		previous_tick = now
 		for unsimulated_seconds >= step_seconds {
-			rds_gpu.sim_integrate(&sim, DT)
+			rds_gpu.sim_integrate(&sim, dt)
 			unsimulated_seconds -= step_seconds
 		}
 
