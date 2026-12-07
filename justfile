@@ -60,6 +60,15 @@ bench simulation *extra:
         odin build "benchmarks/$simulation" {{common_flags}} {{release_flags}} "-out:build/benchmarks/$simulation" "$@"
     @exec "build/benchmarks/$1"
 
+# Generate missing frozen benchmark initial states and validate existing ones,
+# e.g. `just bench-prepare rds`. Name workloads, such as 3840x2160_s16, to prepare
+# only those; --replace deliberately regenerates and replaces their states.
+bench-prepare simulation *args:
+    @mkdir -p build/benchmarks
+    @odin build "benchmarks/$1" {{common_flags}} {{release_flags}} "-out:build/benchmarks/$1"
+    @simulation="$1"; shift; \
+        exec "build/benchmarks/$simulation" --prepare "$@"
+
 # Record a Git-associated RDS suite with the standard release flags.
 bench-record simulation: && _publish-rds-record
     #!/bin/sh

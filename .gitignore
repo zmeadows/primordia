@@ -3,3 +3,4 @@ build
 perf.data
 .codex
 .claude
+benchmarks/cache/

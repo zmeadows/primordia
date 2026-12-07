@@ -337,8 +337,11 @@ main :: proc() {
 	case len(os.args) == 5 && os.args[1] == "--record":
 		mode, recording = RECORDED, true
 		batch_path, commit, tag = os.args[2], os.args[3], os.args[4]
+	case len(os.args) >= 2 && os.args[1] == "--prepare":
+		prepare_initial_states(os.args[2:])
+		return
 	case:
-		fatal("Use `just bench rds` or `just bench-record rds`.")
+		fatal("Use `just bench rds`, `just bench-record rds` or `just bench-prepare rds`.")
 	}
 
 	run_utc, _ := time.time_to_rfc3339(time.now())

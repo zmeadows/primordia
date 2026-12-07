@@ -14,6 +14,15 @@ results.
   It requires a clean Git worktree apart from the history file, and records
   nothing if it fails or is interrupted.
 
+The redesigned benchmark's six workloads, defined in
+[rds/workloads.odin](rds/workloads.odin), start from frozen developed states.
+`just bench-prepare rds` generates missing states on the GPU, in about a minute,
+and validates existing ones under `benchmarks/cache/`, which `just clean` keeps.
+A state is never regenerated implicitly: name workloads, e.g.
+`just bench-prepare rds 3840x2160_s16`, to prepare only those, and add
+`--replace` to deliberately regenerate them. A regenerated state that differs
+in content, as on another GPU, is a different initial-value problem.
+
 MCUPS is millions of logical cell updates per second. GPU MCUPS uses
 `GL_TIME_ELAPSED` queries around batches of integration steps; wall MCUPS uses
 the synchronized CPU time to submit and complete each batch. Both report the
