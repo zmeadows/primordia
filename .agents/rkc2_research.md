@@ -3027,3 +3027,166 @@ unchanged.
 - The cost of per-attempt scalar waits, reduction-threshold
   sensitivity in rejection-heavy runs and NVIDIA behavior remain
   unmeasured.
+
+## Phase 4 · comparative GPU benchmarking
+
+Measured on the RX 6900 XT (Navi 21, 128 MB Infinity Cache), Mesa 25.0.7
+radeonsi, automatic DPM, idle desktop, protocol 1 sampling. `just bench rds
+--integrator ...` and `just bench-accuracy rds --integrator ...` implement
+the comparison; `benchmarking.md` defines the methodology.
+
+### Frozen-suite selections
+
+Fixed candidates (`RKC2_FIXED_CANDIDATES`) cover h = 1, 2, 4 and 6 (6.5 at
+s = 16) with the smallest degree satisfying $h(\rho_D+g)\le0.9L_m$, plus
+the shortest m = 2 and 3 steps at s = 1. Configurations past the adaptive
+controller's limits ($h\omega\le1$, so $h\le4.2$, or m = 64 under its
+safety margin) are marked `*`; they are qualified only by the accuracy
+evaluation, which checks every checkpoint.
+
+- Every candidate passed strict on every workload. Temporary stage-validity
+  readbacks found no nonfinite stage and no stage outside the accepted
+  envelope (A ∈ [0.28, 1], B ∈ [~0, 0.44]), so each tier selects the same
+  fixed configuration: (6, 5)* at s = 1, (6, 17)* at s = 4, (6, 33)* at s = 8
+  and (6.5, 64)* at s = 16, all four steps (24, 72, 136, 260 dispatches).
+  Worst strict ratio 0.87 (4K s = 1, A max).
+- Adaptive selects loose everywhere, at every tier: 21, 21, 21, 62, 137 and
+  265 RHS equivalents with 7–10 blocking waits and no rejections, as in
+  Phase 1C. Worst strict ratio 0.45.
+- Euler's selections and errors are unchanged: 1.1875/s² at relaxed and
+  standard, and 0.25 at s = 1 under strict.
+
+**Dispatches are a good runtime proxy.** Exploratory timing of every
+fixed candidate ranked them by dispatch count at all six workloads. The
+selections beyond the adaptive limits are only 0–3.5% faster than h = 4,
+and h = 2 is 20–30% slower than both.
+
+### Recorded-length rates
+
+Each figure is the median sim time per second over three RKC2 runs and four
+Euler runs. The runs were interleaved: all integrators, then each
+integrator alone, then all integrators again. Spread across runs was below
+3.5%, and Euler was within 1% of history. Selections are tier-independent,
+except Euler at strict s = 1.
+
+| workload | Euler wall | fixed wall | adaptive wall | fixed/E | adaptive/E | adaptive/fixed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 256² s1 | 525 185 | 293 741 | 14 729 | 0.56 | 0.028 | 0.050 |
+| 1024² s1 | 64 989 | 29 250 | 6 041 | 0.45 | 0.093 | 0.21 |
+| 4K s1 | 8 044 | 1 008 | 689 | 0.13 | 0.086 | 0.68 |
+| 4K s4 | 617.2 | 297.6 | 281.5 | 0.48 | 0.46 | 0.95 |
+| 4K s8 | 156.3 | 153.1 | 132.6 | 0.98 | 0.85 | 0.87 |
+| 4K s16 | 39.64 | 82.58 | 71.96 | 2.08 | 1.82 | 0.87 |
+
+GPU-time ratios are within 0.01–0.02 of the wall ratios. Against strict
+Euler at s = 1 (131 003, 15 781 and 2 059), fixed RKC2 is 2.24×, 1.85× and
+0.49× and adaptive 0.11×, 0.38× and 0.33×.
+
+Production memory is 2 textures for Euler, 5 for fixed RKC2 and 5 plus
+reduction buffers for adaptive RKC2: 126.6, 316.4 and 318.0 MiB at 4K.
+
+### Why RKC2's RHS savings do not become runtime
+
+**4K stages are DRAM-bound (measured).** With random data and GPU
+timestamps:
+
+- An RKC2 stage costs 1.16–1.30× an Euler step while its five-field working
+  set fits the 128 MB Infinity Cache (up to 1448²).
+- Beyond the cache it costs 4.3–5.7×: 768 µs against 137 µs at 3840×2160.
+  That is about 40 B/cell, or 332 MB per stage, at roughly 430 GB/s.
+- In the benchmark, one 4K RHS equivalent costs 757 µs (fixed) or 839 µs
+  (adaptive), against 117 µs per Euler step.
+
+So at 4K RKC2 needs about 6.5× fewer RHS evaluations than Euler to break
+even:
+
+- s = 8 has 6.5× fewer (863 against 132) and breaks even.
+- s = 16 has 13.5× fewer and is 2.1× faster.
+- Smaller s cannot.
+
+The traffic estimate is inferred from the timing; no counters were read.
+
+**Adaptive overhead is latency (measured).** Each attempt adds one endpoint
+RHS and a record reduction, then a blocking map. Separately timed loose
+trajectories showed:
+
+- GPU-idle gaps of 47–690 µs per wait, totalling 0.3–6.2 ms per trajectory.
+- No more than 11 µs of host work after any map.
+
+The gaps are GPU-side restart latency; its cause was not isolated. At 256²
+the waits dominate: the benchmark's adaptive trajectory takes 1.09 ms,
+against 0.03 ms for fixed RKC2.
+
+A best-of-5 standalone loop measured 0.54 ms. That difference was not
+investigated; clocks dropping at the low GPU occupancy are a hypothesis.
+At 4K the waits and endpoint evaluations cost adaptive 5–13% of fixed
+RKC2's rate.
+
+**Tolerance profiles are non-monotonic in runtime (measured).** The
+runtime follows the controller's work, not the tolerance. At 4K s = 8 the
+middle profile (6 steps, 126 RHS) is faster than loose (7, 137). At 1024²
+tight is the slowest.
+
+### Sharp transients (supplementary, scratch)
+
+The Phase 1B sharp seed was tiled 128-periodic on 1024² and 4096×2048 at
+s = 1, 4 and 16, with checkpoints at t = 1 and 4.
+
+- References were CPU FP64 RK4 at h = 1/(16s²). The difference from
+  h = 1/(8s²) was at most 7.7×10⁻⁷.
+- Euler candidates ran from 1.1875/s² down to 1/64 s².
+- Fixed candidates were h = 2⁻ᵉ, with the minimal m, from h = 1 down to
+  2⁻¹².
+- Every tile matched bitwise and there were no rejections.
+
+The transient forces fixed RKC2 to keep its smallest required step for the
+whole run. Adaptive RKC2 grows the step after the transient. Work and wall
+rates at relaxed and standard:
+
+| case | Euler | fixed | adaptive |
+| --- | --- | --- | --- |
+| s1 1024², relaxed | 64 RHS, 4 138 | 2⁻², 32 RHS, 4 513 | loose 20 RHS, 1 063 |
+| s1 1024², standard | none passes | 2⁻³, 64 RHS, 2 273 | tight 52 RHS, 414 |
+| s4 4096×2048, standard | 512 RHS, 66.6 | 2⁻⁴ m2, 128 RHS, 38.6 | middle 79 RHS, 43.9 |
+| s16 1024², standard | 863 RHS, 295 | 2⁻⁷ m3, 1 536 RHS, 95.1 | middle 259 RHS, 178 |
+| s16 4096×2048, standard | 863 RHS, 38.7 | 2⁻⁷ m3, 1 536 RHS, 3.29 | middle 259 RHS, 15.1 |
+
+- At s = 16 adaptive does 5–6× less work than fixed and is 1.7–4.6×
+  faster.
+- Fixed is faster at s = 1, and at s = 4 on 1024², where its few stages
+  cost less than the adaptive waits. At s = 4 on 4096×2048 adaptive is
+  14–15% faster.
+- Euler still wins 9 of the 12 tier, grid and s cases. The transient holds
+  fixed RKC2 near Euler's step. At s = 16, adaptive's 3.3× RHS saving does
+  not cover its stage cost and waits.
+- Fixed RKC2 FP32 error grows again below h ≈ 2⁻⁸ from rounding
+  accumulation, as Phase 1B found.
+
+### Restoration
+
+Restoring the reset texture into the current texture is bit-exact into all
+five RKC2 texture roles. Restored trajectories after rotation reproduced
+the work and final state of an uploaded trajectory for all 18
+integrator–workload pairs.
+
+A pure-reaction 64² blob ran with tolerance 10⁻⁵/10⁻⁴ for 220 steps with 3
+rejections. Restored after those rejections, it repeated its work and final
+state bit for bit. `sim_invalidate_rkc2_after_state_replacement` is
+required.
+
+### Recommendations
+
+- **Application.** Keep Euler for mild stiffness: s ≤ 8 at 4K, and every
+  in-cache grid run at relaxed or standard accuracy. Fixed RKC2 pays off at
+  4K from s ≈ 16, and on in-cache grids at accuracy beyond Euler's largest
+  step, such as strict at s = 1. Adaptive RKC2 is worth its latency only
+  where the required step changes substantially, such as transients at
+  high s, and then only once the grid is large enough to hide the waits.
+- **Optimization.** At 4K the limit is the five-field memory traffic, not
+  RHS count. The waits limit small grids. Neither was attempted in Phase 4.
+- **History.** Before RKC2 is recorded, the history needs columns for the
+  stage count or degree, the nominal h, the adaptive profile and its
+  tolerances, and the dispatch and wait counts. The `dt` and work columns
+  also need meanings that hold for every integrator. Adding columns changes
+  the schema, so it needs approval. A protocol bump is needed only if Euler's
+  timing semantics change.
