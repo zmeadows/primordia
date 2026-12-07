@@ -157,7 +157,7 @@ main :: proc() {
 		}
 		previous_tick = now
 		for unsimulated_seconds >= step_seconds {
-			rds_gpu.sim_integrate(&sim, dt)
+			rds_gpu.sim_integrate_euler(&sim, dt)
 			unsimulated_seconds -= step_seconds
 		}
 

@@ -12,8 +12,8 @@ kernel 6.12.118, i5-12600K, Odin dev-2026-12:709b1cf, automatic DPM; protocol
 
 ### Implementation facts
 
-- The geometry is 16x16, declared twice: `local_size` in `integrate.comp` and
-  `WORKGROUP_SIZE` in `gpu.odin`. Dispatch rounds up per axis, and the shader
+- The geometry is 16x16, declared twice: `local_size` in `euler.comp` and
+  `EULER_WORKGROUP_SIZE` in `gpu.odin`. Dispatch rounds up per axis, and the shader
   returns early for invocations outside the texture, so no dimension
   constraint exists. Periodic neighbours come from the REPEAT sampler, not
   from workgroup indexing, so geometry cannot affect boundary handling. All

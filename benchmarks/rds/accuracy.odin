@@ -101,9 +101,9 @@ euler_schedule_make :: proc(dt: f32) -> (schedule: Euler_Schedule) {
 euler_integrate_interval :: proc(sim: ^rds_gpu.Reaction_Diffusion_Sim, schedule: Euler_Schedule, c: int) {
 	interval := schedule.intervals[c]
 	for _ in 0 ..< interval.full_steps {
-		rds_gpu.sim_integrate(sim, schedule.dt)
+		rds_gpu.sim_integrate_euler(sim, schedule.dt)
 	}
-	if interval.final_dt > 0 do rds_gpu.sim_integrate(sim, interval.final_dt)
+	if interval.final_dt > 0 do rds_gpu.sim_integrate_euler(sim, interval.final_dt)
 }
 
 euler_mean_dt :: proc(schedule: Euler_Schedule) -> f64 {

@@ -120,7 +120,7 @@ develop_initial_state :: proc(workload: Workload, A, B: []f32) {
 		fatal("%s development does not reach t = %v", name, DEVELOPMENT_TIME)
 	}
 	for _ in 0 ..< steps {
-		rds_gpu.sim_integrate(&sim, dt)
+		rds_gpu.sim_integrate_euler(&sim, dt)
 	}
 
 	if !rds_gpu.sim_read_state(&sim, A, B) do fatal("Could not read the developed %s state", name)

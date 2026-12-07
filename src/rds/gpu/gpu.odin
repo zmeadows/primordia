@@ -12,13 +12,13 @@ State_Textures :: distinct [enum {
 	Next,
 }]u32
 
-// Workgroup size, bindings, and uniform locations declared in integrate.comp.
+// Workgroup size, bindings, and uniform locations declared in euler.comp.
 @(private)
-INTEGRATE_SOURCE :: #load("integrate.comp", string)
+EULER_SOURCE :: #load("euler.comp", string)
 @(private)
-WORKGROUP_SIZE :: 16
+EULER_WORKGROUP_SIZE :: 16
 @(private)
-Integrate_Uniform :: enum i32 {
+Euler_Uniform :: enum i32 {
 	D_A,
 	D_B,
 	f,
@@ -34,7 +34,7 @@ Reaction_Diffusion_Sim :: struct {
 	N_logical:                     int,
 	D_A, D_B, f, k:                f32,
 	storage:                       Maybe(State_Textures), // nil for a zero or destroyed simulation
-	program:                       u32, // integration compute program, 0 when not owned
+	euler_program:                 u32, // Euler compute program, 0 when not owned
 	sampler:                       u32, // periodic nearest-texel sampler, 0 when not owned
 }
 
@@ -90,8 +90,8 @@ sim_create :: proc(settings: rds.Reaction_Diffusion_Settings) -> (result: Reacti
 
 	if !pack_and_upload(&sim, A, B) do return {}, false
 
-	sim.program = graphics.compute_program_create(INTEGRATE_SOURCE)
-	if sim.program == 0 do return {}, false
+	sim.euler_program = graphics.compute_program_create(EULER_SOURCE)
+	if sim.euler_program == 0 do return {}, false
 
 	// A sampler object overrides the sampling state of whichever texture is
 	// bound to its unit, so the integrator controls wrapping and filtering.
@@ -110,33 +110,33 @@ sim_destroy :: proc(sim: ^Reaction_Diffusion_Sim) {
 	if textures, live := sim.storage.(State_Textures); live {
 		gl.DeleteTextures(len(textures), raw_data(&textures))
 	}
-	if sim.program != 0 do gl.DeleteProgram(sim.program)
+	if sim.euler_program != 0 do gl.DeleteProgram(sim.euler_program)
 	if sim.sampler != 0 do gl.DeleteSamplers(1, &sim.sampler)
 	sim^ = {}
 }
 
 // Submits one forward Euler step without waiting for the GPU. Leaves the
-// integration program in use, the current texture and periodic sampler on
+// Euler program in use, the current texture and periodic sampler on
 // texture unit 0, and the written texture on image unit 0. GL calls here fail
 // only when the simulation's preconditions are violated, which debug builds
 // report through the binding's error-checking wrappers.
-sim_integrate :: proc(sim: ^Reaction_Diffusion_Sim, dt: f32) {
+sim_integrate_euler :: proc(sim: ^Reaction_Diffusion_Sim, dt: f32) {
 	textures := &sim.storage.(State_Textures)
 
-	gl.UseProgram(sim.program)
-	gl.ProgramUniform1f(sim.program, i32(Integrate_Uniform.D_A), sim.D_A)
-	gl.ProgramUniform1f(sim.program, i32(Integrate_Uniform.D_B), sim.D_B)
-	gl.ProgramUniform1f(sim.program, i32(Integrate_Uniform.f), sim.f)
-	gl.ProgramUniform1f(sim.program, i32(Integrate_Uniform.k), sim.k)
-	gl.ProgramUniform1f(sim.program, i32(Integrate_Uniform.dt), dt)
+	gl.UseProgram(sim.euler_program)
+	gl.ProgramUniform1f(sim.euler_program, i32(Euler_Uniform.D_A), sim.D_A)
+	gl.ProgramUniform1f(sim.euler_program, i32(Euler_Uniform.D_B), sim.D_B)
+	gl.ProgramUniform1f(sim.euler_program, i32(Euler_Uniform.f), sim.f)
+	gl.ProgramUniform1f(sim.euler_program, i32(Euler_Uniform.k), sim.k)
+	gl.ProgramUniform1f(sim.euler_program, i32(Euler_Uniform.dt), dt)
 
 	gl.BindTextureUnit(0, textures[.Current])
 	gl.BindSampler(0, sim.sampler)
 	gl.BindImageTexture(0, textures[.Next], 0, false, 0, gl.WRITE_ONLY, gl.RG32F)
 
 	// Cover every logical cell; the shader discards the excess invocations.
-	groups_x := (sim.width_logical + WORKGROUP_SIZE - 1) / WORKGROUP_SIZE
-	groups_y := (sim.height_logical + WORKGROUP_SIZE - 1) / WORKGROUP_SIZE
+	groups_x := (sim.width_logical + EULER_WORKGROUP_SIZE - 1) / EULER_WORKGROUP_SIZE
+	groups_y := (sim.height_logical + EULER_WORKGROUP_SIZE - 1) / EULER_WORKGROUP_SIZE
 	gl.DispatchCompute(u32(groups_x), u32(groups_y), 1)
 
 	// Image stores are incoherent with later GL operations. Make this step's
