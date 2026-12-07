@@ -6,7 +6,14 @@ import "vendor:glfw"
 
 // Call on the main thread with GLFW uninitialized. On success, the caller owns
 // GLFW and the returned window until context_destroy. On failure, returns nil.
-context_create :: proc() -> glfw.WindowHandle {
+// The default is a hidden context for offscreen work; a visible window is
+// resizable, with its size given in screen coordinates.
+context_create :: proc(
+	visible := false,
+	width: i32 = 1,
+	height: i32 = 1,
+	title: cstring = "Primordia",
+) -> glfw.WindowHandle {
 	if !glfw.Init() {
 		description, code := glfw.GetError()
 		fmt.eprintfln("GLFW initialization failed (%#x): %s", code, description)
@@ -18,9 +25,10 @@ context_create :: proc() -> glfw.WindowHandle {
 	glfw.WindowHint(glfw.CONTEXT_VERSION_MAJOR, MAJOR)
 	glfw.WindowHint(glfw.CONTEXT_VERSION_MINOR, MINOR)
 	glfw.WindowHint(glfw.OPENGL_PROFILE, glfw.OPENGL_CORE_PROFILE)
-	glfw.WindowHint(glfw.VISIBLE, false)
+	glfw.WindowHint(glfw.VISIBLE, b32(visible))
+	glfw.WindowHint(glfw.RESIZABLE, true)
 
-	window := glfw.CreateWindow(1, 1, "Primordia", nil, nil)
+	window := glfw.CreateWindow(width, height, title, nil, nil)
 	if window == nil {
 		description, code := glfw.GetError()
 		fmt.eprintfln("GLFW could not create an OpenGL %d.%d core context (%#x): %s", MAJOR, MINOR, code, description)

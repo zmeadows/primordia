@@ -1,9 +1,8 @@
-#version 330 core
+#version 460 core
 
 in vec2 fragTexCoord;
 
-uniform sampler2D texture0; // A
-uniform sampler2D texture1; // B
+layout(binding = 0) uniform sampler2D concentrations; // A in red, B in green
 
 out vec4 finalColor;
 
@@ -12,8 +11,9 @@ const float INK_WIDTH = 0.48;
 
 float baseSignal(vec2 uv)
 {
-    float A = texture(texture0, uv).r;
-    float B = texture(texture1, uv).r;
+    vec2 AB = texture(concentrations, uv).rg;
+    float A = AB.r;
+    float B = AB.g;
 
     float aLift = 0.5 * log2(1.0 + 3.0 * clamp(1.0 - A, 0.0, 1.0));
     float bLift = sqrt(clamp(B, 0.0, 1.0));

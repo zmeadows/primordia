@@ -148,6 +148,17 @@ sim_integrate :: proc(sim: ^Reaction_Diffusion_Sim, dt: f32) {
 	textures[.Current], textures[.Next] = textures[.Next], textures[.Current]
 }
 
+// The RG32F texture holding the current state, A in red and B in green, with
+// row-major cell order starting at texel row 0. The simulation keeps ownership.
+// Integration swaps textures, so fetch the handle again after each step.
+// Sampling it between steps needs no further synchronization. Each step's
+// barrier makes its writes visible to later texture fetches, and makes later
+// image stores wait for earlier fetches; the earliest store to this texture
+// comes two steps on, after at least one such barrier.
+sim_current_texture :: proc(sim: ^Reaction_Diffusion_Sim) -> u32 {
+	return sim.storage.(State_Textures)[.Current]
+}
+
 @(private)
 gl_succeeded :: proc(operation: string) -> bool {
 	err := gl.impl_GetError()

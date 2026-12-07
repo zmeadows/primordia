@@ -1,16 +1,16 @@
-#version 330 core
+#version 460 core
 
 in vec2 fragTexCoord;
 
-uniform sampler2D texture0;
-uniform sampler2D texture1;
+layout(binding = 0) uniform sampler2D concentrations; // A in red, B in green
 
 out vec4 finalColor;
 
 void main()
 {
-    float A = texture(texture0, fragTexCoord).r;
-    float B = texture(texture1, fragTexCoord).r;
+    vec2 AB = texture(concentrations, fragTexCoord).rg;
+    float A = AB.r;
+    float B = AB.g;
 
     float value = 0.5 * (1.0 - A + B);
 
