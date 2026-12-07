@@ -3,6 +3,8 @@
 // One forward Euler step of the Gray-Scott model, one invocation per cell.
 // Keep the workgroup size, bindings, and uniform locations in step with gpu.odin.
 
+// On RDNA2, 16x16 measured within about 1% of the fastest tested geometries at
+// 4K, which lost under 32-lane waves; see .agents/optimization_research.md.
 layout(local_size_x = 16, local_size_y = 16) in;
 
 // The integrator binds a NEAREST, REPEAT sampler to this unit. Periodic
