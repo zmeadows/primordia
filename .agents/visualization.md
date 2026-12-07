@@ -10,6 +10,12 @@
   `swaymsg '[title="Primordia"] resize set W H'`, and capture with `grim` on
   its `WAYLAND_DISPLAY`. With `xwayland enable`, setting `DISPLAY` and
   unsetting `WAYLAND_DISPLAY` exercises GLFW's X11 path.
+- Isolate it from the desktop session. A nested sway inherits the session's
+  `SWAYSOCK`, `I3SOCK`, `WAYLAND_DISPLAY` and `DISPLAY`; start it with them
+  unset, and give clients and `swaymsg` only the socket and display that
+  instance reports. Stop it by killing its own PID, never with `swaymsg exit`:
+  in 2026-12 an exit sent to a socket guessed with `ls -t` ended the real
+  session.
 - Reading the back buffer with `glReadPixels` before swapping checks layout
   and color exactly. The grayscale trivial state (A = 1, B = 0) is black, like
   the letterbox, so layout checks need a non-trivial initial condition.
