@@ -15,6 +15,8 @@ alloc_f64_array :: #force_inline proc(n: int) -> []f64 {
 
 Reaction_Diffusion_Sim :: struct #all_or_none {
 	A, B, A_next, B_next:            []f64, // data storage (including halo)
+	A_stage, B_stage:                []f64, // RK4 intermediate states (including halo)
+	A_accumulator, B_accumulator:    []f64, // RK4 weighted derivative sums (halo unused)
 	width_logical, height_logical:   int, // logical grid dimensions (independent of physical data layout)
 	width_physical, height_physical: int, // physical array dimensions (including halo)
 	N_logical, N_physical:           int,
@@ -96,6 +98,10 @@ sim_create :: proc(settings: rds.Reaction_Diffusion_Settings) -> Reaction_Diffus
 		B               = alloc_f64_array(N_physical),
 		A_next          = alloc_f64_array(N_physical),
 		B_next          = alloc_f64_array(N_physical),
+		A_stage         = alloc_f64_array(N_physical),
+		B_stage         = alloc_f64_array(N_physical),
+		A_accumulator   = alloc_f64_array(N_physical),
+		B_accumulator   = alloc_f64_array(N_physical),
 		D_A             = D_A,
 		D_B             = D_B,
 		f               = F,
@@ -126,6 +132,10 @@ sim_destroy :: proc(sim: ^Reaction_Diffusion_Sim) {
 	delete(sim.B)
 	delete(sim.A_next)
 	delete(sim.B_next)
+	delete(sim.A_stage)
+	delete(sim.B_stage)
+	delete(sim.A_accumulator)
+	delete(sim.B_accumulator)
 }
 
 sim_integrate_euler :: #force_no_inline proc "contextless" (sim: ^Reaction_Diffusion_Sim, dt: f64) {
@@ -169,6 +179,192 @@ sim_integrate_euler_kernel :: #force_inline proc "contextless" (
 
 			A_next[i_physical] = A[i_physical] + dA_dt * dt
 			B_next[i_physical] = B[i_physical] + dB_dt * dt
+		}
+	}
+}
+
+// Classical fourth-order Runge-Kutta step for the coupled state U = (A, B):
+//
+//     k1 = F(U), k2 = F(U + dt/2 k1), k3 = F(U + dt/2 k2), k4 = F(U + dt k3)
+//     U_next = U + dt/6 (k1 + 2 k2 + 2 k3 + k4)
+//
+// Each pass evaluates one stage derivative, adds its weight to the accumulator, and builds the next stage state, so
+// no derivative field is stored. Stage states alternate between the next and stage arrays because a pass reads the
+// neighbors of its input while writing the following state. U stays intact until the final pass adds the accumulated
+// increment to it in the accumulator, which then becomes the new state.
+sim_integrate_rk4 :: #force_no_inline proc "contextless" (sim: ^Reaction_Diffusion_Sim, dt: f64) {
+	half_dt := 0.5 * dt
+
+	// Y1 = U + dt/2 k1
+	sim_integrate_rk4_first_stage_kernel(
+		sim.A,
+		sim.B,
+		sim.A_accumulator,
+		sim.B_accumulator,
+		sim.A_next,
+		sim.B_next,
+		sim.width_logical,
+		sim.height_logical,
+		sim.width_physical,
+		sim.D_A,
+		sim.D_B,
+		sim.f,
+		sim.k,
+		half_dt,
+	)
+	sim_halo_refresh(sim, sim.A_next, sim.B_next)
+
+	// Y2 = U + dt/2 k2
+	sim_integrate_rk4_middle_stage_kernel(
+		sim.A,
+		sim.B,
+		sim.A_next,
+		sim.B_next,
+		sim.A_accumulator,
+		sim.B_accumulator,
+		sim.A_stage,
+		sim.B_stage,
+		sim.width_logical,
+		sim.height_logical,
+		sim.width_physical,
+		sim.D_A,
+		sim.D_B,
+		sim.f,
+		sim.k,
+		half_dt,
+	)
+	sim_halo_refresh(sim, sim.A_stage, sim.B_stage)
+
+	// Y3 = U + dt k3
+	sim_integrate_rk4_middle_stage_kernel(
+		sim.A,
+		sim.B,
+		sim.A_stage,
+		sim.B_stage,
+		sim.A_accumulator,
+		sim.B_accumulator,
+		sim.A_next,
+		sim.B_next,
+		sim.width_logical,
+		sim.height_logical,
+		sim.width_physical,
+		sim.D_A,
+		sim.D_B,
+		sim.f,
+		sim.k,
+		dt,
+	)
+	sim_halo_refresh(sim, sim.A_next, sim.B_next)
+
+	// U_next = U + dt/6 (k1 + 2 k2 + 2 k3 + k4)
+	sim_integrate_rk4_final_stage_kernel(
+		sim.A,
+		sim.B,
+		sim.A_next,
+		sim.B_next,
+		sim.A_accumulator,
+		sim.B_accumulator,
+		sim.width_logical,
+		sim.height_logical,
+		sim.width_physical,
+		sim.D_A,
+		sim.D_B,
+		sim.f,
+		sim.k,
+		dt,
+	)
+
+	sim.A, sim.A_accumulator = sim.A_accumulator, sim.A
+	sim.B, sim.B_accumulator = sim.B_accumulator, sim.B
+
+	sim_halo_refresh(sim, sim.A, sim.B)
+}
+
+// Starts the accumulator at k1 = F(U) and builds the stage state U + stage_dt k1.
+// Preserve the rounding of the written expressions in the CPU reference.
+@(fast_math = {})
+sim_integrate_rk4_first_stage_kernel :: #force_inline proc "contextless" (
+	#no_alias A: []f64,
+	#no_alias B: []f64,
+	#no_alias A_accumulator: []f64,
+	#no_alias B_accumulator: []f64,
+	#no_alias A_next_stage: []f64,
+	#no_alias B_next_stage: []f64,
+	W_logical, H_logical, W_physical: int,
+	D_A, D_B, f, k, stage_dt: f64,
+) {
+	for irow_logical in 0 ..< H_logical {
+		start_physical := (irow_logical + 1) * W_physical + 1
+		end_physical := start_physical + W_logical
+
+		for i_physical in start_physical ..< end_physical {
+			dA_dt, dB_dt := gray_scott_rhs(A, B, i_physical, W_physical, D_A, D_B, f, k)
+
+			A_accumulator[i_physical] = dA_dt
+			B_accumulator[i_physical] = dB_dt
+
+			A_next_stage[i_physical] = A[i_physical] + dA_dt * stage_dt
+			B_next_stage[i_physical] = B[i_physical] + dB_dt * stage_dt
+		}
+	}
+}
+
+// Adds 2 F(Y) to the accumulator and builds the stage state U + stage_dt F(Y), where U is (A, B) and Y is the
+// current stage state.
+// Preserve the rounding of the written expressions in the CPU reference.
+@(fast_math = {})
+sim_integrate_rk4_middle_stage_kernel :: #force_inline proc "contextless" (
+	#no_alias A: []f64,
+	#no_alias B: []f64,
+	#no_alias A_stage: []f64,
+	#no_alias B_stage: []f64,
+	#no_alias A_accumulator: []f64,
+	#no_alias B_accumulator: []f64,
+	#no_alias A_next_stage: []f64,
+	#no_alias B_next_stage: []f64,
+	W_logical, H_logical, W_physical: int,
+	D_A, D_B, f, k, stage_dt: f64,
+) {
+	for irow_logical in 0 ..< H_logical {
+		start_physical := (irow_logical + 1) * W_physical + 1
+		end_physical := start_physical + W_logical
+
+		for i_physical in start_physical ..< end_physical {
+			dA_dt, dB_dt := gray_scott_rhs(A_stage, B_stage, i_physical, W_physical, D_A, D_B, f, k)
+
+			A_accumulator[i_physical] += 2 * dA_dt
+			B_accumulator[i_physical] += 2 * dB_dt
+
+			A_next_stage[i_physical] = A[i_physical] + dA_dt * stage_dt
+			B_next_stage[i_physical] = B[i_physical] + dB_dt * stage_dt
+		}
+	}
+}
+
+// Adds k4 = F(Y3) to the accumulator and overwrites it with U + dt/6 (k1 + 2 k2 + 2 k3 + k4), where U is (A, B).
+// Preserve the rounding of the written expressions in the CPU reference.
+@(fast_math = {})
+sim_integrate_rk4_final_stage_kernel :: #force_inline proc "contextless" (
+	#no_alias A: []f64,
+	#no_alias B: []f64,
+	#no_alias A_stage: []f64,
+	#no_alias B_stage: []f64,
+	#no_alias A_accumulator: []f64,
+	#no_alias B_accumulator: []f64,
+	W_logical, H_logical, W_physical: int,
+	D_A, D_B, f, k, dt: f64,
+) {
+	sixth_dt := dt / 6
+
+	for irow_logical in 0 ..< H_logical {
+		start_physical := (irow_logical + 1) * W_physical + 1
+		end_physical := start_physical + W_logical
+
+		for i_physical in start_physical ..< end_physical {
+			dA_dt, dB_dt := gray_scott_rhs(A_stage, B_stage, i_physical, W_physical, D_A, D_B, f, k)
+
+			A_accumulator[i_physical] = A[i_physical] + (A_accumulator[i_physical] + dA_dt) * sixth_dt
+			B_accumulator[i_physical] = B[i_physical] + (B_accumulator[i_physical] + dB_dt) * sixth_dt
 		}
 	}
 }
