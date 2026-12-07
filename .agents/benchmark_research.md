@@ -133,8 +133,8 @@ GPU Euler against the RK4 reference, developed states, T = 16, production dt:
   gave 3.2e-3 / 8e-4 at s = 1 and 2.2e-4 / 4.9e-5 at s = 4 (1024^2); sharp
   seeds gave 2.8e-2 at s = 1, t = 1.
 - Max errors grew 1.0-2.7x from 256^2 to 1024^2 (16x area) at equal s; RMS
-  changed by at most 1.2x. Extrapolating, the production 4K s = 16 maximum would be
-  about 1.5-3e-4 (prediction).
+  changed by at most 1.2x. At 4K s = 1 they did not grow further (see full
+  resolution below).
 - Errors concentrate on advancing fronts. Over T = 16 developed states change
   by 3.4-5.0e-2 max and 1.2-1.3e-2 RMS. With B displayed over [0, 0.45], one
   8-bit gray level is 1.8e-3, so the standard and strict tiers lie below one
@@ -143,18 +143,8 @@ GPU Euler against the RK4 reference, developed states, T = 16, production dt:
   MCUPS, gives 117 us/step, so production dt at s = 16 advances about 16.7
   time units/s at 4K, against about 42 at dt = 1.25/s^2.
 
-Largest passing power-of-two dt (developed, checkpoints 1, 4, 16):
-
-| Tier (max / RMS) | s = 1 | s = 4 | s = 8 | s = 16 |
-| --- | --- | --- | --- | --- |
-| Relaxed 1e-2 / 1e-3 | 1/s^2 | 1/s^2 | 1/s^2 | 1/s^2 |
-| Standard 1e-3 / 1e-4 | 1/s^2 | 1/s^2 | 1/s^2 | 1/s^2, fails below 0.25/s^2 |
-| Strict 1e-4 / 1e-5 | 0.25/s^2 | 1/s^2 | 1/s^2 | 1/s^2 only |
-
-For developed states, relaxed and standard never bind Euler; its accurate rate
-is set by stability. Strict binds at s = 1 by temporal error and at s = 16 by
-FP32 accumulation. Smooth-seeded states need 2^-4/s^2 at s = 1 for standard,
-and no investigated dt met strict to T = 64 at s = 1 or 4.
+Smooth-seeded states needed 2^-4/s^2 at s = 1 for standard, and no
+investigated dt met strict to T = 64 at s = 1 or 4.
 
 ## Comparison horizon
 
@@ -186,14 +176,8 @@ and no investigated dt met strict to T = 64 at s = 1 or 4.
   require 3.5 <= p <= 5.5 and D1/15 within budget, and stop with an error
   after four levels. Treat differences below about 1e-13 as roundoff without
   an order check, and fail on nonfinite values.
-- Predicted RK4 cost of two levels to T = 16 for the six workloads, from
-  `cpu_reference.md` step times: 0.1 s (256^2), 2 s (1024^2), and at 4K
-  19 s (s = 1), 78 s (s = 4), 310 s (s = 8) and 1240 s (s = 16), about
-  27 min total. T = 64 would take about 110 min, and a third level 64 min.
-  4K FP64 states are 133 MB each (A and B), so the IC and three checkpoints
-  for four 4K workloads take about 2 GB.
-- Search Euler dt downward from the largest stable value, and report a tier as
-  FP32-limited when halving stops reducing the error.
+- T = 64 would quadruple the reference cost (about 110 min for the four 4K
+  workloads), and a third level would add about 64 min.
 
 ## FP64 references (2026-12)
 
@@ -212,14 +196,74 @@ checkpoint, without order checks or extrapolation (`references.odin`).
 - Plain FP64 summation of a constant 4K difference field gave RMS with 7e-12
   relative error; compensated summation is unnecessary.
 - Unpinned RK4 took 12-13 ms/step at 1024^2, against 10.6 pinned.
+- All four 4K references accepted h = 1/(2 s^2), as predicted. Worst
+  differences (max / RMS over fields and checkpoints): 2.7e-8 / 2.2e-9 at
+  s = 1, 4.3e-13 / 4.2e-14 at s = 4, 4.7e-15 / 2.9e-16 at s = 8 and
+  8.9e-15 / 1.7e-15 at s = 16. Generation took 6.5, 83, 318 and 1269 s
+  (28 min, sequential, with brief GPU evaluations running alongside), about
+  103 ms per 4K RK4 step; each file is 379.7 MiB.
+
+## Euler accuracy at full resolution (2026-12)
+
+`just bench-accuracy rds` (`accuracy.odin`) on the frozen states against the
+stored references, with exact checkpoint schedules: candidates 1.1875/s^2
+(95% of the 1.25/s^2 diffusion bound) down to 2^-6/s^2. Worst over
+checkpoints, max(A, B) max / RMS; RX 6900 XT, Mesa 25.0.7:
+
+| Workload | Production 0.5/s^2 | 1.1875/s^2 | Lowest max (dt s^2) |
+| --- | ---: | ---: | ---: |
+| 256^2 s = 1 | 6.8e-5 / 1.4e-5 | 1.6e-4 / 3.2e-5 | 5.5e-6 / 1.7e-6 (2^-5) |
+| 1024^2 s = 1 | 1.6e-4 / 1.4e-5 | 3.7e-4 / 3.2e-5 | 1.0e-5 / 1.7e-6 (2^-5) |
+| 4K s = 1 | 1.6e-4 / 1.4e-5 | 3.7e-4 / 3.2e-5 | 1.0e-5 / 1.7e-6 (2^-5) |
+| 4K s = 4 | 7.2e-6 / 9.5e-7 | 1.0e-5 / 1.9e-6 | 6.4e-6 / 1.2e-6 (0.75) |
+| 4K s = 8 | 2.9e-5 / 3.8e-6 | 6.6e-6 / 5.5e-7 | 6.6e-6 / 5.5e-7 (1.1875) |
+| 4K s = 16 | 1.0e-4 / 2.4e-5 | 3.9e-5 / 4.3e-6 | 3.8e-5 / 5.9e-6 (0.75) |
+
+- Selected (largest passing candidate): relaxed and standard 1.1875/s^2 at
+  all six workloads, with standard ratios (worst error / threshold) of at
+  most 0.37; strict 0.25/s^2 at s = 1 (ratio 0.70-0.79) and 1.1875/s^2 at
+  s = 4, 8, 16 (0.19, 0.07, 0.43). The production timestep fails strict only
+  at 4K s = 16 (A RMS 2.4e-5, max 1.04e-4). Every selection lay at least 21%
+  inside its thresholds. The only result marked near a threshold was
+  0.375/s^2 at 256^2 (strict ratio 1.04), the candidate before the strict
+  selection, which other FP32 arithmetic could plausibly select.
+- Standard is stability-limited everywhere, confirming the exploratory
+  result; strict binds by temporal error at s = 1 only. At s = 1 errors fall
+  about linearly with dt to 2^-4/s^2, reach their minimum at 2^-5 and rise at
+  2^-6.
+- At s >= 4 FP32 accumulation dominates: below the error minimum each halving
+  about doubles the error, so it grows about linearly with the step count.
+  Smaller timesteps fail tiers the larger ones pass: 2^-4/s^2 fails strict at
+  s = 4, 1/8 fails strict at s = 8, 2^-6 fails standard at s = 8, and 2^-4 and
+  below fail standard at s = 16 (1.8e-4 RMS at 2^-4). FP64 CPU Euler on the
+  same s = 16 schedules (temporary) gave 2.1e-7 / 4.7e-8 at the production dt
+  and 5.0e-7 / 1.1e-7 at 1.1875/s^2, so 99% or more of the GPU error there is
+  FP32 (assuming the two contributions add). These are observations
+  on this GPU, not an established precision floor.
+- Error is not monotonic in dt near the top: at s = 4, 0.75/s^2 beat both
+  1.1875 and 0.5 on max error; at s = 16, 0.75 had the lowest max but a
+  higher RMS than 1.1875. The search therefore evaluates every candidate down
+  to the first pass and assumes no ordering.
+- Domain size: 1024^2 and 4K at s = 1 have identical maxima (1.587e-4
+  production, 3.679e-4 at 1.1875) in the same cell (183, 896), inside the
+  physical crop the two states share; 4K adds more large-error cells but none
+  larger, and RMS agrees to 1%. The exploratory 4K s = 16 extrapolation
+  (1.5-3e-4 production max) overestimated: 1.04e-4 measured, against 1.1e-4
+  at 1024^2 s = 16, a different 64x64-unit field.
+- 1.1875/s^2 stayed stable to T = 16 at every workload, including s = 1 where
+  the reaction Jacobian narrows the margin. Temporary checks at 4K s = 8:
+  2/s^2 became nonfinite by t = 4 (reported numerically invalid); 1.3/s^2
+  stayed finite with 7e17 error at t = 16 (an accuracy failure).
+- Repeated evaluations were bitwise identical on this GPU and driver.
+- Step counts to T = 16 at the standard selection: 15 instead of 32 at s = 1
+  and 217, 863, 3450 instead of 512, 2048, 8192 at s = 4, 8, 16 (2.1-2.4x
+  fewer); strict at s = 1 needs 64.
 
 ## Open questions
 
-- No 4K reference was performed; domain-size effects on maxima are
-  extrapolated.
 - Cross-driver or cross-GPU reproducibility of the developed state and of FP32
   errors is untested.
 - The FP32 accumulation mechanism (update stagnation against A ~ 1, stencil
   cancellation, rounding bias) was not isolated.
 - Nonlinear stability of Euler at dt s^2 > 1 was tested only on developed
-  fields at s >= 4 to T <= 64.
+  fields to T <= 64 (T = 16 at s = 1).
