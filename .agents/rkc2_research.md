@@ -259,7 +259,7 @@ $D_A=s^2$, $D_B=s^2/r$, with $r>0$, $s\ge0$. Benchmarks use $r=2$, the
 FP32 representations of $f=0.0545$, $k=0.062$, and frozen developed fields.
 The FP64 benchmark reference promotes the exact benchmark rate bits.
 See `src/rds/rds.odin`, `cpu/cpu.odin`, `gpu/gpu.odin` and
-`gpu/integrate.comp` under `src/rds/`, and `benchmarks/rds/{workloads,initial_states}.odin`.
+`gpu/euler.comp` under `src/rds/`, and `benchmarks/rds/{workloads,initial_states}.odin`.
 
 ### Diffusion spectrum
 
@@ -1935,10 +1935,8 @@ A new caller limit alone constrains future steps without a reset.
   arbitrary signed inputs and long pattern evolution have no
   qualification here. Direct versus reconstructed RHS differences
   remain a device-dependent performance choice, with formulation B
-  as fallback. Retain shared GPU simulation ownership, separate
-  integrator-specific procedures and explicit Euler and RKC2
-  naming. The eventual shader rename is `integrate.comp` to
-  `euler.comp`.
+  as fallback. Retain shared GPU simulation ownership and separate
+  integrator-specific entry points.
 
 - [10] R. A. Trompert and J. G. Verwer, *A static-regridding
   method for two-dimensional parabolic partial differential equations*,
@@ -2023,14 +2021,10 @@ switch methods without allocation or copying.
 
 ### Programs and field dispatches
 
-Keep the short Euler binding and submission code in `gpu.odin`. Rename
-`integrate.comp` to `euler.comp`, `sim_integrate` to
-`sim_integrate_euler`, `program` to `euler_program`,
-`INTEGRATE_SOURCE` to `EULER_SOURCE`, `WORKGROUP_SIZE` to
-`EULER_WORKGROUP_SIZE` and `Integrate_Uniform` to `Euler_Uniform`.
-Keep the Euler uniform locations and shader math. Give the RKC2 programs
+Euler submission stays in `gpu.odin` and loads `euler.comp` with the
+original uniform locations and shader math. The RKC2 programs have
 their own source, workgroup and uniform declarations in `rkc2.odin`.
-Use the existing `#load` and `graphics.compute_program_create` path.
+Both methods use `#load` and `graphics.compute_program_create`.
 
 Use `16×16` workgroups for the field passes and dispatch
 `(ceil(W/16), ceil(H/16), 1)`. This is a starting geometry with existing
@@ -2713,7 +2707,7 @@ the current render-frame clock as a compulsory endpoint. Measure
 the rate, render lag, retries and precision-floor cases before
 selecting that policy. Keep a single context and main thread.
 
-### Phase 2 and Phase 3 sequence
+### Implementation sequence
 
 1. **Name and establish ownership.** Rename the Euler shader and
    Odin names and update direct callers in `src/program/main.odin`,
@@ -2750,7 +2744,7 @@ selecting that policy. Keep a single context and main thread.
    and retain complex/nonnormal, high-frequency and sharp-transient
    controls. A valid fixed path and agreement of the device diagnostics
    with the Phase 1C contract gate adaptive qualification.
-4. **Phase 3, qualify and measure.** Add quick comparison support in
+4. **Phase 4, qualify and measure.** Add quick comparison support in
    `benchmarks/rds/{accuracy,performance,main,workloads}.odin` where
    needed and verify exact restored input for every role on each
    target driver before timing. Qualify all six workloads, all
@@ -2762,22 +2756,19 @@ selecting that policy. Keep a single context and main thread.
    AMD and NVIDIA where available. Retain the existing workloads,
    caches and history. Use temporary validation and scratch reports.
    Permanent tests require separate approval.
-5. **Choose after measurements.** Assess scalar readback overhead,
+5. **Phase 5, integrate the application.** Use the measured results to
+   inform application scheduling and any default integrator change.
+6. **Phase 6, optimize.** Assess scalar readback overhead,
    local FP64 diagnostics and FP32 reduction sensitivity, precise
    GLSL lowering, register/shared-memory pressure, alternative
    workgroup geometries, in-place storage and fixed final-stage
    fusion. Consider formulation B, alternate coefficient upload or
    resident adaptation only if an identified bottleneck and numerical
-   evidence warrant them. Leave application scheduling and any default
-   integrator change for after the numerical and performance results.
+   evidence warrant them.
 
 Phase 1D checked the specifications, texture-role permutations for
 degrees 2–64 with mode switches and rejections, and static memory
-and reduction counts. It performed no shader compilation, device
-arithmetic, restoration or GPU timing experiment. In particular,
-AMD/NVIDIA lowering, FP32 estimator decisions and GPU performance
-remain unverified. Future GPU experiments must use an already
-authorized context or separately approved isolated compositor setup.
+and reduction counts. Phase 2 records the first device execution below.
 
 - [12] Khronos Group, *The OpenGL Graphics System*, 4.6 Core Profile,
   May 5, 2022. Execution and completion §§2.1, 4.1, 4.3, buffers
@@ -2792,3 +2783,106 @@ authorized context or separately approved isolated compositor setup.
 - [9] GLSL 4.60.8, the language sections cited above and the linked PDF
   in Phase 1B are also available in the
   [official HTML specification](https://registry.khronos.org/OpenGL/specs/gl/GLSLangSpec.4.60.html).
+
+## Phase 2 · fixed-step GPU implementation and validation
+
+Fixed RKC2 uses formulation C and the Phase 1D five-texture schedule.
+The default simulation still owns two textures and compiles only Euler.
+A fixed-capable owner compiles both RKC2 field programs and builds its
+immutable FP64 degree table at creation. The fixed call publishes the
+rounded candidate by submission order after $m+1$ dispatches and
+leaves stability, accuracy and clock advancement to the caller.
+It reports host input, coefficient resolution and GL submission failures
+separately. The application and benchmark use Euler.
+
+On the Radeon RX 6900 XT (Navi 21), Mesa 25.0.7-2+deb13u1 radeonsi
+with LLVM 19.1.7, OpenGL 4.6 core and GLSL 4.60, all three shaders
+compiled and linked. The Euler shader remained byte-identical across the
+rename. Pre/post readback hashes matched on 3×3, 385×217, 4099×3 and
+5×1037 through 200 steps. The existing CPU and GPU tests passed, with
+identical Euler comparison diagnostics. All six Euler benchmark
+workloads retained their standard and strict selections.
+
+- The differentiated table agreed with the independent first-difference
+  construction within $1.96\times10^{-13}$ relative over degrees 2–64.
+  Absolute first- and second-order residuals were below
+  $1.56\times10^{-14}$ and $5.22\times10^{-15}$. At $h=1$,
+  the maximum packed unit-slope response discrepancy was
+  $3.118\times10^{-6}$ in FP64 and $6.914\times10^{-6}$ in the GPU
+  constant-slope fixture, matching Phase 1C.
+- Sampled normal base RHS values, increments and candidates matched
+  Phase 1B FP32 arithmetic bit for bit on this driver. Fused and split
+  stage 1 agreed, including the flushed-zero underflow cases. The
+  sub-ULP reaction fixture returned $-1.377500\times10^{-9}$ for
+  `dQ`, agreeing with the independent FP64 difference. The trivial
+  equilibrium was exact for all degrees, and the Phase 1B near-equilibrium
+  state stayed at its original rounded concentration after 32 steps.
+- On a 31×19 nonlinear periodic field at $t=2,m=7$, the 32-to-64
+  step refinement gave RMS orders 2.026 (A) and 2.019 (B). The
+  1,024- and 2,048-step FP64 RK4 references differed by $1.13\times10^{-14}$
+  max. B's apparent order fell to 1.50 at 128 steps as its RMS reached
+  $9.97\times10^{-8}$. The $m=64$ scale-16 checkerboard missed the
+  exact RKC2 polynomial by $9.24\times10^{-7}$ at the first positive
+  crest and $1.10\times10^{-5}$ at $-0.999L_{64}$, using the stencil
+  and adjusted $h$. The weak damping near both points matched Phase 1B.
+- The Phase 1B sharp scale-16 seed at $(h,m)=(1,27)$ reproduced the
+  $0.243$ max A defect against refined RK4 and the $3.04\times10^{-7}$
+  max A difference from a matched FP64 RKC2 step. This run's peak
+  intermediate A was 1.00813 in both the GPU trace and an independently
+  computed FP64 state recurrence. It did not reproduce the earlier
+  reported 1.0832. At $(h,m)=(1/256,2)$ the GPU A max/RMS defect at $t=1$
+  was $5.30\times10^{-6}/2.33\times10^{-6}$.
+- Temporary tracing verified geometry, active bindings, dispatch counts
+  and ownership for all degrees 2–64, including poisoned unused scratch
+  at stage 2. An alternating batch with no intermediate host waits matched
+  the traced sequence. State replacement, readback, immediate fragment
+  sampling and the benchmark's same-format restore copy worked across
+  rotations. Injected partial texture creation and storage, program
+  link, host allocation and late sampler failures released acquired
+  resources. An injected GL dispatch error prevented candidate publication.
+
+The following are independently maximized over both fields and
+$t=1,4,16$ against the existing digest-verified 4K FP64 RK4 caches.
+Separate per-field comparisons met strict at every checkpoint.
+Temporary shader instrumentation observed finite base values, RHS,
+increments, implied stage states and candidates throughout these runs.
+The instrumented and uninstrumented checkpoint metrics agreed.
+
+| Scale | Nominal $(h,m)$ | Max error | RMS error |
+| ---: | ---: | ---: | ---: |
+| 1 | 1, 2 | 4.22e-6 | 2.49e-7 |
+| 4 | 1, 7 | 4.74e-7 | 5.95e-8 |
+| 8 | 1, 14 | 4.36e-7 | 5.41e-8 |
+| 16 | 1, 27 | 1.67e-6 | 1.28e-7 |
+| 16 | 1, 64 | 1.67e-6 | 1.28e-7 |
+| 16 | 4, 53 | 6.02e-6 | 6.49e-7 |
+| 16 | 6.5, 64 | 1.34e-5 | 1.42e-6 |
+
+The 6.5 trial used steps $(1,3,6.5,5.5)$, reaching
+$h\rho_D/L_{64}=0.995$ on one developed state. The sharp seed and
+checkerboard results illustrate why this finding is specific to that
+trajectory.
+
+RG32F transfer preserved subnormal bits on radeonsi,
+while shader arithmetic flushed subnormal inputs and products, including
+the candidate addition. The fixed pack therefore rejects subnormal
+`H1`, `H` or `K` as coefficient resolution failures even if their host
+response would pass. Phase 3 should apply the same reasoning to its
+new probe and estimator coefficients and distinguish flushing from
+endpoint concentration stagnation.
+
+A secondary check on Intel UHD 770 (ADL-S GT1) with Mesa 25.0.7 iris
+found a batching-dependent stationary failure. A 17×19 scale-16
+$(1,0)$ field reached $A=0.7403$ after 16 asynchronous steps at
+$h=0.002,m=64$. Per-step readback or `glFlush` avoided the failure
+in the tested sequences. The failure persisted with `ALL_BARRIER_BITS`
+after every dispatch. The same hardware and solver passed the stationary,
+stage, convergence and rotation controls using process-local Mesa 26.1.6.
+The prescribed field barriers cover the producer and consumer
+accesses under OpenGL 4.6 §7.13.2. The result is consistent with a
+driver batching defect. Mesa 25.1.6 lists two iris fixes for compute
+batch state, although the specific cause was unconfirmed. Use the
+qualified AMD configuration for Phase 3 and repeat asynchronous
+rotation, readback and numerical diagnostics on NVIDIA.
+[OpenGL 4.6 core specification](https://registry.khronos.org/OpenGL/specs/gl/glspec46.core.pdf)
+· [Mesa 25.1.6 release notes](https://docs.mesa3d.org/relnotes/25.1.6.html)

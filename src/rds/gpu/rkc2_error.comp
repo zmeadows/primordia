@@ -1,0 +1,63 @@
+#version 460 core
+
+// Fixed base evaluation and stage 1 share the same rounded RHS.
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(binding = 0) uniform sampler2D base_state;
+layout(binding = 0, rg32f) uniform writeonly image2D base_rhs;
+layout(binding = 1, rg32f) uniform writeonly image2D first_increment;
+
+layout(location = 0) uniform vec4 model; // D_A, D_B, f, k
+layout(location = 1) uniform int mode;
+layout(location = 2) uniform float H1;
+
+const int FIXED_BASE = 0;
+
+// Same neighbor order and grouping as the increment stencil in rkc2.comp.
+vec2 laplacian(sampler2D field, ivec2 cell, ivec2 size, vec2 center)
+{
+    ivec2 low = ivec2(cell.x == 0 ? size.x - 1 : cell.x - 1,
+                     cell.y == 0 ? size.y - 1 : cell.y - 1);
+    ivec2 high = ivec2(cell.x == size.x - 1 ? 0 : cell.x + 1,
+                      cell.y == size.y - 1 ? 0 : cell.y + 1);
+
+    precise vec2 n = texelFetch(field, ivec2(cell.x, low.y), 0).rg - center;
+    precise vec2 w = texelFetch(field, ivec2(low.x, cell.y), 0).rg - center;
+    precise vec2 e = texelFetch(field, ivec2(high.x, cell.y), 0).rg - center;
+    precise vec2 s = texelFetch(field, ivec2(cell.x, high.y), 0).rg - center;
+    precise vec2 nw = texelFetch(field, low, 0).rg - center;
+    precise vec2 ne = texelFetch(field, ivec2(high.x, low.y), 0).rg - center;
+    precise vec2 sw = texelFetch(field, ivec2(low.x, high.y), 0).rg - center;
+    precise vec2 se = texelFetch(field, high, 0).rg - center;
+    precise vec2 axial = (n + w) + (e + s);
+    precise vec2 diagonal = (nw + ne) + (sw + se);
+    precise vec2 result = 0.2 * axial + 0.05 * diagonal;
+    return result;
+}
+
+vec2 full_rhs(vec2 base, vec2 L)
+{
+    float A = base.x;
+    float B = base.y;
+    precise float Q = (A * B) * B;
+    precise vec2 F0 = vec2((model.x * L.x - Q) + model.z * (1.0 - A),
+                           (model.y * L.y + Q) - (model.z + model.w) * B);
+    return F0;
+}
+
+void main()
+{
+    ivec2 cell = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = textureSize(base_state, 0);
+    if (any(greaterThanEqual(cell, size))) {
+        return;
+    }
+
+    if (mode == FIXED_BASE) {
+        vec2 base = texelFetch(base_state, cell, 0).rg;
+        vec2 F0 = full_rhs(base, laplacian(base_state, cell, size, base));
+        precise vec2 d1 = H1 * F0;
+        imageStore(base_rhs, cell, vec4(F0, 0.0, 0.0));
+        imageStore(first_increment, cell, vec4(d1, 0.0, 0.0));
+    }
+}

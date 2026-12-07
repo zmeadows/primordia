@@ -34,13 +34,21 @@ Reaction_Diffusion_Sim :: struct {
 	N_logical:                     int,
 	D_A, D_B, f, k:                f32,
 	storage:                       State_Textures,
+	rkc2:                          RKC2_Resources,
 	euler_program:                 u32, // Euler compute program, 0 when not owned
 	sampler:                       u32, // periodic nearest-texel sampler, 0 when not owned
 }
 
+// Defaults to Euler-only allocation. Fixed RKC2 capability also supports Euler.
 // Returns a zero simulation and false on allocation or OpenGL failure.
 @(require_results)
-sim_create :: proc(settings: rds.Reaction_Diffusion_Settings) -> (result: Reaction_Diffusion_Sim, ok: bool) {
+sim_create :: proc(
+	settings: rds.Reaction_Diffusion_Settings,
+	rkc2_capability := RKC2_Capability.None,
+) -> (
+	result: Reaction_Diffusion_Sim,
+	ok: bool,
+) {
 	dims := cmn.extract_dimensions(settings.dims)
 	W, H := dims[0], dims[1]
 	N := W * H
@@ -77,13 +85,17 @@ sim_create :: proc(settings: rds.Reaction_Diffusion_Settings) -> (result: Reacti
 
 	// The binding's debug wrappers consume GL errors. Check the underlying
 	// calls directly so allocation and transfer failures reach the caller.
-	textures: [2]u32
-	gl.impl_CreateTextures(gl.TEXTURE_2D, len(textures), raw_data(&textures))
-	sim.storage.current, sim.storage.scratch[0] = textures[0], textures[1]
+	texture_count := 2
+	if rkc2_capability == .Fixed do texture_count = 5
+	textures: [5]u32
+	gl.impl_CreateTextures(gl.TEXTURE_2D, i32(texture_count), raw_data(&textures))
+	sim.storage.current = textures[0]
+	sim.storage.scratch = {textures[1], textures[2], textures[3]}
+	sim.rkc2.base_rhs = textures[4]
 	defer if !ok do sim_destroy(&sim)
 	if !gl_succeeded("creating simulation textures") do return {}, false
 
-	for texture in textures {
+	for texture in textures[:texture_count] {
 		gl.impl_TextureStorage2D(texture, 1, gl.RG32F, i32(W), i32(H))
 		if !gl_succeeded("allocating RG32F storage") do return {}, false
 	}
@@ -93,25 +105,35 @@ sim_create :: proc(settings: rds.Reaction_Diffusion_Settings) -> (result: Reacti
 	sim.euler_program = graphics.compute_program_create(EULER_SOURCE)
 	if sim.euler_program == 0 do return {}, false
 
+	if rkc2_capability == .Fixed && !rkc2_resources_create(&sim.rkc2) do return {}, false
+
 	// A sampler object overrides the sampling state of whichever texture is
 	// bound to its unit, so the integrator controls wrapping and filtering.
 	gl.impl_CreateSamplers(1, &sim.sampler)
 	if !gl_succeeded("creating the simulation sampler") do return {}, false
-	gl.SamplerParameteri(sim.sampler, gl.TEXTURE_WRAP_S, gl.REPEAT)
-	gl.SamplerParameteri(sim.sampler, gl.TEXTURE_WRAP_T, gl.REPEAT)
-	gl.SamplerParameteri(sim.sampler, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
-	gl.SamplerParameteri(sim.sampler, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+	gl.impl_SamplerParameteri(sim.sampler, gl.TEXTURE_WRAP_S, gl.REPEAT)
+	gl.impl_SamplerParameteri(sim.sampler, gl.TEXTURE_WRAP_T, gl.REPEAT)
+	gl.impl_SamplerParameteri(sim.sampler, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+	gl.impl_SamplerParameteri(sim.sampler, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+	if !gl_succeeded("configuring the simulation sampler") do return {}, false
 
 	return sim, true
 }
 
 // Deletes all simulation resources and clears the owner. A zero simulation owns nothing.
 sim_destroy :: proc(sim: ^Reaction_Diffusion_Sim) {
-	if sim.storage.current != 0 || sim.storage.scratch[0] != 0 {
-		textures := [4]u32{sim.storage.current, sim.storage.scratch[0], sim.storage.scratch[1], sim.storage.scratch[2]}
+	textures := [5]u32 {
+		sim.storage.current,
+		sim.storage.scratch[0],
+		sim.storage.scratch[1],
+		sim.storage.scratch[2],
+		sim.rkc2.base_rhs,
+	}
+	if textures != ([5]u32{}) {
 		gl.DeleteTextures(len(textures), raw_data(&textures))
 	}
 	if sim.euler_program != 0 do gl.DeleteProgram(sim.euler_program)
+	rkc2_resources_destroy(&sim.rkc2)
 	if sim.sampler != 0 do gl.DeleteSamplers(1, &sim.sampler)
 	sim^ = {}
 }

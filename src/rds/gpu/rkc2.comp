@@ -1,0 +1,83 @@
+#version 460 core
+
+// Formulation C of .agents/rkc2_research.md. Keep the field bindings,
+// workgroup size and uniform locations in step with rkc2.odin.
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(binding = 0) uniform sampler2D prev_field;
+layout(binding = 1) uniform sampler2D base_state;
+layout(binding = 2) uniform sampler2D base_rhs;
+layout(binding = 3) uniform sampler2D prev2_field;
+layout(binding = 0, rg32f) uniform writeonly image2D output_field;
+
+layout(location = 0) uniform vec4 model; // D_A, D_B, f, k
+layout(location = 1) uniform int mode;
+layout(location = 2) uniform vec4 stage; // mu, nu, H, K
+
+const int SECOND = 0;
+const int RECONSTRUCT = 2;
+
+vec2 laplacian(sampler2D field, ivec2 cell, ivec2 size, vec2 center)
+{
+    ivec2 low = ivec2(cell.x == 0 ? size.x - 1 : cell.x - 1,
+                     cell.y == 0 ? size.y - 1 : cell.y - 1);
+    ivec2 high = ivec2(cell.x == size.x - 1 ? 0 : cell.x + 1,
+                      cell.y == size.y - 1 ? 0 : cell.y + 1);
+
+    // Subtract each neighbor separately to retain small differences on smooth fields.
+    precise vec2 n = texelFetch(field, ivec2(cell.x, low.y), 0).rg - center;
+    precise vec2 w = texelFetch(field, ivec2(low.x, cell.y), 0).rg - center;
+    precise vec2 e = texelFetch(field, ivec2(high.x, cell.y), 0).rg - center;
+    precise vec2 s = texelFetch(field, ivec2(cell.x, high.y), 0).rg - center;
+    precise vec2 nw = texelFetch(field, low, 0).rg - center;
+    precise vec2 ne = texelFetch(field, ivec2(high.x, low.y), 0).rg - center;
+    precise vec2 sw = texelFetch(field, ivec2(low.x, high.y), 0).rg - center;
+    precise vec2 se = texelFetch(field, high, 0).rg - center;
+    precise vec2 axial = (n + w) + (e + s);
+    precise vec2 diagonal = (nw + ne) + (sw + se);
+    precise vec2 result = 0.2 * axial + 0.05 * diagonal;
+    return result;
+}
+
+vec2 rhs_difference(vec2 base, vec2 d, vec2 L)
+{
+    float A = base.x;
+    float B = base.y;
+    float alpha = d.x;
+    float beta = d.y;
+
+    // Factor Q(base + d) - Q(base) to retain sub-ULP increments.
+    precise float B_stage = B + beta;
+    precise float dQ = (alpha * B_stage) * B_stage + (A * beta) * (2.0 * B + beta);
+    precise vec2 delta = vec2((model.x * L.x - dQ) - model.z * alpha,
+                              (model.y * L.y + dQ) - (model.z + model.w) * beta);
+    return delta;
+}
+
+void main()
+{
+    ivec2 cell = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = textureSize(prev_field, 0);
+    if (any(greaterThanEqual(cell, size))) {
+        return;
+    }
+
+    vec2 prev = texelFetch(prev_field, cell, 0).rg;
+    vec2 base = texelFetch(base_state, cell, 0).rg;
+    if (mode == RECONSTRUCT) {
+        precise vec2 candidate = base + prev;
+        imageStore(output_field, cell, vec4(candidate, 0.0, 0.0));
+        return;
+    }
+
+    vec2 prev2 = vec2(0.0);
+    if (mode != SECOND) {
+        prev2 = texelFetch(prev2_field, cell, 0).rg;
+    }
+    vec2 F0 = texelFetch(base_rhs, cell, 0).rg;
+    vec2 delta = rhs_difference(base, prev, laplacian(prev_field, cell, size, prev));
+
+    precise vec2 base_term = stage.x * prev + stage.y * prev2;
+    precise vec2 next = (base_term + stage.w * F0) + stage.z * delta;
+    imageStore(output_field, cell, vec4(next, 0.0, 0.0));
+}
