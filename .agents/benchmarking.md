@@ -27,11 +27,70 @@ measurement below is to replace.
   GPU MCUPS unchanged and lowered wall MCUPS by up to 3.5% at 256x256, without
   reducing dispersion. The benchmark recipes set neither.
 
-## Fixed-horizon performance (`just bench-performance rds`, 2026-12)
+## Fixed-horizon performance protocol (`performance.odin`)
 
-`performance.odin` times complete trajectories from the frozen state to
-t = 16, restoring the state with a GPU texture copy. Measured with the desktop
-session running (sporadic 0-6% GPU busy when otherwise idle).
+The adopted methodology of `just bench-performance rds`; the source is
+authoritative for details.
+
+- Configurations: per workload and tier, the production timestep and the
+  largest candidate meeting the tier, both evaluated afresh by the accuracy
+  search; identical configurations are measured once. Only numerically valid
+  evaluations are measured; a failing production timestep is measured for
+  diagnosis and excluded from speedups.
+- Trajectory: restore the frozen state into the simulation's current texture
+  (`glMemoryBarrier(ALL_BARRIER_BITS)`, `glCopyImageSubData` from a
+  benchmark-only immutable RG32F texture), then submit the accuracy
+  evaluation's exact Euler schedule from t = 0 to 16, without readbacks.
+- Sample: `glFinish`; start the wall clock; timestamp; K trajectories, each
+  with a timestamp after its restore and after its last step; `glFinish`; stop
+  the wall clock; check `glGetError`; read the timestamps. K is calibrated
+  during warmup toward 100 ms of wall time (1 for longer trajectories, at most
+  4096) and then fixed.
+- Metrics per sample, median and MAD over samples: wall-clock efficiency
+  K * 16 / wall time, which includes the K restores and one synchronization;
+  GPU integration efficiency K * 16 / summed integration intervals. The
+  non-integration GPU fraction is the rest of the GPU interval (restores,
+  barriers, gaps). The two efficiencies answer different questions: practical
+  throughput of this benchmark loop versus the integration work alone, and
+  the latter may include GPU idle time during submission.
+- Fixed-overhead bias: each trajectory pays one full-field copy (measured
+  1.6 us at 256^2, about 16 us at 1024^2, 175-211 us at 4K), the cost of about
+  one Euler step. Its share of wall time grows as integrators get faster: 5.6%
+  and 10.7% for tuned Euler at 256^2 and 4K s = 1, under 1% at s >= 4, and,
+  for example, about 19% at 4K s = 1 for an integrator twice as fast as tuned
+  Euler. Compare faster integrators on GPU integration efficiency as well.
+- Warmup and sampling: quick 0.5 s warmup, at least 2 s timed wall time and 3
+  samples; recorded 2 s, 10 s and 5.
+- Counters exist only for valid evaluations, which complete the horizon:
+  accepted and rejected steps, full-field RHS evaluations, mean and maximum
+  stages per attempted step (Euler: steps, 0, steps, 1, 1). An invalid
+  evaluation records the steps executed before it stopped, the checkpoints
+  compared and the failure.
+- Errors: preparation calls that can fail at run time (reset texture, query
+  creation) use `gl.impl_*` with an immediate `impl_GetError` check, as the
+  simulation does, because the binding's debug wrappers clear errors after
+  every call. Calls in the timed loop use the wrappers: release builds detect
+  their errors after each sample; debug builds print them at the failing call
+  and continue, as for `sim_integrate`.
+- Synchronization of the restore copy is not fully specified. OpenGL 4.6
+  section 7.13.2 synchronizes API commands with each other implicitly but not
+  shader image stores, and no barrier bit lists `CopyImageSubData`;
+  `TEXTURE_UPDATE_BARRIER_BIT` lists `CopyTex*`, and `ALL_BARRIER_BITS` covers
+  only the listed operations. Mesa 25.0.7 maps `TEXTURE_UPDATE_BARRIER_BIT` to
+  texture updates including blit destinations, which is how it implements the
+  copy, and radeonsi synchronizes its copies itself. The reset texture's
+  creation (`TextureSubImage2D`, then a copy) involves only API commands. The
+  copy into the current texture is bit-exact on radeonsi; validate it on
+  NVIDIA before trusting other drivers. A compute-shader copy guarded only by
+  `SHADER_IMAGE_ACCESS` and `TEXTURE_FETCH` barriers would be fully specified;
+  it was bit-exact too, but 20% faster at 256^2 and 9% slower at 4K, so it was
+  not adopted without evidence of a driver problem.
+
+## Fixed-horizon experimental findings (2026-12)
+
+Measured with the desktop session running (sporadic 0-6% GPU busy when
+otherwise idle). A run during which another application started gave 256^2
+rates 1.5-2.5% above a repeat on the idle desktop.
 
 - Synchronizing after every trajectory (restore, `glFinish`, time one
   trajectory) is distorted by clock management whenever trajectories are short.
@@ -42,18 +101,20 @@ session running (sporadic 0-6% GPU busy when otherwise idle).
   the clock (about 2350 against 2246 MHz) and trajectories ran 4-6% faster on
   the GPU than queued or continuous integration. At 4K s = 16 (0.4-1 s
   trajectories) every method agreed within 1%.
-- Queuing about 100 ms of trajectories per synchronization, each with its own
-  GPU restore, matched continuous integration per step within 3%. Compare per
-  step, not per simulated time: shortened checkpoint steps lower the mean dt.
+- Queued trajectories matched continuous integration per step within 3%.
+  Compare per step, not per simulated time: shortened checkpoint steps lower
+  the mean dt.
 - Timestamp pairs and `TIME_ELAPSED` gave identical intervals (within 0.1 us).
   Omitting queries changed wall time by under 0.5%. Integration ran at the same
   speed with and without a preceding restore copy, within 2%.
-- The restore copy takes about 3 us at 256^2, 16 us at 1024^2 and 175-215 us at
-  4K: 2-11% of the GPU interval at s = 1 (10.7% for 15-step trajectories at 4K)
-  and under 1% at s >= 4. The reset-inclusive wall rate therefore understates
-  s = 1 speedups: 2.00x wall against 2.14x integration-only GPU at 4K s = 1.
-  Wall time per 100 ms sample was 1-2% above the reset-inclusive GPU interval.
+- Without restores the non-integration GPU fraction fell to 0.00-0.16%, so the
+  timestamps isolate the integration and the fraction is essentially the copy.
+  The barrier did not matter: all bits, the texture-update bit alone and no
+  barrier gave the same rates and bit-exact states. At 4K the copy reads and
+  writes about 760 GB/s, so a different copy mechanism is unlikely to remove
+  much of it. Wall time per 100 ms sample was 1-2% above the GPU interval.
 - Per-sample rates were unimodal, within -2.8% and +2.2% of the median, with
-  0.02-0.35% MAD; GPU-resident restoration removed the legacy bimodality.
-  Quick and recorded medians agreed within 0.5%. During sampling the shader
-  clock held near 2570 MHz at 256^2, 2265 at 1024^2 and 2222 at 4K.
+  0.02-0.54% MAD; GPU-resident restoration removed the legacy bimodality.
+  Quick and recorded medians, and repeated recorded runs, agreed within 0.5%.
+  During sampling the shader clock held near 2570 MHz at 256^2, 2265 at
+  1024^2 and 2222 at 4K.

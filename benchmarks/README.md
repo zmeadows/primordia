@@ -45,12 +45,16 @@ and the largest candidate that meets the tier, selected afresh as
 `bench-accuracy` does, in about 45 seconds. It takes workload names and
 `--tier` as `bench-accuracy` does, and `--mode recorded` for longer sampling;
 it records nothing. Every timed trajectory restores the frozen state on the GPU
-and integrates the accuracy evaluation's schedule to t = 16. Results are
-simulated time per second, median and MAD over samples of about 100 ms of
-queued trajectories. Wall time includes the GPU restorations and one
-synchronization per sample; GPU time, from timestamp queries, covers
-integration only. Production timesteps that fail the tier are measured for
-diagnosis only. Reported GPU memory counts the integrator's two state textures,
+and integrates the accuracy evaluation's schedule to t = 16. Output reports the
+worst errors over the checkpoints, and rates as simulated time per second,
+median and MAD over samples of about 100 ms of queued trajectories:
+`sim time/wall s` includes the benchmark-only GPU restorations and one
+synchronization per sample, while `sim time/GPU s` covers the integration
+intervals only, from timestamp queries, and may include GPU idle time during
+submission. `non-int GPU` is the rest of the GPU interval, mostly the
+restorations; it weighs more on faster integrators. Production timesteps that
+fail the tier are measured for diagnosis only, and numerically invalid ones are
+not measured. Reported GPU memory counts the integrator's two state textures,
 not the benchmark's restore copy.
 
 MCUPS is millions of logical cell updates per second. In `just bench rds` and
