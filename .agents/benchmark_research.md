@@ -2,9 +2,9 @@
 
 Findings behind the RDS benchmark's design around accurate simulated time per
 wall-clock second (2026-12): initial conditions, FP64 references, FP32 Euler
-accuracy and performance measurement. These are observations and the reasons
-for rejecting alternatives; the adopted methodology is in `benchmarking.md` and
-the source. Hardware: i5-12600K, RX 6900 XT, Mesa 25.0.7.
+accuracy and performance measurement, and the application's Euler timestep.
+These are observations and the reasons for rejecting alternatives; the adopted
+methodology is in `benchmarking.md` and the source. Hardware: i5-12600K, RX 6900 XT, Mesa 25.0.7.
 
 ## Method
 
@@ -22,7 +22,7 @@ the source. Hardware: i5-12600K, RX 6900 XT, Mesa 25.0.7.
   max(A, B) / max(rms A, rms B).
 - Timesteps were powers of two (exact in FP32, checkpoint-aligned): RK4
   h0 = min(1/4, 1/s^2), halved per level; Euler dt = 2^-j / s^2, so j = 1 is
-  the production 0.5/s^2. Non-dyadic Euler dt = 1/m put n f32(dt) within
+  0.5/s^2. Non-dyadic Euler dt = 1/m put n f32(dt) within
   3.6e-6 of t = 64, negligible.
 
 ## Initial conditions
@@ -111,7 +111,7 @@ development above for 256^2 and 1024^2 at s = 1 and 4K at s = 1, 4, 8, 16.
 
 ## FP32 Euler accuracy
 
-GPU Euler against the RK4 reference, developed states, T = 16, production dt:
+GPU Euler against the RK4 reference, developed states, T = 16, dt = 0.5/s^2:
 
 | Workload | GPU FP32 | FP64 Euler, same dt | dt = 1/s^2 (GPU) |
 | --- | ---: | ---: | ---: |
@@ -123,15 +123,15 @@ GPU Euler against the RK4 reference, developed states, T = 16, production dt:
 
 - Temporal error at fixed dt s^2 scales as 1/s^2; FP32 error grows with the
   step count, roughly N^0.8-1 rather than sqrt(N), so it rises when dt is
-  halved. They cross near s = 2-4 at the production dt. At s >= 8 more than
-  97% of the production error is FP32, and every halving increased it; the
+  halved. They cross near s = 2-4 at 0.5/s^2. At s >= 8 more than 97% of the
+  error at 0.5/s^2 is FP32, and every halving increased it; the
   minimum lies at the largest stable dt. At s = 1 the GPU minimum is about
   5e-6 / 1.7e-6 at dt = 1/32, rising to 4e-5 at 1/256.
 - Euler stayed stable and accurate at dt s^2 = 1.23 (s = 4, 8) and 1.2488
-  (s = 16), the latter giving 1.7e-5 / 2.0e-6 at T = 16, against 1.1e-4 at the
-  production dt. The reaction Jacobian (about -0.25 on A) shrinks this margin
+  (s = 16), the latter giving 1.7e-5 / 2.0e-6 at T = 16, against 1.1e-4 at
+  0.5/s^2. The reaction Jacobian (about -0.25 on A) shrinks this margin
   at small s; dt s^2 > 1 was not tried at s = 1.
-- Seeded states have larger temporal error: smooth seeds at the production dt
+- Seeded states have larger temporal error: smooth seeds at 0.5/s^2
   gave 3.2e-3 / 8e-4 at s = 1 and 2.2e-4 / 4.9e-5 at s = 4 (1024^2); sharp
   seeds gave 2.8e-2 at s = 1, t = 1.
 - Max errors grew 1.0-2.7x from 256^2 to 1024^2 (16x area) at equal s; RMS
@@ -142,7 +142,7 @@ GPU Euler against the RK4 reference, developed states, T = 16, production dt:
   8-bit gray level is 1.8e-3, so the standard and strict tiers lie below one
   level; no perceptual testing was done.
 - GPU throughput: 15.5 us/step at 1024^2; the removed batch benchmark's
-  recorded 4K figure, 71,000 MCUPS, gives 117 us/step, so production dt at s = 16 advances about 16.7
+  recorded 4K figure, 71,000 MCUPS, gives 117 us/step, so 0.5/s^2 at s = 16 advances about 16.7
   time units/s at 4K, against about 42 at dt = 1.25/s^2.
 
 Smooth-seeded states needed 2^-4/s^2 at s = 1 for standard, and no
@@ -210,7 +210,7 @@ stored references, with exact checkpoint schedules: candidates 1.1875/s^2
 (95% of the 1.25/s^2 diffusion bound) down to 2^-6/s^2. Worst over
 checkpoints, max(A, B) max / RMS; RX 6900 XT, Mesa 25.0.7:
 
-| Workload | Production 0.5/s^2 | 1.1875/s^2 | Lowest max (dt s^2) |
+| Workload | 0.5/s^2 | 1.1875/s^2 | Lowest max (dt s^2) |
 | --- | ---: | ---: | ---: |
 | 256^2 s = 1 | 6.8e-5 / 1.4e-5 | 1.6e-4 / 3.2e-5 | 5.5e-6 / 1.7e-6 (2^-5) |
 | 1024^2 s = 1 | 1.6e-4 / 1.4e-5 | 3.7e-4 / 3.2e-5 | 1.0e-5 / 1.7e-6 (2^-5) |
@@ -222,7 +222,7 @@ checkpoints, max(A, B) max / RMS; RX 6900 XT, Mesa 25.0.7:
 - Selected (largest passing candidate): relaxed and standard 1.1875/s^2 at
   all six workloads, with standard ratios (worst error / threshold) of at
   most 0.37; strict 0.25/s^2 at s = 1 (ratio 0.70-0.79) and 1.1875/s^2 at
-  s = 4, 8, 16 (0.19, 0.07, 0.43). The production timestep fails strict at
+  s = 4, 8, 16 (0.19, 0.07, 0.43). 0.5/s^2 fails strict at
   s = 1 (A RMS 1.4e-5, ratio 1.40-1.59) and at 4K s = 16 (A RMS 2.4e-5, max
   1.04e-4), and meets it at s = 4 and 8. Every selection lay at least 21%
   inside its thresholds. The only result marked near a threshold was
@@ -237,7 +237,7 @@ checkpoints, max(A, B) max / RMS; RX 6900 XT, Mesa 25.0.7:
   Smaller timesteps fail tiers the larger ones pass: 2^-4/s^2 fails strict at
   s = 4, 1/8 fails strict at s = 8, 2^-6 fails standard at s = 8, and 2^-4 and
   below fail standard at s = 16 (1.8e-4 RMS at 2^-4). FP64 CPU Euler on the
-  same s = 16 schedules (temporary) gave 2.1e-7 / 4.7e-8 at the production dt
+  same s = 16 schedules (temporary) gave 2.1e-7 / 4.7e-8 at 0.5/s^2
   and 5.0e-7 / 1.1e-7 at 1.1875/s^2, so 99% or more of the GPU error there is
   FP32 (assuming the two contributions add). These are observations
   on this GPU, not an established precision floor.
@@ -246,10 +246,10 @@ checkpoints, max(A, B) max / RMS; RX 6900 XT, Mesa 25.0.7:
   higher RMS than 1.1875. The search therefore evaluates every candidate down
   to the first pass and assumes no ordering.
 - Domain size: 1024^2 and 4K at s = 1 have identical maxima (1.587e-4
-  production, 3.679e-4 at 1.1875) in the same cell (183, 896), inside the
+  at 0.5, 3.679e-4 at 1.1875) in the same cell (183, 896), inside the
   physical crop the two states share; 4K adds more large-error cells but none
   larger, and RMS agrees to 1%. The exploratory 4K s = 16 extrapolation
-  (1.5-3e-4 production max) overestimated: 1.04e-4 measured, against 1.1e-4
+  (1.5-3e-4 max at 0.5/s^2) overestimated: 1.04e-4 measured, against 1.1e-4
   at 1024^2 s = 16, a different 64x64-unit field.
 - 1.1875/s^2 stayed stable to T = 16 at every workload, including s = 1 where
   the reaction Jacobian narrows the margin. Temporary checks at 4K s = 8:
@@ -260,6 +260,45 @@ checkpoints, max(A, B) max / RMS; RX 6900 XT, Mesa 25.0.7:
   and 217, 863, 3450 instead of 512, 2048, 8192 at s = 4, 8, 16 (2.1-2.4x
   fewer); strict at s = 1 needs 64.
 
+## Application timestep (2026-12)
+
+`src/program/main.odin` steps the application at dt = 1 / (1 + D_max), D_max
+the larger diffusion coefficient, at 900 simulated time units per second. The
+previous fixed dt = 0.5 was unstable for D_max > 1.25 / 0.5 = 2.5 (every
+explicit s >= 2 configuration tested diverged). Temporary GPU runs on 256^2
+compared candidate policies with dt = 0.5 and with the same configuration at
+1/16 of the policy's dt, to t = 10^4: all six diffusion presets plus explicit
+r = 0.5 at s = 1 and 2, r = 2 at s = 2 and 4, and r = 4 at s = 1.5; all six
+feed/kill presets; seven initial conditions, including the sharp
+checkerboard, random and single-square presets.
+
+- dt = 1 / max(1, D_max) (80% of the diffusion bound 1.25 / D_max, floored)
+  failed at D_max = 1: with zero feed and kill rates B approaches 1, the
+  reaction adds a rate of about B^2 to A, and dt (1.6 D + B^2) exceeded 2.
+  Those runs settled at mean B 0.67-0.81 instead of 0.87-1.0, and became
+  nonfinite for A_Triple. Mitosis with boundary seeds also changed
+  qualitatively by t = 10^4 (patterned fraction 0.076 against 0.011 for both
+  dt = 0.5 and the fine run).
+- dt = 1 / (1 + D_max) keeps every preset at D_max = 1, including the
+  default, at the previous dt = 0.5 exactly, raises it to 0.67-1 for weaker
+  diffusion, and tends to 1/s^2 at large s. All 462 runs stayed finite; the
+  pattern statistics at t = 10^4 matched dt = 0.5 or the fine run except as
+  below. For the weaker-diffusion presets, whose timestep rose above 0.5, the
+  worst error at t = 1 grew from 3-6e-2 to 1.0-1.5e-1 max against the fine
+  run, from sharp initial conditions; later checkpoints showed no qualitative
+  change.
+- Long horizons are chaotic for some presets and say little about the
+  timestep. Spirals with boundary seeds at r = 2, s = 2 differed completely
+  between FP32 GPU and FP64 CPU at the same dt by t = 10^4. Spirals from the
+  single square at r = 2, s = 2 died out between t = 2000 and 5000 in FP64 at
+  every dt from 0.0125 to 0.16 (64% of the diffusion bound) but survived at the
+  policy's 0.2 (80%): a timestep near the bound can change the long-term fate
+  in sensitive regimes. Spots at r = 2, s = 4 differed by 15% in mean B.
+- The application itself ran only at the default settings: 1800 steps/s and
+  900 time units/s, finite. s = 16 would need about 231,000 steps/s; queued
+  benchmark trajectories reach about 440,000 at 256^2 but about 8,600 at 4K,
+  where the frame limit slows the simulation instead.
+
 ## Performance measurement design (2026-12)
 
 These experiments led to protocol 1's queued, GPU-restored trajectories. The
@@ -268,7 +307,7 @@ elsewhere.
 
 ### Continuous-trajectory batch benchmark (removed)
 
-The former `just bench rds` timed batches of production Euler steps on one
+The former `just bench rds` timed batches of Euler steps on one
 continuous trajectory per grid, after 20,000 settling steps, and reported
 MCUPS. Its history was deleted with the protocol restart.
 
@@ -325,4 +364,5 @@ rates 1.5-2.5% above a repeat on the idle desktop.
 - The FP32 accumulation mechanism (update stagnation against A ~ 1, stencil
   cancellation, rounding bias) was not isolated.
 - Nonlinear stability of Euler at dt s^2 > 1 was tested only on developed
-  fields to T <= 64 (T = 16 at s = 1).
+  fields to T <= 64 (T = 16 at s = 1), and the application timestep only on
+  the presets above to t = 10^4.

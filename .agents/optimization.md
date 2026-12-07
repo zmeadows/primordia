@@ -14,10 +14,10 @@ The class decides what to compare and how to validate:
 
 | Class | Examples | Compare | Validate |
 | --- | --- | --- | --- |
-| Numerically equivalent | workgroup geometry, dispatch, addressing; tiling or load reuse that feeds the same values to the same operations | same schedules; errors, selected timesteps and step counts must not change | bitwise check, then final validation |
-| Rounding-changing | FMA contraction, reassociation, reordered stencil sums, precomputed coefficients | production timestep with history; the tuned timestep may move | accuracy at standard and strict, tests |
+| Numerically equivalent | workgroup geometry, dispatch, addressing; tiling or load reuse that feeds the same values to the same operations | the selected configuration with history, like for like; errors, selected timesteps and step counts must not change | bitwise check, then final validation |
+| Rounding-changing | FMA contraction, reassociation, reordered stencil sums, precomputed coefficients | the selected configuration with history while the selection holds; the selected timestep may move | accuracy at standard and strict, tests |
 | Integration algorithm | RKC2, adaptive or multistage stepping | simulated time per second at the same tier, not equal dt; counters | accuracy at each tier, tests, and benchmark support for the integrator |
-| Mathematical or numerical configuration | production timestep, model, precision, discretization, tiers | not an optimization: it changes the problem or the policy | explicit user approval |
+| Mathematical or numerical configuration | candidate timesteps, the application's timestep policy, model, precision, discretization, tiers | not an optimization: it changes the problem or the policy | explicit user approval |
 
 - The same technique can fall in different classes: shared-memory tiling that
   only changes where values are loaded from is equivalent; tiling that changes
@@ -27,10 +27,16 @@ The class decides what to compare and how to validate:
   not the intent, establishes equivalence.
 - If a supposedly equivalent change alters any reported error, selected
   timestep or step count, stop and reclassify. The benchmark prints these for
-  every configuration; read them before the rates.
-- History compares rounding-changing changes, because errors are free in
-  comparisons, but a tuned timestep that moves compares with nothing. Report
-  changed errors alongside the rates.
+  every workload; read them before the rates.
+- History compares rounding-changing changes while each workload selects the
+  same timestep, because errors are free in comparisons; report the changed
+  errors alongside the rates. If the selection moves, the workload has a new
+  numerical configuration that compares with nothing, and its efficiency
+  change mixes the cost per step with the steps the horizon needs. Separate
+  them: compare GPU time per step (MCUPS) for implementation cost, and the
+  step counts for numerical efficiency. Where a controlled comparison at a
+  fixed timestep is needed, measure both binaries temporarily with that
+  timestep as the only candidate; do not add a permanent second configuration.
 - The benchmark measures only forward Euler, and history does not yet compare
   integrators (`benchmarking.md`), so a new integrator needs benchmark support,
   agreed with the user.
@@ -64,17 +70,19 @@ Workloads:
 
 - With the current Euler shader on the RX 6900 XT, a 256^2 step takes about
   2 us and a 4K step about 116 us; 1024^2 lies between.
-- Per-step cost at 4K was nearly independent of s and of the timestep role
-  (`optimization_research.md`). That was measured for this one-stage shader
-  with fixed work per step; do not assume it for adaptive, multistage or other
-  algorithms, whose work per step depends on s and the timestep. Measure every
-  s and both roles for those.
+- Per-step cost at 4K was nearly independent of s and of the timestep
+  (0.5/s^2 and 1.1875/s^2, `optimization_research.md`). That was measured for
+  this one-stage shader with fixed work per step; do not assume it for
+  adaptive, multistage or other algorithms, whose work per step depends on s
+  and the timestep. Measure every s, at the timesteps each tier selects, for
+  those.
 - For per-step shader changes, 256^2 plus one 4K workload (s = 16, about 14 s
   per quick run) is an efficient screen; add 4K s = 1 when restoration overhead
   matters. Other hypotheses need other workloads, and confirmation uses the
   full suite.
 - Decide in advance which regime matters. The application runs the default
-  256^2 grid at a fixed 1800 steps/s, which barely loads the GPU.
+  256^2 grid at 900 simulated time units per second, 1800 steps/s at its
+  default dt = 0.5, which barely loads the GPU.
 
 Metrics, by objective (definitions in `benchmarking.md`; every run reports
 both efficiencies):
@@ -146,7 +154,7 @@ only when an experiment has isolated that cause, and say when none has.
   worthwhile gain; re-establish it on other hardware. The closer a claimed gain
   is to the observed noise, the more repetitions, interleaving and
   recorded-length runs it needs.
-- Confirm 2-4 finalists with scratch recorded-length runs (about 2.5 min per
+- Confirm 2-4 finalists with scratch recorded-length runs (about 1.5 min per
   binary), interleaved, for example ABCD-DCBA.
 - Stop when the remaining candidates differ by less than you would accept as a
   code change, or when the trade-off reverses between regimes. Further
@@ -193,7 +201,7 @@ implementing it.
 | `just check` | Strict vet of the application and benchmark packages (tests are compiled by `just test`) |
 | `just test rds_cpu`, `just test rds_gpu` | Existing numerical validation; optionally `debug`, `release` or `asan` after the name |
 | `just build-profile` | Optimized application with symbols, for profiling the application itself |
-| `just run` | Visual and behavioural check; its fixed step rate makes it unsuitable for throughput |
+| `just run` | Visual and behavioural check; its fixed simulation pace makes it unsuitable for throughput |
 | `just fmt` | Formats all project Odin sources |
 
 Benchmarks validate the caches on every run, so the prepare and reference

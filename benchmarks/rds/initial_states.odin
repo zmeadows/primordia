@@ -33,8 +33,10 @@ DEVELOPMENT_TIME :: 500
 PATTERNED_B_THRESHOLD :: 0.05
 MIN_REGION_FRACTION :: 0.1
 
-// Forward Euler at the production timestep 0.5 / s^2. The timestep is a power
-// of two, exact in FP32, so the steps reach DEVELOPMENT_TIME exactly.
+// Forward Euler at the fixed development timestep 0.5 / s^2, part of the frozen
+// states' definition and independent of the application's timestep and of the
+// benchmark candidates. It is a power of two, exact in FP32, so the steps
+// reach DEVELOPMENT_TIME exactly.
 development_step :: proc(workload: Workload) -> (dt: f32, steps: int) {
 	s2 := workload.s * workload.s
 	return f32(0.5 / f64(s2)), DEVELOPMENT_TIME * 2 * s2

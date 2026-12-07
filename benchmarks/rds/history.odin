@@ -21,13 +21,12 @@ Session :: struct {
 	mode:                               Performance_Mode,
 }
 
-// One history row per distinct evaluated configuration of a workload, production
-// and tuned, in the order measured; a configuration in both roles is one row.
-// Empty fields are unavailable, never zero: a numerically invalid evaluation
-// has no mean timestep, errors, counters or measurements, only its executed
-// steps. Floating-point fields hold the
-// shortest decimal that reads back as the exact FP64 value, or the exact value
-// of an FP32 parameter promoted to FP64, so equal fields mean equal values.
+// One history row per workload of a session: its selected configuration, the
+// largest tested timestep that meets the tier, which is therefore numerically
+// valid and measured. Only the Git fields may be empty, outside recording.
+// Floating-point fields hold the shortest decimal that reads back as the exact
+// FP64 value, or the exact value of an FP32 parameter promoted to FP64, so
+// equal fields mean equal values.
 //
 // Errors are each field's worst max and RMS over the checkpoints, which decide
 // the tier as all twelve checkpoint errors do; `just bench-accuracy rds`
@@ -68,7 +67,6 @@ Column :: enum {
 	Comparison_Checkpoints,
 	// The integrator configuration and its accuracy.
 	Integrator,
-	Role,
 	Tier,
 	Tier_Max_Error,
 	Tier_RMS_Error,
@@ -141,7 +139,6 @@ HISTORY_COLUMNS := [Column]string {
 	.Comparison_Horizon                = "comparison_horizon",
 	.Comparison_Checkpoints            = "comparison_checkpoints",
 	.Integrator                        = "integrator",
-	.Role                              = "role",
 	.Tier                              = "tier",
 	.Tier_Max_Error                    = "tier_max_error",
 	.Tier_RMS_Error                    = "tier_rms_error",
@@ -183,11 +180,11 @@ HISTORY_COLUMNS := [Column]string {
 }
 
 // A historical regression compares one numerical configuration across
-// commits: every field here must match exactly, and the record must have been
-// measured. The commit, tag, role, sampling duration and achieved results are
-// free, so a compatible optimization stays comparable, even one that changes
-// the FP32 errors. Mesa renderer strings include the LLVM and kernel versions,
-// and GL_VERSION names the driver release, so updating either starts a new
+// commits: every field here must match exactly. The commit, tag, sampling
+// duration and achieved results are free, so a compatible optimization stays
+// comparable, even one that changes the FP32 errors, while it selects the same
+// timestep. Mesa renderer strings include the LLVM and kernel versions, and
+// GL_VERSION names the driver release, so updating either starts a new
 // baseline. Quick and recorded sampling differ only in warmup and total
 // duration, whose medians agreed within 0.5%, so either compares with records.
 //
@@ -228,15 +225,8 @@ COMPARABLE_COLUMNS :: bit_set[Column] {
 	.Target_Sample_Seconds,
 }
 
-// The row of one configuration, in the temporary allocator.
-history_row :: proc(
-	session: Session,
-	result: Workload_Performance,
-	configuration: Euler_Configuration,
-	role: string,
-) -> (
-	row: [Column]string,
-) {
+// The row of a workload's measured configuration, in the temporary allocator.
+history_row :: proc(session: Session, result: Workload_Performance) -> [Column]string {
 	workload := result.workload
 	D_A, D_B, f, k := workload_coefficients(workload)
 	thresholds := ACCURACY_THRESHOLDS
@@ -244,94 +234,85 @@ history_row :: proc(
 	mode_names := PERFORMANCE_MODE_NAMES
 	tier_names := ACCURACY_TIER_NAMES
 	policy := policies[session.mode]
-	evaluation := configuration.evaluation
+	evaluation := result.evaluation
+	worst := worst_errors(evaluation)
+	counters := result.counters
+	measurement := result.measurement
 
 	checkpoints := strings.builder_make(context.temp_allocator)
 	for t, c in COMPARISON_CHECKPOINTS {
 		fmt.sbprintf(&checkpoints, "%s%v", " " if c > 0 else "", t)
 	}
 
-	row = #partial [Column]string {
-		.Session_UTC              = session.utc,
-		.Git_Commit               = session.git_commit,
-		.Git_Tag                  = session.git_tag,
-		.Protocol_Version         = fmt.tprint(PROTOCOL_VERSION),
-		.GL_Vendor                = session.gl_vendor,
-		.GL_Renderer              = session.gl_renderer,
-		.GL_Version               = session.gl_version,
-		.CPU                      = session.cpu,
-		.Odin_Version             = ODIN_VERSION,
-		.Odin_Revision            = ODIN_VERSION_HASH,
-		.Build                    = session.build,
-		.Workload                 = workload_name(workload),
-		.Width                    = fmt.tprint(workload.width),
-		.Height                   = fmt.tprint(workload.height),
-		.Spatial_Scale            = fmt.tprint(workload.s),
-		.D_A                      = fmt.tprint(f64(D_A)),
-		.D_B                      = fmt.tprint(f64(D_B)),
-		.Diffusion_Ratio          = fmt.tprint(DIFFUSION_RATIO),
-		.Feed_Rate                = fmt.tprint(f64(f)),
-		.Kill_Rate                = fmt.tprint(f64(k)),
-		.Model                    = MODEL,
-		.Initial_State_SHA256     = result.initial_state_digest,
-		.Reference_SHA256         = result.reference_digest,
-		.Reference_Integrator     = REFERENCE_INTEGRATOR,
-		.Reference_Timestep       = fmt.tprint(result.reference_timestep),
+	return [Column]string {
+		.Session_UTC = session.utc,
+		.Git_Commit = session.git_commit,
+		.Git_Tag = session.git_tag,
+		.Protocol_Version = fmt.tprint(PROTOCOL_VERSION),
+		.GL_Vendor = session.gl_vendor,
+		.GL_Renderer = session.gl_renderer,
+		.GL_Version = session.gl_version,
+		.CPU = session.cpu,
+		.Odin_Version = ODIN_VERSION,
+		.Odin_Revision = ODIN_VERSION_HASH,
+		.Build = session.build,
+		.Workload = workload_name(workload),
+		.Width = fmt.tprint(workload.width),
+		.Height = fmt.tprint(workload.height),
+		.Spatial_Scale = fmt.tprint(workload.s),
+		.D_A = fmt.tprint(f64(D_A)),
+		.D_B = fmt.tprint(f64(D_B)),
+		.Diffusion_Ratio = fmt.tprint(DIFFUSION_RATIO),
+		.Feed_Rate = fmt.tprint(f64(f)),
+		.Kill_Rate = fmt.tprint(f64(k)),
+		.Model = MODEL,
+		.Initial_State_SHA256 = result.initial_state_digest,
+		.Reference_SHA256 = result.reference_digest,
+		.Reference_Integrator = REFERENCE_INTEGRATOR,
+		.Reference_Timestep = fmt.tprint(result.reference_timestep),
 		.Reference_Policy_Version = fmt.tprint(REFERENCE_POLICY_VERSION),
-		.Comparison_Horizon       = fmt.tprint(COMPARISON_HORIZON),
-		.Comparison_Checkpoints   = strings.to_string(checkpoints),
-		.Integrator               = EULER_INTEGRATOR,
-		.Role                     = role,
-		.Tier                     = tier_names[session.tier],
-		.Tier_Max_Error           = fmt.tprint(thresholds[session.tier].max),
-		.Tier_RMS_Error           = fmt.tprint(thresholds[session.tier].rms),
-		.Dt                       = fmt.tprint(f64(evaluation.schedule.dt)),
-		.Numerically_Valid        = fmt.tprint(evaluation.invalid == ""),
-		.Meets_Tier               = fmt.tprint(configuration.meets_tier),
-		.Executed_Steps           = fmt.tprint(evaluation.executed_steps),
-		.Sampling_Mode            = mode_names[session.mode],
-		.Target_Warmup_Seconds    = fmt.tprint(policy.warmup_seconds),
-		.Target_Timed_Seconds     = fmt.tprint(policy.target_timed_seconds),
-		.Target_Sample_Seconds    = fmt.tprint(policy.target_sample_seconds),
-		.Min_Samples              = fmt.tprint(policy.min_samples),
-		.Production_GPU_Bytes     = fmt.tprint(result.production_gpu_bytes),
-		.Benchmark_Reset_Bytes    = fmt.tprint(result.benchmark_reset_bytes),
+		.Comparison_Horizon = fmt.tprint(COMPARISON_HORIZON),
+		.Comparison_Checkpoints = strings.to_string(checkpoints),
+		.Integrator = EULER_INTEGRATOR,
+		.Tier = tier_names[session.tier],
+		.Tier_Max_Error = fmt.tprint(thresholds[session.tier].max),
+		.Tier_RMS_Error = fmt.tprint(thresholds[session.tier].rms),
+		.Dt = fmt.tprint(f64(evaluation.schedule.dt)),
+		.Mean_Dt = fmt.tprint(euler_mean_dt(evaluation.schedule)),
+		.Numerically_Valid = fmt.tprint(evaluation.invalid == ""),
+		.Meets_Tier = fmt.tprint(meets_tier(evaluation, session.tier)),
+		.A_Max_Error = fmt.tprint(worst.A.max),
+		.A_RMS_Error = fmt.tprint(worst.A.rms),
+		.B_Max_Error = fmt.tprint(worst.B.max),
+		.B_RMS_Error = fmt.tprint(worst.B.rms),
+		.Executed_Steps = fmt.tprint(evaluation.executed_steps),
+		.Accepted_Steps = fmt.tprint(counters.accepted_steps),
+		.Rejected_Steps = fmt.tprint(counters.rejected_steps),
+		.RHS_Evaluations = fmt.tprint(counters.rhs_evaluations),
+		.RHS_Evaluations_Per_Time = fmt.tprint(f64(counters.rhs_evaluations) / COMPARISON_HORIZON),
+		.Mean_Stages = fmt.tprint(counters.mean_stages),
+		.Max_Stages = fmt.tprint(counters.max_stages),
+		.Wall_Efficiency_Median = fmt.tprint(measurement.wall_efficiency.median),
+		.Wall_Efficiency_MAD = fmt.tprint(measurement.wall_efficiency.mad),
+		.GPU_Integration_Efficiency_Median = fmt.tprint(measurement.gpu_integration_efficiency.median),
+		.GPU_Integration_Efficiency_MAD = fmt.tprint(measurement.gpu_integration_efficiency.mad),
+		.Non_Integration_GPU_Fraction = fmt.tprint(non_integration_gpu_fraction(measurement)),
+		.Sampling_Mode = mode_names[session.mode],
+		.Target_Warmup_Seconds = fmt.tprint(policy.warmup_seconds),
+		.Target_Timed_Seconds = fmt.tprint(policy.target_timed_seconds),
+		.Target_Sample_Seconds = fmt.tprint(policy.target_sample_seconds),
+		.Min_Samples = fmt.tprint(policy.min_samples),
+		.Warmup_Trajectories = fmt.tprint(measurement.warmup_trajectories),
+		.Warmup_Seconds = fmt.tprint(measurement.warmup_seconds),
+		.Trajectories_Per_Sample = fmt.tprint(measurement.trajectories_per_sample),
+		.Samples = fmt.tprint(measurement.samples),
+		.Timed_Wall_Seconds = fmt.tprint(measurement.timed_wall_seconds),
+		.Timed_GPU_Interval_Seconds = fmt.tprint(measurement.timed_gpu_interval_seconds),
+		.Timed_GPU_Integration_Seconds = fmt.tprint(measurement.timed_gpu_integration_seconds),
+		.Sampling_Seconds = fmt.tprint(measurement.sampling_seconds),
+		.Production_GPU_Bytes = fmt.tprint(result.production_gpu_bytes),
+		.Benchmark_Reset_Bytes = fmt.tprint(result.benchmark_reset_bytes),
 	}
-
-	if evaluation.invalid == "" {
-		worst := worst_errors(evaluation)
-		row[.Mean_Dt] = fmt.tprint(euler_mean_dt(evaluation.schedule))
-		row[.A_Max_Error] = fmt.tprint(worst.A.max)
-		row[.A_RMS_Error] = fmt.tprint(worst.A.rms)
-		row[.B_Max_Error] = fmt.tprint(worst.B.max)
-		row[.B_RMS_Error] = fmt.tprint(worst.B.rms)
-	}
-
-	if counters, completed := configuration.counters.?; completed {
-		row[.Accepted_Steps] = fmt.tprint(counters.accepted_steps)
-		row[.Rejected_Steps] = fmt.tprint(counters.rejected_steps)
-		row[.RHS_Evaluations] = fmt.tprint(counters.rhs_evaluations)
-		row[.RHS_Evaluations_Per_Time] = fmt.tprint(f64(counters.rhs_evaluations) / COMPARISON_HORIZON)
-		row[.Mean_Stages] = fmt.tprint(counters.mean_stages)
-		row[.Max_Stages] = fmt.tprint(counters.max_stages)
-	}
-
-	if measurement, measured := configuration.measurement.?; measured {
-		row[.Wall_Efficiency_Median] = fmt.tprint(measurement.wall_efficiency.median)
-		row[.Wall_Efficiency_MAD] = fmt.tprint(measurement.wall_efficiency.mad)
-		row[.GPU_Integration_Efficiency_Median] = fmt.tprint(measurement.gpu_integration_efficiency.median)
-		row[.GPU_Integration_Efficiency_MAD] = fmt.tprint(measurement.gpu_integration_efficiency.mad)
-		row[.Non_Integration_GPU_Fraction] = fmt.tprint(non_integration_gpu_fraction(measurement))
-		row[.Warmup_Trajectories] = fmt.tprint(measurement.warmup_trajectories)
-		row[.Warmup_Seconds] = fmt.tprint(measurement.warmup_seconds)
-		row[.Trajectories_Per_Sample] = fmt.tprint(measurement.trajectories_per_sample)
-		row[.Samples] = fmt.tprint(measurement.samples)
-		row[.Timed_Wall_Seconds] = fmt.tprint(measurement.timed_wall_seconds)
-		row[.Timed_GPU_Interval_Seconds] = fmt.tprint(measurement.timed_gpu_interval_seconds)
-		row[.Timed_GPU_Integration_Seconds] = fmt.tprint(measurement.timed_gpu_integration_seconds)
-		row[.Sampling_Seconds] = fmt.tprint(measurement.sampling_seconds)
-	}
-	return
 }
 
 // Returns the records below the header, which must match the current schema.
@@ -354,7 +335,7 @@ write_history_record :: proc(batch: ^strings.Builder, record: []string) {
 	if err := csv.write(&writer, record); err != nil do fatal("Could not serialize a benchmark CSV record: %v", err)
 }
 
-// A measured row's change from the most recent comparable measured record.
+// A row's change from the most recent comparable record.
 History_Comparison :: struct {
 	git_commit, session_utc:             string,
 	wall_change, gpu_integration_change: f64, // current / recorded - 1
@@ -362,7 +343,6 @@ History_Comparison :: struct {
 
 compare_with_history :: proc(history: [][]string, row: [Column]string) -> Maybe(History_Comparison) {
 	#reverse for record in history {
-		if record[int(Column.Wall_Efficiency_Median)] == "" do continue
 		comparable := true
 		for column in COMPARABLE_COLUMNS {
 			comparable &&= record[int(column)] == row[column]

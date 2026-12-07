@@ -39,13 +39,13 @@ kernel 6.12.118, i5-12600K, Odin dev-2026-12:709b1cf, automatic DPM; protocol
 
 ### Results
 
-GPU integration efficiency, production timestep, relative to 16x16 measured
-in the same session. Screening used quick runs of single binaries per
-geometry, interleaved, with 16x16 repeated every 4-6 runs. Rows marked *
-were confirmed with the full suite at recorded sampling, twice each in
-ABCD-DCBA order. The 4K column is s = 16. s = 1, 4 and 8 agreed with it within
-about 0.7 points, and tuned agreed with production within 0.5 points: for this
-Euler shader, per-step cost barely depends on s or the timestep.
+GPU integration efficiency at dt = 0.5/s^2, relative to 16x16 measured in the
+same session. Screening used quick runs of single binaries per geometry,
+interleaved, with 16x16 repeated every 4-6 runs. Rows marked * were confirmed
+with the full suite at recorded sampling, twice each in ABCD-DCBA order. The 4K
+column is s = 16. s = 1, 4 and 8 agreed with it within about 0.7 points, and
+1.1875/s^2 agreed with 0.5/s^2 within 0.5 points: for this Euler shader,
+per-step cost barely depends on s or the timestep.
 
 | Geometry | 256^2 | 1024^2 | 4K |
 | --- | ---: | ---: | ---: |

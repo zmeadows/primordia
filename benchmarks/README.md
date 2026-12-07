@@ -15,14 +15,15 @@ results.
   FP64 CPU RK4 reference, refining the timestep until successive solutions agree.
   It needs no GPU. The four 4K references take about half an hour and 380 MiB
   each.
-- `just bench-accuracy rds` evaluates forward Euler at the production timestep
-  and at descending candidates, reports each checkpoint's max and RMS errors for
-  A and B, and selects the largest candidate meeting the tier.
-- `just bench rds` measures each workload's production timestep and that tuned
-  timestep, selected afresh, in about 45 seconds, and compares them with history.
-  It can run with local changes.
+- `just bench-accuracy rds` evaluates forward Euler at descending candidate
+  timesteps until one meets the tier, reports each evaluated candidate's worst
+  errors, and the selected candidate's max and RMS errors for A and B at each
+  checkpoint.
+- `just bench rds` measures each workload at that selected timestep, chosen
+  afresh, in about 25 seconds, and compares it with history. It can run with
+  local changes.
 - `just bench-record rds` measures the whole suite with longer sampling, in about
-  three minutes, and appends it to
+  a minute and a half, and appends it to
   [history/rds_gpu_history.csv](history/rds_gpu_history.csv). It is the only
   command that publishes history.
 
@@ -52,25 +53,23 @@ median and MAD over samples of about 100 ms of queued trajectories:
   integration intervals, mostly the restorations. Their fixed cost per trajectory
   weighs more on faster integrators, so compare those on both rates.
 
-Speedups compare the tuned and production timesteps only when both meet the
-tier. A production timestep that fails it is measured for diagnosis only, and
-numerically invalid configurations are not measured. MCUPS are secondary
-diagnostics. A build with the OpenGL debug wrappers (`-debug`) is reported as
-diagnostic and cannot be recorded. Keep the machine otherwise idle while
-measuring.
+Only the selected timestep is measured. A workload where no candidate meets the
+tier is reported and not measured: `bench` then exits with an error after the
+other workloads, and `bench-record` fails without publishing. MCUPS are
+secondary diagnostics. A build with the OpenGL debug wrappers (`-debug`) is
+reported as diagnostic and cannot be recorded. Keep the machine otherwise idle
+while measuring.
 
 ## History
 
 `bench-record` builds with the standard release flags, requires a clean Git
 worktree apart from the history file, records HEAD and the first tag pointing at
 it, and publishes the session only if every workload succeeds and HEAD and the
-worktree are unchanged afterwards. It writes one row per distinct production or
-tuned configuration; a timestep in both roles is one `production+tuned` row, and
-a workload without a tuned row had no timestep meeting the tier. Empty fields
-are unavailable, never zero. The schema is documented in
+worktree are unchanged afterwards. It writes one row per workload, for its
+selected timestep. The schema is documented in
 [rds/history.odin](rds/history.odin).
 
-`bench` and `bench-record` compare each configuration with its most recent
+`bench` and `bench-record` compare each workload with its most recent
 comparable record. Records are comparable when their protocol, workload,
 initial state, reference, tier, integrator and timestep, GPU, driver, CPU, Odin
 version, build flags and sample length all match, so updating Mesa, LLVM or the

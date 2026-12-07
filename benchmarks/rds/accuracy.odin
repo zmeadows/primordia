@@ -48,11 +48,6 @@ EULER_INTEGRATOR :: "gpu_f32_forward_euler"
 // scales are powers of two, so every timestep is exact in FP32.
 EULER_DT_MULTIPLES :: [?]f64{1.1875, 1.125, 1, 0.75, 0.5, 0.375, 0.25, 0.125, 0.0625, 0.03125, 0.015625}
 
-// The application's timestep at s = 1, rds.MAX_DT, scaled as the workloads'
-// development scales it: 0.5 / s^2.
-PRODUCTION_CANDIDATE :: 4
-#assert(EULER_DT_MULTIPLES[PRODUCTION_CANDIDATE] == 0.5)
-
 // Schedules count time in integer ticks of 2^-32 time units. The checkpoints
 // and every candidate timestep are whole numbers of ticks, so the arithmetic
 // that divides each checkpoint interval into steps is exact.
@@ -275,33 +270,32 @@ threshold_ratio :: proc(evaluation: Euler_Evaluation, tier: Accuracy_Tier) -> f6
 	)
 }
 
-// The evaluation of each candidate timestep, nil where it has not been evaluated.
-Euler_Candidates :: [len(EULER_DT_MULTIPLES)]Maybe(Euler_Evaluation)
-
-// Evaluates candidates from the largest timestep down, reusing any earlier
-// evaluations, and returns the first that meets the tier: the largest passing
-// timestep among those tested, not an optimal timestep or a stability limit.
-// Error need not fall monotonically with the timestep, so the search neither
-// bisects nor skips candidates, and stops at the first that passes.
+// Evaluates candidates from the largest timestep down and selects the first
+// that meets the tier: the largest passing timestep among those tested, not an
+// optimal timestep or a stability limit. Error need not fall monotonically with
+// the timestep, so the search neither bisects nor skips candidates. It stops at
+// the selection, so evaluations holds the first evaluated candidates, ending
+// with the selected one when found.
 select_euler :: proc(
 	evaluator: ^Accuracy_Evaluator,
 	tier: Accuracy_Tier,
-	candidates: ^Euler_Candidates,
 ) -> (
-	selected: int,
+	evaluations: [len(EULER_DT_MULTIPLES)]Euler_Evaluation,
+	evaluated: int,
 	found: bool,
 ) {
 	for i in 0 ..< len(EULER_DT_MULTIPLES) {
-		if candidates[i] == nil do candidates[i] = evaluate_euler(evaluator, euler_candidate_dt(evaluator.workload, i))
-		if meets_tier(candidates[i].?, tier) do return i, true
+		evaluations[i] = evaluate_euler(evaluator, euler_candidate_dt(evaluator.workload, i))
+		evaluated += 1
+		if meets_tier(evaluations[i], tier) do return evaluations, evaluated, true
 	}
-	return -1, false
+	return evaluations, evaluated, false
 }
 
-// Evaluates the selected workloads' production timestep and searches their
-// Euler candidates for the requested tier. Arguments name workloads, all by
-// default, and --tier relaxed, standard or strict, by default standard. Caches
-// are validated and never generated.
+// Searches the selected workloads' Euler candidates for the requested tier and
+// reports each evaluated candidate and the selection's checkpoints. Arguments
+// name workloads, all by default, and --tier relaxed, standard or strict, by
+// default standard. Caches are validated and never generated.
 evaluate_accuracy :: proc(args: []string) {
 	tier := Accuracy_Tier.Standard
 	workload_args := make([dynamic]string, context.temp_allocator)
@@ -353,14 +347,7 @@ evaluate_accuracy :: proc(args: []string) {
 		evaluator := accuracy_evaluator_create(workload)
 		defer accuracy_evaluator_destroy(&evaluator)
 
-		candidates: Euler_Candidates
-		selected, found := select_euler(&evaluator, tier, &candidates)
-		if candidates[PRODUCTION_CANDIDATE] == nil {
-			candidates[PRODUCTION_CANDIDATE] = evaluate_euler(
-				&evaluator,
-				euler_candidate_dt(workload, PRODUCTION_CANDIDATE),
-			)
-		}
+		evaluations, evaluated, found := select_euler(&evaluator, tier)
 
 		reference := evaluator.reference
 		reference_worst: f64
@@ -389,19 +376,17 @@ evaluate_accuracy :: proc(args: []string) {
 			"meets",
 		)
 		s2 := f64(workload.s * workload.s)
-		for candidate, i in candidates {
-			evaluation := candidate.? or_continue
+		for evaluation, i in evaluations[:evaluated] {
 			schedule := evaluation.schedule
 
 			if evaluation.invalid != "" {
 				fmt.printfln(
-					"  %-9v %-15v  numerically invalid after %d of %d planned steps: %s%s",
+					"  %-9v %-15v  numerically invalid after %d of %d planned steps: %s",
 					f64(schedule.dt) * s2,
 					f64(schedule.dt),
 					evaluation.executed_steps,
 					schedule.steps,
 					evaluation.invalid,
-					" (production)" if i == PRODUCTION_CANDIDATE else "",
 				)
 				continue
 			}
@@ -413,7 +398,7 @@ evaluate_accuracy :: proc(args: []string) {
 			ratio := threshold_ratio(evaluation, tier)
 			worst := worst_errors(evaluation)
 			fmt.printfln(
-				"  %-9v %-15v %7d %-11.6g  %.3e %.3e %.3e %.3e %6.3f  %s%s%s%s",
+				"  %-9v %-15v %7d %-11.6g  %.3e %.3e %.3e %.3e %6.3f  %s%s%s",
 				f64(schedule.dt) * s2,
 				f64(schedule.dt),
 				schedule.steps,
@@ -425,48 +410,32 @@ evaluate_accuracy :: proc(args: []string) {
 				ratio,
 				strictest,
 				", near threshold" if abs(ratio - 1) <= NEAR_THRESHOLD_BAND else "",
-				" (production)" if i == PRODUCTION_CANDIDATE else "",
-				" (selected)" if i == selected else "",
+				" (selected)" if found && i == evaluated - 1 else "",
 			)
 		}
 
-		report_checkpoints :: proc(label: string, evaluation: Euler_Evaluation) {
-			schedule := evaluation.schedule
-			if evaluation.invalid != "" {
-				fmt.printfln(
-					"  %s: dt = %v, numerically invalid after %d of %d planned steps: %s",
-					label,
-					f64(schedule.dt),
-					evaluation.executed_steps,
-					schedule.steps,
-					evaluation.invalid,
-				)
-				return
-			}
-			fmt.printfln(
-				"  %s: dt = %v, %d steps, mean dt %.6g",
-				label,
-				f64(schedule.dt),
-				schedule.steps,
-				euler_mean_dt(schedule),
-			)
-			for t, c in COMPARISON_CHECKPOINTS {
-				error := evaluation.errors[c]
-				fmt.printfln(
-					"    t = %-2v  A max %.3e rms %.3e  B max %.3e rms %.3e",
-					t,
-					error.A.max,
-					error.A.rms,
-					error.B.max,
-					error.B.rms,
-				)
-			}
-		}
-		report_checkpoints("production", candidates[PRODUCTION_CANDIDATE].?)
-		if found {
-			report_checkpoints(fmt.tprintf("selected for %s", tier_names[tier]), candidates[selected].?)
-		} else {
+		if !found {
 			fmt.printfln("  No tested timestep meets the %s tier.", tier_names[tier])
+			continue
+		}
+		selected := evaluations[evaluated - 1]
+		fmt.printfln(
+			"  selected for %s: dt = %v, %d steps, mean dt %.6g",
+			tier_names[tier],
+			f64(selected.schedule.dt),
+			selected.schedule.steps,
+			euler_mean_dt(selected.schedule),
+		)
+		for t, c in COMPARISON_CHECKPOINTS {
+			error := selected.errors[c]
+			fmt.printfln(
+				"    t = %-2v  A max %.3e rms %.3e  B max %.3e rms %.3e",
+				t,
+				error.A.max,
+				error.A.rms,
+				error.B.max,
+				error.B.rms,
+			)
 		}
 	}
 }

@@ -26,12 +26,14 @@ MCUPS benchmark was removed.
   by default. A trajectory with a nonfinite concentration or metric is
   numerically invalid and stops at that checkpoint; a finite trajectory above a
   threshold is an accuracy failure.
-- Configurations: per workload and tier, the production timestep and the
-  largest candidate meeting the tier (tuned), both evaluated afresh by the
-  accuracy search on every run; a timestep in both roles is measured once. Only
-  numerically valid configurations are measured. A production timestep that
-  fails the tier is measured for diagnosis and excluded from speedups; a
-  workload with no passing candidate has no tuned configuration.
+- Configuration: one per integrator, workload and requested tier, selected
+  before any timing. The accuracy search, run afresh every time, evaluates the
+  candidates from the largest timestep down and selects the first that meets
+  the tier, which is therefore numerically valid. Only the selection is
+  measured; `bench-accuracy` reports the other candidates. When no candidate
+  meets the tier, the workload is reported and nothing is measured or
+  allocated for it: a quick run measures the remaining workloads and then
+  fails, and a recording fails at once and publishes nothing.
 - Schedule: every timed trajectory submits the accuracy evaluation's exact
   Euler schedule from t = 0 to 16, including the shortened steps that land on
   checkpoints, so the mean dt is below the nominal dt. Compare per step, not
@@ -49,10 +51,9 @@ MCUPS benchmark was removed.
   recorded 2 s, 10 s and 5. Results are the median and MAD over samples. The
   MAD is within-run dispersion only: it does not capture variation between
   runs or drift within a session (`optimization_research.md`).
-- Counters exist only for valid configurations, which complete the horizon:
-  accepted and rejected steps, full-field RHS evaluations, and mean and maximum
-  stages per attempted step (Euler: steps, 0, steps, 1, 1). An invalid
-  configuration reports the steps executed before it stopped and the failure.
+- Counters describe one complete trajectory of the selection: accepted and
+  rejected steps, full-field RHS evaluations, and mean and maximum stages per
+  attempted step (Euler: steps, 0, steps, 1, 1).
 - Memory: each workload reports the production GPU memory (the integrator's two
   RG32F state textures) and, separately, the benchmark-only reset texture.
 
@@ -76,9 +77,9 @@ general; `optimization.md` chooses between them by objective.
 Restoration overhead: each trajectory pays one full-field copy, measured at
 1.6 us at 256^2, about 16 us at 1024^2 and 175-211 us at 4K, about the cost of
 one Euler step. Its share grows as integrators get faster: 5.6% and 10.7% of
-the GPU interval for tuned Euler at 256^2 and 4K s = 1, under 1% at s >= 4,
-and, for example, about 19% at 4K s = 1 for an integrator twice as fast as
-tuned Euler. Wall time exceeded the GPU interval by only 1-2% per sample, so
+the GPU interval for Euler at 1.1875/s^2 at 256^2 and 4K s = 1, under 1% at
+s >= 4, and, for example, about 19% at 4K s = 1 for an integrator twice as
+fast. Wall time exceeded the GPU interval by only 1-2% per sample, so
 the share of wall time is similar. Compare faster integrators on GPU
 integration efficiency as well.
 
@@ -128,7 +129,7 @@ problem.
   ```
 
   The three positional arguments are required; pass `''` for no tag. Recorded
-  mode always measures all six workloads (about 2.5 minutes) and rejects
+  mode always measures all six workloads (about 1.5 minutes) and rejects
   workload names. It writes the CSV header and rows to the scratch path,
   replacing it, only after every workload succeeds, and compares with the
   published history as quick runs do. It bypasses every safeguard of
@@ -157,19 +158,23 @@ problem.
   path a new inode, so a later publisher could lock that while an earlier
   waiter still holds the old one. Concurrent measurements are unsupported, not
   prevented; they would perturb each other.
-- Rows: one per distinct configuration, with the role `production`, `tuned` or
-  `production+tuned`; empty fields are unavailable, never zero. Rows hold four
-  worst-case errors rather than twelve checkpoint errors: the tier is decided by
-  the per-metric worst, `bench-accuracy` reports checkpoints, and evaluations
-  were bitwise reproducible on one GPU and driver. The schema is in
-  `history.odin`; preserve it and its column order.
+- Rows: one per workload, for its selected configuration; only `git_tag` may
+  be empty. Rows hold four worst-case errors rather than twelve checkpoint
+  errors: the tier is decided by the per-metric worst, `bench-accuracy` reports
+  checkpoints, and evaluations were bitwise reproducible on one GPU and driver.
+  The schema is in `history.odin`; preserve it and its column order. The
+  baseline at `rds_gpu_euler_baseline` was recorded when the benchmark also
+  measured 0.5/s^2 and labelled rows by role; those rows and the role column
+  were later removed, and its 1.1875/s^2 rows were kept unchanged.
 - Comparability (`COMPARABLE_COLUMNS`): a run compares each configuration with
   the most recent record whose protocol, workload, model, initial state,
   reference, tier, integrator, timestep, GL vendor, renderer and version, CPU,
   Odin version, revision and build flags, and sample length match. Mesa
   renderer strings include the LLVM and kernel versions, so updating any of
-  them starts a new baseline. Commit, tag, role, errors and results are free,
-  so a rounding-changing optimization still compares. Quick and recorded
+  them starts a new baseline. Commit, tag, errors and results are free, so a
+  rounding-changing optimization still compares while it selects the same
+  timestep. A different selection is a different numerical configuration and
+  compares with nothing (`optimization.md`). Quick and recorded
   sampling differ only in warmup and total duration, and their medians agreed
   within 0.5%, so either compares with records.
 - A reported change combines the code change with any drift in conditions

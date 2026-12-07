@@ -65,21 +65,6 @@ Integration_Counters :: struct {
 	max_stages:      int,
 }
 
-// The counters of a trajectory that reached the horizon. Only the work of
-// valid evaluations is known to complete: an invalid one stops early, and its
-// evaluation records the steps executed before it stopped.
-euler_counters :: proc(evaluation: Euler_Evaluation) -> Maybe(Integration_Counters) {
-	if evaluation.invalid != "" do return nil
-	steps := evaluation.schedule.steps
-	return Integration_Counters {
-		accepted_steps = steps,
-		rejected_steps = 0,
-		rhs_evaluations = steps,
-		mean_stages = 1,
-		max_stages = 1,
-	}
-}
-
 // Timed durations are sums over samples (time_euler_sample defines their
 // boundaries). The GPU interval exceeds the GPU integration duration by the
 // non-integration GPU duration: the restorations and their barriers, and any
@@ -109,30 +94,18 @@ non_integration_gpu_fraction :: proc(measurement: Performance_Measurement) -> f6
 	return 1 - measurement.timed_gpu_integration_seconds / measurement.timed_gpu_interval_seconds
 }
 
-// The nominal timestep is candidate's; the evaluation holds the planned
-// schedule, the work executed and the errors at each compared checkpoint.
-// Counters and measurement exist only for numerically valid trajectories,
-// which reach the horizon.
-Euler_Configuration :: struct {
-	candidate:   int, // index into EULER_DT_MULTIPLES
-	evaluation:  Euler_Evaluation, // owns a nonempty invalid description
-	meets_tier:  bool,
-	counters:    Maybe(Integration_Counters),
-	measurement: Maybe(Performance_Measurement),
-}
-
-// The selected configuration is the largest tested timestep that meets the
-// tier, so it is numerically valid. It is a copy of production, measured once,
-// when they coincide.
+// A workload's selected configuration, the largest tested timestep that meets
+// the tier, and its measurement. The selection is numerically valid, so its
+// trajectory reaches the horizon and its counters describe complete work.
 Workload_Performance :: struct {
 	workload:              Workload,
 	initial_state_digest:  string, // owned
 	reference_digest:      string, // owned
 	reference_timestep:    f64,
 	tier:                  Accuracy_Tier,
-	mode:                  Performance_Mode,
-	production:            Euler_Configuration,
-	selected:              Maybe(Euler_Configuration), // nil when no tested timestep meets the tier
+	evaluation:            Euler_Evaluation,
+	counters:              Integration_Counters,
+	measurement:           Performance_Measurement,
 	accuracy_seconds:      f64,
 	performance_seconds:   f64,
 	production_gpu_bytes:  int, // the integrator's explicitly allocated state textures
@@ -142,7 +115,6 @@ Workload_Performance :: struct {
 workload_performance_destroy :: proc(result: ^Workload_Performance) {
 	delete(result.initial_state_digest)
 	delete(result.reference_digest)
-	delete(result.production.evaluation.invalid)
 	result^ = {}
 }
 
@@ -293,37 +265,10 @@ measure_euler :: proc(
 	return
 }
 
-// Measures a numerically valid configuration. A configuration that meets no
-// tier may be measured for diagnosis but is not an accuracy-constrained result.
-measure_configuration :: proc(
-	candidate: int,
-	evaluation: Euler_Evaluation,
-	tier: Accuracy_Tier,
-	sim: ^rds_gpu.Reaction_Diffusion_Sim,
-	reset_texture: u32,
-	timestamps: []u32,
-	policy: Sampling_Policy,
-) -> (
-	configuration: Euler_Configuration,
-) {
-	configuration = {
-		candidate  = candidate,
-		evaluation = evaluation,
-		meets_tier = meets_tier(evaluation, tier),
-		counters   = euler_counters(evaluation),
-	}
-	if evaluation.invalid != "" {
-		configuration.evaluation.invalid = strings.clone(evaluation.invalid)
-	} else {
-		configuration.measurement = measure_euler(sim, reset_texture, timestamps, evaluation.schedule, policy)
-	}
-	return
-}
-
-// Evaluates the production timestep and selects the largest tested timestep
-// that meets the tier, as accuracy evaluation does, then measures each
-// distinct numerically valid configuration. Caches are validated and never
-// generated.
+// Selects the largest tested timestep that meets the tier, as accuracy
+// evaluation does, and measures it. Returns false, before allocating anything
+// for measurement, when no tested timestep meets the tier. Caches are
+// validated and never generated.
 measure_workload :: proc(
 	workload: Workload,
 	tier: Accuracy_Tier,
@@ -331,6 +276,7 @@ measure_workload :: proc(
 	timestamps: []u32,
 ) -> (
 	result: Workload_Performance,
+	found: bool,
 ) {
 	name := workload_name(workload)
 	accuracy_start := time.tick_now()
@@ -338,14 +284,8 @@ measure_workload :: proc(
 	evaluator := accuracy_evaluator_create(workload)
 	defer accuracy_evaluator_destroy(&evaluator)
 
-	candidates: Euler_Candidates
-	selected, found := select_euler(&evaluator, tier, &candidates)
-	if candidates[PRODUCTION_CANDIDATE] == nil {
-		candidates[PRODUCTION_CANDIDATE] = evaluate_euler(
-			&evaluator,
-			euler_candidate_dt(workload, PRODUCTION_CANDIDATE),
-		)
-	}
+	evaluations, evaluated, selected := select_euler(&evaluator, tier)
+	if !selected do return {}, false
 	result.accuracy_seconds = time.duration_seconds(time.tick_since(accuracy_start))
 	performance_start := time.tick_now()
 
@@ -355,9 +295,18 @@ measure_workload :: proc(
 	result.reference_digest = strings.clone(evaluator.reference.digest)
 	result.reference_timestep = evaluator.reference.timestep
 	result.tier = tier
-	result.mode = mode
+	result.evaluation = evaluations[evaluated - 1]
 	result.production_gpu_bytes = 2 * N * size_of([2]f32)
 	result.benchmark_reset_bytes = N * size_of([2]f32)
+
+	steps := result.evaluation.schedule.steps
+	result.counters = {
+		accepted_steps  = steps,
+		rejected_steps  = 0,
+		rhs_evaluations = steps,
+		mean_stages     = 1,
+		max_stages      = 1,
+	}
 
 	// The benchmark-only reset texture receives the frozen state once, through
 	// the simulation's own upload and a GPU copy, and is never written again.
@@ -380,32 +329,10 @@ measure_workload :: proc(
 	}
 
 	policies := SAMPLING_POLICIES
-	policy := policies[mode]
-	result.production = measure_configuration(
-		PRODUCTION_CANDIDATE,
-		candidates[PRODUCTION_CANDIDATE].?,
-		tier,
-		sim,
-		reset_texture,
-		timestamps,
-		policy,
-	)
-	if found && selected == PRODUCTION_CANDIDATE {
-		result.selected = result.production
-	} else if found {
-		result.selected = measure_configuration(
-			selected,
-			candidates[selected].?,
-			tier,
-			sim,
-			reset_texture,
-			timestamps,
-			policy,
-		)
-	}
+	result.measurement = measure_euler(sim, reset_texture, timestamps, result.evaluation.schedule, policies[mode])
 
 	result.performance_seconds = time.duration_seconds(time.tick_since(performance_start))
-	return
+	return result, true
 }
 
 // The batch file of a recording and the Git commit it measures. `just
@@ -414,33 +341,15 @@ Recording :: struct {
 	batch_path, git_commit, git_tag: string,
 }
 
-// A workload's distinct configurations, production first, and their history
-// roles. One configuration takes both roles when the tuned timestep is production's.
-distinct_configurations :: proc(
-	result: Workload_Performance,
-) -> (
-	configurations: [2]Euler_Configuration,
-	roles: [2]string,
-	count: int,
-) {
-	selected, found := result.selected.?
-	switch {
-	case found && selected.candidate == PRODUCTION_CANDIDATE:
-		return {result.production, {}}, {"production+tuned", ""}, 1
-	case found:
-		return {result.production, selected}, {"production", "tuned"}, 2
-	case:
-		return {result.production, {}}, {"production", ""}, 1
-	}
-}
-
-// Measures the selected workloads' production Euler configuration and the
-// largest tested timestep that meets the requested tier, and compares each
-// with its most recent comparable record in history. Arguments name workloads,
-// all by default, and --tier relaxed, standard or strict, by default standard.
-// A recording measures every workload with recorded sampling, and writes the
-// session's history rows to its batch file only after all of them succeed.
-// Caches are validated and never generated.
+// Measures the largest tested Euler timestep that meets the requested tier at
+// each selected workload, and compares it with its most recent comparable
+// record in history. Arguments name workloads, all by default, and --tier
+// relaxed, standard or strict, by default standard. A workload where no tested
+// timestep meets the tier is reported and not measured, and the run then fails
+// after the others. A recording measures every workload with recorded
+// sampling and fails at the first such workload; it writes the session's
+// history rows to its batch file only after all of them succeed. Caches are
+// validated and never generated.
 measure_performance :: proc(args: []string, recording: Maybe(Recording)) {
 	record, recorded := recording.?
 	tier := Accuracy_Tier.Standard
@@ -565,8 +474,11 @@ measure_performance :: proc(args: []string, recording: Maybe(Recording)) {
 		"Each trajectory restores the frozen state on the GPU and integrates it to t = %v.",
 		COMPARISON_HORIZON,
 	)
+	fmt.println("Each workload is measured at the largest tested timestep that meets the tier.")
 	fmt.printfln("Errors are the worst max and RMS of each field over the checkpoints t = %v;", COMPARISON_CHECKPOINTS)
-	fmt.println("ratio is the largest error / threshold. `just bench-accuracy rds` reports each checkpoint.")
+	fmt.println(
+		"ratio is the largest error / threshold. `just bench-accuracy rds` reports the search and checkpoints.",
+	)
 	fmt.println("Rates are simulated time per second, median ± MAD over samples of queued trajectories:")
 	fmt.println("  sim time/wall s  wall-clock time of each sample, including the benchmark-only GPU state")
 	fmt.println("                   restorations and one synchronization")
@@ -581,77 +493,67 @@ measure_performance :: proc(args: []string, recording: Maybe(Recording)) {
 		for &result in results do workload_performance_destroy(&result)
 		delete(results)
 	}
-	comparisons := make([dynamic][2]Maybe(History_Comparison))
+	comparisons := make([dynamic]Maybe(History_Comparison))
 	defer delete(comparisons)
+	unqualified := make([dynamic]Workload)
+	defer delete(unqualified)
 
 	// A recording serializes rows as they are measured, the header first.
 	batch: strings.Builder
 	defer strings.builder_destroy(&batch)
 	if recorded do write_history_record(&batch, slice.enumerated_array(&HISTORY_COLUMNS))
-	rows := 0
 
 	for workload, w in WORKLOADS {
 		if !selected_workloads[w] do continue
 		free_all(context.temp_allocator)
+		name := workload_name(workload)
 
-		result := measure_workload(workload, tier, mode, timestamps)
-		append(&results, result)
-
-		configurations, roles, count := distinct_configurations(result)
-		workload_comparisons: [2]Maybe(History_Comparison)
-		for i in 0 ..< count {
-			row := history_row(session, result, configurations[i], roles[i])
+		result, found := measure_workload(workload, tier, mode, timestamps)
+		if !found {
 			if recorded {
-				write_history_record(&batch, slice.enumerated_array(&row))
-				rows += 1
+				fatal(
+					"%s: no tested timestep meets the %s tier, so the suite cannot be recorded.",
+					name,
+					tier_names[tier],
+				)
 			}
-			if configurations[i].measurement != nil {
-				workload_comparisons[i] = compare_with_history(history, row)
-			}
+			fmt.printfln(
+				"\n%s: no tested timestep meets the %s tier; nothing was measured.\n  `just bench-accuracy rds %s --tier %s` reports the candidates.",
+				name,
+				tier_names[tier],
+				name,
+				tier_names[tier],
+			)
+			append(&unqualified, workload)
+			continue
 		}
-		append(&comparisons, workload_comparisons)
-		report_workload_performance(result, workload_comparisons)
+
+		row := history_row(session, result)
+		if recorded do write_history_record(&batch, slice.enumerated_array(&row))
+		comparison := compare_with_history(history, row)
+		append(&results, result)
+		append(&comparisons, comparison)
+		report_workload_performance(result, comparison)
 	}
 
-	fmt.printfln(
-		"\nSummary: sim time/wall s, median, and change from the latest comparable record; %s tier",
-		tier_names[tier],
-	)
-	fmt.printfln("  %-17s %-32s %-32s %s", "workload", "production (dt s^2)", "tuned (dt s^2)", "speedup")
+	fmt.printfln("\nSummary: medians and changes from the latest comparable record; %s tier", tier_names[tier])
+	fmt.printfln("  %-17s %-9s %-26s %s", "workload", "dt s^2", "sim time/wall s", "sim time/GPU s")
 	for result, r in results {
-		format_rate :: proc(configuration: Euler_Configuration, comparison: Maybe(History_Comparison)) -> string {
-			multiples := EULER_DT_MULTIPLES
-			measurement, measured := configuration.measurement.?
-			if !measured do return fmt.tprintf("invalid (%v)", multiples[configuration.candidate])
-			change := ""
-			if comparison, compared := comparison.?; compared {
-				change = fmt.tprintf(" %+.2f%%", 100 * comparison.wall_change)
-			}
-			return fmt.tprintf(
-				"%.2f (%v)%s%s",
-				measurement.wall_efficiency.median,
-				multiples[configuration.candidate],
-				"" if configuration.meets_tier else " fails",
-				change,
-			)
-		}
-		_, _, count := distinct_configurations(result)
-		tuned, speedup := "none meets tier", "-"
-		if selected, found := result.selected.?; found {
-			tuned = format_rate(selected, comparisons[r][count - 1])
-			production, measured := result.production.measurement.?
-			if result.production.meets_tier && measured {
-				ratio := selected.measurement.?.wall_efficiency.median / production.wall_efficiency.median
-				speedup = fmt.tprintf("%.2fx", ratio)
-			}
+		wall_change, gpu_change: string
+		if comparison, compared := comparisons[r].?; compared {
+			wall_change = fmt.tprintf(" %+.2f%%", 100 * comparison.wall_change)
+			gpu_change = fmt.tprintf(" %+.2f%%", 100 * comparison.gpu_integration_change)
 		}
 		fmt.printfln(
-			"  %-17s %-32s %-32s %s",
+			"  %-17s %-9v %-26s %s",
 			workload_name(result.workload),
-			format_rate(result.production, comparisons[r][0]),
-			tuned,
-			speedup,
+			f64(result.evaluation.schedule.dt) * f64(result.workload.s * result.workload.s),
+			fmt.tprintf("%.2f%s", result.measurement.wall_efficiency.median, wall_change),
+			fmt.tprintf("%.2f%s", result.measurement.gpu_integration_efficiency.median, gpu_change),
 		)
+	}
+	for workload in unqualified {
+		fmt.printfln("  %-17s none meets the tier", workload_name(workload))
 	}
 	when gl.GL_DEBUG {
 		fmt.println("DIAGNOSTIC build with the OpenGL debug wrappers: not a supported performance measurement.")
@@ -661,14 +563,25 @@ measure_performance :: proc(args: []string, recording: Maybe(Recording)) {
 		if err := os.write_entire_file(record.batch_path, strings.to_string(batch)); err != nil {
 			fatal("Could not write the benchmark batch to %s: %v", record.batch_path, err)
 		}
-		fmt.printfln("\nMeasured %d history rows for publication.", rows)
+		fmt.printfln("\nMeasured %d history rows for publication.", len(results))
+	}
+	if len(unqualified) > 0 {
+		fatal(
+			"\nNo tested timestep meets the %s tier at %d of %d workloads.",
+			tier_names[tier],
+			len(unqualified),
+			len(unqualified) + len(results),
+		)
 	}
 }
 
-report_workload_performance :: proc(result: Workload_Performance, comparisons: [2]Maybe(History_Comparison)) {
+report_workload_performance :: proc(result: Workload_Performance, comparison: Maybe(History_Comparison)) {
 	tier_names := ACCURACY_TIER_NAMES
-	multiples := EULER_DT_MULTIPLES
 	workload := result.workload
+	evaluation := result.evaluation
+	schedule := evaluation.schedule
+	counters := result.counters
+	measurement := result.measurement
 	MiB :: 1 << 20
 
 	fmt.printfln(
@@ -685,63 +598,40 @@ report_workload_performance :: proc(result: Workload_Performance, comparisons: [
 		f64(result.benchmark_reset_bytes) / MiB,
 	)
 
-	all_configurations, roles, count := distinct_configurations(result)
-	configurations := all_configurations[:count]
-
+	worst := worst_errors(evaluation)
 	fmt.printfln(
-		"  %-18s %-7s %6s %-9s  %-9s %-9s %-9s %-9s %6s  %s",
-		"configuration",
+		"  %-9s %-15s %6s %6s %-9s  %-9s %-9s %-9s %-9s %6s",
 		"dt s^2",
+		"dt",
 		"steps",
+		"RHS",
 		"mean dt",
 		"worst A max",
 		"A rms",
 		"B max",
 		"B rms",
 		"ratio",
-		"accuracy",
 	)
-	for configuration, i in configurations {
-		evaluation := configuration.evaluation
-		schedule := evaluation.schedule
-		counters, completed := configuration.counters.?
-		if !completed {
-			fmt.printfln(
-				"  %-18s %-7v numerically invalid after %d of %d planned steps, not measured: %s",
-				roles[i],
-				multiples[configuration.candidate],
-				evaluation.executed_steps,
-				schedule.steps,
-				evaluation.invalid,
-			)
-			continue
-		}
-		worst := worst_errors(evaluation)
-		fmt.printfln(
-			"  %-18s %-7v %6d %-9.4g  %.3e   %.3e %.3e %.3e %6.3f  %s %s",
-			roles[i],
-			multiples[configuration.candidate],
-			counters.accepted_steps,
-			euler_mean_dt(schedule),
-			worst.A.max,
-			worst.A.rms,
-			worst.B.max,
-			worst.B.rms,
-			threshold_ratio(evaluation, result.tier),
-			"meets" if configuration.meets_tier else "FAILS",
-			tier_names[result.tier],
-		)
-	}
-	if result.selected == nil {
-		fmt.printfln(
-			"  No tested timestep meets the %s tier; no tuned configuration is measured.",
-			tier_names[result.tier],
-		)
-	}
-
 	fmt.printfln(
-		"  %-18s %-32s %-32s %11s %11s %11s  %-11s %7s %8s",
-		"",
+		"  %-9v %-15v %6d %6d %-9.4g  %.3e   %.3e %.3e %.3e %6.3f  meets %s",
+		f64(schedule.dt) * f64(workload.s * workload.s),
+		f64(schedule.dt),
+		counters.accepted_steps,
+		counters.rhs_evaluations,
+		euler_mean_dt(schedule),
+		worst.A.max,
+		worst.A.rms,
+		worst.B.max,
+		worst.B.rms,
+		threshold_ratio(evaluation, result.tier),
+		tier_names[result.tier],
+	)
+
+	format_summary :: proc(s: Summary) -> string {
+		return fmt.tprintf("%11.2f ± %9.2f (%5.2f%%)", s.median, s.mad, 100 * s.mad / s.median)
+	}
+	fmt.printfln(
+		"  %-32s %-32s %11s %11s %11s  %-11s %7s %8s",
 		"sim time/wall s",
 		"sim time/GPU s",
 		"MCUPS/wall",
@@ -751,55 +641,28 @@ report_workload_performance :: proc(result: Workload_Performance, comparisons: [
 		"timed s",
 		"elapsed s",
 	)
-	for configuration, i in configurations {
-		measurement := configuration.measurement.? or_continue
-		format_summary :: proc(s: Summary) -> string {
-			return fmt.tprintf("%11.2f ± %9.2f (%5.2f%%)", s.median, s.mad, 100 * s.mad / s.median)
-		}
-		steps := configuration.counters.?.accepted_steps
-		fmt.printfln(
-			"  %-18s %-32s %-32s %11.0f %11.0f %10.2f%%  %-11s %7.2f %8.2f%s",
-			roles[i],
-			format_summary(measurement.wall_efficiency),
-			format_summary(measurement.gpu_integration_efficiency),
-			mcups(workload, steps, measurement.wall_efficiency.median),
-			mcups(workload, steps, measurement.gpu_integration_efficiency.median),
-			100 * non_integration_gpu_fraction(measurement),
-			fmt.tprintf("%d x %d", measurement.samples, measurement.trajectories_per_sample),
-			measurement.timed_wall_seconds,
-			measurement.sampling_seconds,
-			"" if configuration.meets_tier else "  (fails the tier: diagnostic only)",
-		)
-	}
+	fmt.printfln(
+		"  %-32s %-32s %11.0f %11.0f %10.2f%%  %-11s %7.2f %8.2f",
+		format_summary(measurement.wall_efficiency),
+		format_summary(measurement.gpu_integration_efficiency),
+		mcups(workload, counters.accepted_steps, measurement.wall_efficiency.median),
+		mcups(workload, counters.accepted_steps, measurement.gpu_integration_efficiency.median),
+		100 * non_integration_gpu_fraction(measurement),
+		fmt.tprintf("%d x %d", measurement.samples, measurement.trajectories_per_sample),
+		measurement.timed_wall_seconds,
+		measurement.sampling_seconds,
+	)
 
-	if count == 2 {
-		production, production_measured := configurations[0].measurement.?
-		tuned := configurations[1].measurement.?
-		if production_measured && configurations[0].meets_tier {
-			fmt.printfln(
-				"  speedup            tuned / production: sim time/wall s %.3fx, sim time/GPU s %.3fx",
-				tuned.wall_efficiency.median / production.wall_efficiency.median,
-				tuned.gpu_integration_efficiency.median / production.gpu_integration_efficiency.median,
-			)
-		} else {
-			fmt.printfln("  speedup            none: production does not meet the %s tier", tier_names[result.tier])
-		}
+	comparison, compared := comparison.?
+	if !compared {
+		fmt.println("  history        no comparable record")
+		return
 	}
-
-	for configuration, i in configurations {
-		if configuration.measurement == nil do continue
-		comparison, compared := comparisons[i].?
-		if !compared {
-			fmt.printfln("  history            %s: no comparable record", roles[i])
-			continue
-		}
-		fmt.printfln(
-			"  history            %s: sim time/wall s %+.2f%%, sim time/GPU s %+.2f%% from %s at %s",
-			roles[i],
-			100 * comparison.wall_change,
-			100 * comparison.gpu_integration_change,
-			comparison.git_commit[:min(len(comparison.git_commit), 12)],
-			comparison.session_utc[:min(len(comparison.session_utc), 19)],
-		)
-	}
+	fmt.printfln(
+		"  history        sim time/wall s %+.2f%%, sim time/GPU s %+.2f%% from %s at %s",
+		100 * comparison.wall_change,
+		100 * comparison.gpu_integration_change,
+		comparison.git_commit[:min(len(comparison.git_commit), 12)],
+		comparison.session_utc[:min(len(comparison.session_utc), 19)],
+	)
 }
