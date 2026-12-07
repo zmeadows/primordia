@@ -5,18 +5,6 @@ import "base:intrinsics"
 import "core:slice"
 _ :: slice
 
-mean :: proc "contextless" (xs: []$FP) -> FP {
-	#assert(intrinsics.type_is_float(FP))
-
-	sum: f64 = 0.
-
-	for x in xs {
-		sum += f64(x)
-	}
-
-	return sum / f64(len(xs))
-}
-
 // side effect: reorders xs by sorting it in ascending order.
 median_in_place :: proc(xs: []$FP) -> FP {
 	#assert(intrinsics.type_is_float(FP))

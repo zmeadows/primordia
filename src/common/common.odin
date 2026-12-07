@@ -107,17 +107,6 @@ kahan_add :: #force_inline proc "contextless" (kahan: ^Kahan_Sum($FP), x: FP) {
 	kahan.sum = t
 }
 
-@(fast_math = {})
-kahan_sum :: #force_inline proc "contextless" (xs: []$T) -> T {
-	kahan := Kahan_Sum(T)
-
-	for x in xs {
-		kahan_add(&kahan, x)
-	}
-
-	return kahan.sum
-}
-
 copy_non_overlapping :: #force_inline proc "contextless" (dst, src: []$T) {
 	assert_contextless(len(dst) >= len(src))
 	mem.copy_non_overlapping(raw_data(dst), raw_data(src), len(src) * size_of(T))

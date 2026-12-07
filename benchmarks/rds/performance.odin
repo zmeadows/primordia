@@ -584,10 +584,10 @@ measure_performance :: proc(args: []string, recording: Maybe(Recording)) {
 	comparisons := make([dynamic][2]Maybe(History_Comparison))
 	defer delete(comparisons)
 
-	// Rows are serialized as they are measured, the header first.
-	batch := strings.builder_make()
+	// A recording serializes rows as they are measured, the header first.
+	batch: strings.Builder
 	defer strings.builder_destroy(&batch)
-	write_history_record(&batch, slice.enumerated_array(&HISTORY_COLUMNS))
+	if recorded do write_history_record(&batch, slice.enumerated_array(&HISTORY_COLUMNS))
 	rows := 0
 
 	for workload, w in WORKLOADS {
@@ -601,8 +601,10 @@ measure_performance :: proc(args: []string, recording: Maybe(Recording)) {
 		workload_comparisons: [2]Maybe(History_Comparison)
 		for i in 0 ..< count {
 			row := history_row(session, result, configurations[i], roles[i])
-			write_history_record(&batch, slice.enumerated_array(&row))
-			rows += 1
+			if recorded {
+				write_history_record(&batch, slice.enumerated_array(&row))
+				rows += 1
+			}
 			if configurations[i].measurement != nil {
 				workload_comparisons[i] = compare_with_history(history, row)
 			}

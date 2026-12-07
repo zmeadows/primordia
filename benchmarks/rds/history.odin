@@ -24,7 +24,8 @@ Session :: struct {
 // One history row per distinct evaluated configuration of a workload, production
 // and tuned, in the order measured; a configuration in both roles is one row.
 // Empty fields are unavailable, never zero: a numerically invalid evaluation
-// has no errors, counters or measurements. Floating-point fields hold the
+// has no mean timestep, errors, counters or measurements, only its executed
+// steps. Floating-point fields hold the
 // shortest decimal that reads back as the exact FP64 value, or the exact value
 // of an FP32 parameter promoted to FP64, so equal fields mean equal values.
 //
@@ -285,7 +286,6 @@ history_row :: proc(
 		.Tier_Max_Error           = fmt.tprint(thresholds[session.tier].max),
 		.Tier_RMS_Error           = fmt.tprint(thresholds[session.tier].rms),
 		.Dt                       = fmt.tprint(f64(evaluation.schedule.dt)),
-		.Mean_Dt                  = fmt.tprint(euler_mean_dt(evaluation.schedule)),
 		.Numerically_Valid        = fmt.tprint(evaluation.invalid == ""),
 		.Meets_Tier               = fmt.tprint(configuration.meets_tier),
 		.Executed_Steps           = fmt.tprint(evaluation.executed_steps),
@@ -300,6 +300,7 @@ history_row :: proc(
 
 	if evaluation.invalid == "" {
 		worst := worst_errors(evaluation)
+		row[.Mean_Dt] = fmt.tprint(euler_mean_dt(evaluation.schedule))
 		row[.A_Max_Error] = fmt.tprint(worst.A.max)
 		row[.A_RMS_Error] = fmt.tprint(worst.A.rms)
 		row[.B_Max_Error] = fmt.tprint(worst.B.max)

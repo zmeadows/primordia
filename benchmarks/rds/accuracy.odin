@@ -395,11 +395,11 @@ evaluate_accuracy :: proc(args: []string) {
 
 			if evaluation.invalid != "" {
 				fmt.printfln(
-					"  %-9v %-15v %7d %-11.6g  numerically invalid: %s%s",
+					"  %-9v %-15v  numerically invalid after %d of %d planned steps: %s%s",
 					f64(schedule.dt) * s2,
 					f64(schedule.dt),
+					evaluation.executed_steps,
 					schedule.steps,
-					euler_mean_dt(schedule),
 					evaluation.invalid,
 					" (production)" if i == PRODUCTION_CANDIDATE else "",
 				)
@@ -432,6 +432,17 @@ evaluate_accuracy :: proc(args: []string) {
 
 		report_checkpoints :: proc(label: string, evaluation: Euler_Evaluation) {
 			schedule := evaluation.schedule
+			if evaluation.invalid != "" {
+				fmt.printfln(
+					"  %s: dt = %v, numerically invalid after %d of %d planned steps: %s",
+					label,
+					f64(schedule.dt),
+					evaluation.executed_steps,
+					schedule.steps,
+					evaluation.invalid,
+				)
+				return
+			}
 			fmt.printfln(
 				"  %s: dt = %v, %d steps, mean dt %.6g",
 				label,
@@ -439,10 +450,6 @@ evaluate_accuracy :: proc(args: []string) {
 				schedule.steps,
 				euler_mean_dt(schedule),
 			)
-			if evaluation.invalid != "" {
-				fmt.printfln("    numerically invalid: %s", evaluation.invalid)
-				return
-			}
 			for t, c in COMPARISON_CHECKPOINTS {
 				error := evaluation.errors[c]
 				fmt.printfln(
