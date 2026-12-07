@@ -875,3 +875,138 @@ conservation_of_concentration :: proc(t: ^testing.T) {
 		)
 	}
 }
+
+@(test)
+rk4_nonlinear_convergence :: proc(t: ^testing.T) {
+	FINAL_TIME :: 4.0
+	NSTEPS :: [3]int{8, 16, 32}
+	MIN_ORDER :: 3.7
+	MAX_ORDER :: 4.3
+	W :: 31
+	H :: 23
+
+	Species :: enum {
+		A,
+		B,
+	}
+
+	// Spatially varying fields in both species exercise the coupled nonlinear reaction together with diffusion.
+	settings := rds.Reaction_Diffusion_Settings {
+		diffusion = rds.Diffusion_Explicit{r = 2.0, s = 1.0},
+		fk = rds.Feed_Kill_Rate_Explicit{f = 0.0545, k = 0.0620},
+		dims = [2]int{W, H},
+		init = proc(w, h: int, A, B: []f64) {
+			for i in 0 ..< w * h {
+				qx := 2.0 * math.PI * f64(i % w) / f64(w)
+				qy := 2.0 * math.PI * f64(i / w) / f64(h)
+
+				A[i] = 0.6 + 0.15 * math.cos(5 * qx) * math.cos(4 * qy)
+				B[i] = 0.2 + 0.1 * math.sin(3 * qx + 2 * qy)
+			}
+		},
+	}
+
+	// Independent solutions at the same final time, with the timestep halved between successive runs.
+	solutions: [len(NSTEPS)][Species][W * H]f64
+
+	for nsteps, run in NSTEPS {
+		dt := FINAL_TIME / f64(nsteps)
+
+		sim := rds_cpu.sim_create(settings)
+		defer rds_cpu.sim_destroy(&sim)
+
+		for _ in 0 ..< nsteps {
+			rds_cpu.sim_integrate_rk4(&sim, dt)
+		}
+		rds_cpu.sim_read_state(&sim, solutions[run][.A][:], solutions[run][.B][:])
+
+		for species in Species {
+			for value, index in solutions[run][species] {
+				if math.is_nan(value) || math.is_inf(value) {
+					testing.expectf(
+						t,
+						false,
+						"[%s] non-finite %v: dt=%.17g, steps=%i, index=%i, actual=%.17g",
+						#procedure,
+						species,
+						dt,
+						nsteps,
+						index,
+						value,
+					)
+					return
+				}
+			}
+		}
+	}
+
+	// For a fourth-order method, halving the timestep divides the difference between successive solutions by 16.
+	// The observed order is about 4.2 here and approaches 4 from above as the timesteps are refined.
+	for species in Species {
+		E1: f64 = 0.
+		E2: f64 = 0.
+		E1_index := 0
+		E2_index := 0
+
+		for index in 0 ..< W * H {
+			difference_1 := abs(solutions[0][species][index] - solutions[1][species][index])
+			difference_2 := abs(solutions[1][species][index] - solutions[2][species][index])
+
+			if difference_1 > E1 {
+				E1 = difference_1
+				E1_index = index
+			}
+
+			if difference_2 > E2 {
+				E2 = difference_2
+				E2_index = index
+			}
+		}
+
+		if !(0 < E2 && E2 < E1 && E1 < math.INF_F64) {
+			testing.expectf(
+				t,
+				false,
+				"[%s] %v successive differences are not finite, positive and decreasing: E1=%.6e, E2=%.6e",
+				#procedure,
+				species,
+				E1,
+				E2,
+			)
+			return
+		}
+
+		order := math.log2(E1 / E2)
+
+		if !(MIN_ORDER <= order && order <= MAX_ORDER) {
+			testing.expectf(
+				t,
+				false,
+				"[%s] %v convergence order mismatch: order=%.4f, expected=[%.2f, %.2f], E1=%.6e, E2=%.6e",
+				#procedure,
+				species,
+				order,
+				MIN_ORDER,
+				MAX_ORDER,
+				E1,
+				E2,
+			)
+			return
+		}
+
+		log.infof(
+			"[%s] species=%v, final_time=%.1f, steps=%v, E1=%.6e, E1_index=%i, E2=%.6e, E2_index=%i, order=%.4f, expected=[%.2f, %.2f]",
+			#procedure,
+			species,
+			FINAL_TIME,
+			NSTEPS,
+			E1,
+			E1_index,
+			E2,
+			E2_index,
+			order,
+			MIN_ORDER,
+			MAX_ORDER,
+		)
+	}
+}
