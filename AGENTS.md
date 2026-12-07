@@ -134,6 +134,7 @@ The agent may freely create and run temporary tests, scripts, diagnostic program
 - Use the existing project layout, compiler configuration, formatter, and Just recipes. Do not introduce parallel build systems, formatters, linters, or tooling without a concrete need and user approval.
 - Do not weaken compiler diagnostics, remove safety checks from validation builds, or change optimization flags merely to conceal an error or improve a reported benchmark.
 - Use the relevant existing validation commands and report failures or environmental limitations. Do not claim that a command passed unless it was actually run successfully.
+- Obtain explicit user approval before launching or terminating a compositor. Never send compositor-control commands to the user's active desktop session. Isolate experimental display environments from inherited session variables and terminate only processes created by the agent, using verified process identities.
 
 ## Scope of changes and compatibility
 
