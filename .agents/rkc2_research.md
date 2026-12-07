@@ -2886,3 +2886,144 @@ qualified AMD configuration for Phase 3 and repeat asynchronous
 rotation, readback and numerical diagnostics on NVIDIA.
 [OpenGL 4.6 core specification](https://registry.khronos.org/OpenGL/specs/gl/glspec46.core.pdf)
 · [Mesa 25.1.6 release notes](https://docs.mesa3d.org/relnotes/25.1.6.html)
+
+## Phase 3 · adaptive GPU implementation and validation
+
+Adaptive RKC2 implements **Proposed algorithm** and the Phase 1D
+design on the Phase 2 AMD configuration. An adaptive owner adds the
+adaptive variants of both field programs, the record reducer, the two
+reduction buffers and the validity buffer to the fixed allocation, at
+the Phase 1D byte counts. Each field source compiles twice, as written
+for fixed integration and with `ADAPTIVE` defined. An active storage
+block without a bound buffer is undefined under OpenGL 4.6 §7.8, so
+the fixed programs declare none and carry no barrier or validity code.
+Euler and fixed RKC2 matched the Phase 2 build bit for bit on six grids
+through all degrees, on fixed and adaptive owners. Dispatches and
+texture footprints were unchanged. The only ISA change removed the
+fixed base program's old mode test. An attempt of degree $m$ makes
+$m+1$ stage dispatches, one endpoint dispatch and one reduction level
+per factor of 256 records, then maps one 48-byte record. Cache and
+proposal initialization add one evaluation and wait each. RHS work
+is $2+\sum m$ over attempts, as in Phase 1C. The adaptive programs
+used 24–32 VGPRs, no scratch and 16 waves. The record trees used their
+nominal 12,288 bytes of LDS.
+
+Refinements within the Phase 1C contract:
+
+- The FP32 probe scale $\mathrm{fp32}(p)$ and slope scale
+  $\mathrm{fp32}(0.4h_{\rm eff})$ must be normal. The FP64 curvature
+  scale must be zero or normal, and each `atol` must be normal.
+  Otherwise the call returns coefficient resolution or invalid input
+  before GPU work. Radeonsi preserved FP64 subnormals in shader
+  arithmetic and flushed FP32 subnormal products, so the FP64
+  conditions are portable margins on this driver. An unbounded zero
+  system with boundary $10^{300}$ fails the probe scale.
+- Euler, fixed RKC2 and state uploads invalidate the cache on entry.
+  A caller restoring the current texture directly calls
+  `sim_invalidate_rkc2_after_state_replacement` after its copy. On a 200×120 field, restore plus invalidation
+  reproduced the first adaptive trajectory, work and state bit for bit
+  three times. Without the call the stale RHS and proposal were reused.
+  The Euler benchmark path is unchanged and does not call it yet.
+
+**Device diagnostics.** Base, probe and endpoint records were compared
+with FP64 recomputation from read-back operands on grids from 3×3 to
+256², odd and partial-group sizes, and $s=1$–16. Base RHS agreed
+within $1.5\times10^{-7}$ absolute, the rounding level of the
+concentrations. Reaction bounds agreed within $2\times10^{-7}$
+relative. Probe scores agreed with the FP64 difference within
+$10^{-6}$ relative. Endpoint error scores matched
+an FP32 emulation of the shader bracket within $10^{-7}$ relative.
+They matched the FP64 bracket within $6\times10^{-5}$ above 0.05.
+Below $10^{-3}$, FP32 bracket cancellation reached 7% relative,
+irrelevant to decisions. Rounding scores matched FP64. Candidates
+equalled $\mathrm{fp32}(Y+d_m)$ bitwise. A committed endpoint RHS
+equalled a fresh base RHS of the same state bitwise. GL reflection
+gave the table's offsets and stride 48 in all three programs.
+Synthetic reductions of 2 to 32,400 records spanning over 25 decades
+matched FP64 sums within $16\cdot2^{-24}$ relative. Maxima and flags
+were exact, merge overflow was flagged and the host rejected NaN,
+infinite and negative fields.
+
+**Trajectories** against refined FP64 RK4 reproduced Phase 1C
+(tight unless noted):
+
+- Reaction cancellation from forced proposal 0.25: scores 4.061 and
+  1.346 were rejected and $h=0.090833$ accepted.
+- 128² sharp seed through $t=4$: $s=1,4,16$ matched the steps, RHS,
+  $h$ and degree statistics exactly (52, 122, 366 RHS), with errors
+  within 1%. At $s=8$ one attempt chose one more stage from the FP32
+  $g$ bound: 206 instead of 205 RHS, max error $1.29\times10^{-4}$.
+- Near-Hopf $f=0.055$ (37 RHS, $3.70\times10^{-5}$/$1.47\times10^{-5}$)
+  and the high-B seed (221 accepted, 3 rejected, 567 RHS,
+  $1.46\times10^{-4}$) were identical. The growth-2 baseline controls
+  took 219, 115 and 211 RHS instead of 217, 119 and 216, with errors
+  within 2%.
+- Checkerboard noise at $s=4,16$ had max errors below $6.5\times10^{-6}$.
+  An odd 33×17 $(1,0)$ field at $s=16$ stayed exactly unchanged.
+
+All 18 frozen-suite runs reproduced the Phase 1C step and RHS table
+and the tight $h$ and degree statistics exactly, with no rejections,
+strict at every checkpoint. Worst max and RMS were
+$4.49\times10^{-5}$ and $9.95\times10^{-7}$. The largest rounding
+score was $1.9\times10^{-4}$. The caches were byte-identical afterward.
+
+**Ownership and failures.** A rejected attempt left the accepted
+names and contents unchanged. The following attempt equalled a fresh
+one bitwise, and commits permuted the five texture names. Flag-only,
+NaN and infinite faults injected at every stage and at reconstruction
+were rejected through the stage flag and retried at $h/4$. Stage 1
+cleared the slot for the next attempt. A fault in every attempt
+exhausted 12 retries without advancing. After three acceptances it
+reported their time and the unpoisoned trajectory's state. Injected
+creation failures at ten points and 90 create/destroy cycles left no
+names, and free memory stayed flat after the driver's first-use drop.
+A failed map returned the GL error with the accepted state and an
+invalid cache. The work counters confirmed the reuse and
+reinitialization rules for continuation, tolerance, `max_dt`, Euler,
+fixed, upload, model and explicit invalidation.
+
+**FP32 limits.**
+
+- At $t=10^{16}$ a stationary field advanced by 4, but `max_dt` 0.3
+  gave time resolution. Tolerance $(10^{-10},10^{-9})$ gave rounding
+  score 9.75 and concentration resolution on the first attempt.
+- The $(0.75,0)$, $f=10^{-7}$ control failed to $t=1$. Its growth
+  retry from proposal 1 to `max_dt` 4 reached $t=64$ with defect
+  $3.07\times10^{-7}$, as in Phase 1C.
+- A 64×48 $s=4$ pattern decaying to $(1,0)$ under `max_dt` 0.37
+  stopped near $t=650$ with concentration resolution. A's
+  $1.1\times10^{-6}$ deficit changed by less than half an ULP per step.
+  B, near $2\times10^{-36}$, did not change, consistent with flushed
+  subnormal increments. Without `max_dt` the growth retry reached
+  $t=5000$.
+- Any forced interval below FP32 resolution fails, including the
+  $10^{-15}$ remainder left by a caller clock accumulated by repeated
+  addition. Exact multiples avoided it.
+- Requests of $10^{-5}$ advanced to $t=0.02$ in 2,000 calls with
+  $4.7\times10^{-5}$ max error against $5.5\times10^{-8}$ for one call.
+  Requests of 1/60 to $t=2$ gave $8.5\times10^{-7}$, below the
+  tolerance-limited $2.8\times10^{-5}$ of one call.
+
+**Stagnation retry and split.** The retry's larger proposal passes
+through the near-boundary split. From the $(0.75,0)$ control with cap
+1.25 and 1.3 remaining, the stalled split step 0.65 repeated
+identically before concentration resolution. With proposal 1.125 and
+1.3125 remaining, the retry shrank to 0.65625. A binding `max_dt`
+repeats the attempt the same way, since the inward-rounded $h$ is one
+ULP below the proposal. Exempting the retry is no clear improvement.
+Within 1.1 caps of the boundary the leftover fragment cannot move a
+field whose split half stalled. When the halves can move, the split
+lets both reach the boundary. The interaction costs one futile attempt
+and can forgo one capped step before the same status, so the policy is
+unchanged.
+
+**Phase 4 requirements and risks.**
+
+- Restoration must call the invalidation procedure.
+- Callers need exact boundaries.
+- Converged or dying patterns can end in concentration resolution,
+  especially under `max_dt`. Application scheduling must handle that
+  status.
+- The cost of per-attempt scalar waits, reduction-threshold
+  sensitivity in rejection-heavy runs and NVIDIA behavior remain
+  unmeasured.
