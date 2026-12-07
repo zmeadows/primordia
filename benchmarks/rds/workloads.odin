@@ -1,6 +1,8 @@
 package main
 
 import "core:fmt"
+import "core:slice"
+import "core:strings"
 
 // The benchmark workloads, each a semi-discrete initial-value problem
 // independent of the integrator that solves it: the Gray-Scott model with
@@ -42,4 +44,26 @@ workload_name :: proc(workload: Workload) -> string {
 workload_coefficients :: proc(workload: Workload) -> (D_A, D_B, f, k: f32) {
 	s2 := f32(workload.s * workload.s)
 	return s2, s2 / DIFFUSION_RATIO, FEED_RATE, KILL_RATE
+}
+
+// Parses command arguments naming workloads, all by default, and --replace.
+select_workloads :: proc(args: []string) -> (selected: [len(WORKLOADS)]bool, replace: bool) {
+	for arg in args {
+		if arg == "--replace" {
+			replace = true
+			continue
+		}
+		index := -1
+		for workload, i in WORKLOADS {
+			if arg == workload_name(workload) do index = i
+		}
+		if index < 0 {
+			names := make([dynamic]string, context.temp_allocator)
+			for workload in WORKLOADS do append(&names, workload_name(workload))
+			fatal("Unknown workload %q. Workloads: %s", arg, strings.join(names[:], ", ", context.temp_allocator))
+		}
+		selected[index] = true
+	}
+	if !slice.contains(selected[:], true) do slice.fill(selected[:], true)
+	return
 }

@@ -223,17 +223,7 @@ load_initial_state :: proc(workload: Workload) -> (state: Initial_State, problem
 
 	identity := initial_state_identity(workload)
 	text := string(data)
-	if !strings.has_prefix(text, identity) {
-		// Name the first differing line; the header is short.
-		expected, found := identity, text
-		for expected_line in strings.split_lines_iterator(&expected) {
-			found_line, _ := strings.split_lines_iterator(&found)
-			if expected_line != found_line {
-				return {}, fmt.tprintf("incompatible header: found %q, expected %q", found_line, expected_line)
-			}
-		}
-		return {}, "incompatible header"
-	}
+	if !strings.has_prefix(text, identity) do return {}, header_mismatch(identity, text)
 
 	rest := text[len(identity):]
 	digest_line, _ := strings.split_lines_iterator(&rest)
@@ -273,7 +263,19 @@ load_initial_state :: proc(workload: Workload) -> (state: Initial_State, problem
 	return state, ""
 }
 
-find_nonfinite :: proc(A, B: []f32) -> (index: int, finite: bool) {
+// Names the first line of text that differs from the expected header lines.
+header_mismatch :: proc(expected, text: string) -> string {
+	expected, found := expected, text
+	for expected_line in strings.split_lines_iterator(&expected) {
+		found_line, _ := strings.split_lines_iterator(&found)
+		if expected_line != found_line {
+			return fmt.tprintf("incompatible header: found %q, expected %q", found_line, expected_line)
+		}
+	}
+	return "incompatible header"
+}
+
+find_nonfinite :: proc(A, B: []$T) -> (index: int, finite: bool) {
 	for i in 0 ..< len(A) {
 		if math.is_nan(A[i]) || math.is_inf(A[i]) || math.is_nan(B[i]) || math.is_inf(B[i]) {
 			return i, false
@@ -282,12 +284,7 @@ find_nonfinite :: proc(A, B: []f32) -> (index: int, finite: bool) {
 	return 0, true
 }
 
-// Writes a complete file beside the destination, then publishes it with one
-// link or rename, so the destination is either absent, the old state or the
-// whole new state. Without replace, an existing file is never overwritten.
 publish_initial_state :: proc(workload: Workload, A, B: []f32, provenance: string, replace: bool) {
-	path := initial_state_path(workload)
-
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, initial_state_identity(workload))
 	fmt.sbprintfln(&b, "%s%s", DIGEST_KEY, concentration_digest(A, B))
@@ -295,16 +292,25 @@ publish_initial_state :: proc(workload: Workload, A, B: []f32, provenance: strin
 	fmt.sbprintln(&b, "end")
 	header := strings.to_string(b)
 
-	if err := os.make_directory_all(INITIAL_STATE_DIRECTORY); err != nil && err != .Exist {
-		fatal("Could not create %s: %v", INITIAL_STATE_DIRECTORY, err)
+	parts := [?][]byte{transmute([]byte)header, slice.to_bytes(A), slice.to_bytes(B)}
+	publish_cache_file(INITIAL_STATE_DIRECTORY, initial_state_path(workload), parts[:], replace)
+}
+
+// Writes a complete file beside the destination, then publishes it with one
+// link or rename, so the destination is either absent, the old file or the
+// whole new file. Without replace, an existing file is never overwritten.
+// os.write writes every byte or returns an error, so no write is partial.
+publish_cache_file :: proc(directory, path: string, parts: [][]byte, replace: bool) {
+	if err := os.make_directory_all(directory); err != nil && err != .Exist {
+		fatal("Could not create %s: %v", directory, err)
 	}
-	file, create_err := os.create_temp_file(INITIAL_STATE_DIRECTORY, ".partial-*")
-	if create_err != nil do fatal("Could not create a file in %s: %v", INITIAL_STATE_DIRECTORY, create_err)
+	file, create_err := os.create_temp_file(directory, ".partial-*")
+	if create_err != nil do fatal("Could not create a file in %s: %v", directory, create_err)
 	partial := strings.clone(os.name(file), context.temp_allocator)
 	defer os.remove(partial)
 
 	write_err: os.Error
-	for bytes in ([?][]byte{transmute([]byte)header, slice.to_bytes(A), slice.to_bytes(B)}) {
+	for bytes in parts {
 		if write_err == nil do _, write_err = os.write(file, bytes)
 	}
 	if write_err == nil do write_err = os.sync(file)
@@ -324,26 +330,7 @@ publish_initial_state :: proc(workload: Workload, A, B: []f32, provenance: strin
 // ones. Arguments name workloads to prepare, all by default; --replace
 // regenerates and replaces their states.
 prepare_initial_states :: proc(args: []string) {
-	selected := make([]bool, len(WORKLOADS))
-	defer delete(selected)
-	replace := false
-	for arg in args {
-		if arg == "--replace" {
-			replace = true
-			continue
-		}
-		index := -1
-		for workload, i in WORKLOADS {
-			if arg == workload_name(workload) do index = i
-		}
-		if index < 0 {
-			names := make([dynamic]string, context.temp_allocator)
-			for workload in WORKLOADS do append(&names, workload_name(workload))
-			fatal("Unknown workload %q. Workloads: %s", arg, strings.join(names[:], ", ", context.temp_allocator))
-		}
-		selected[index] = true
-	}
-	if !slice.contains(selected, true) do slice.fill(selected, true)
+	selected, replace := select_workloads(args)
 
 	window := graphics.context_create()
 	if window == nil do os.exit(1)

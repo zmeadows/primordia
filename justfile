@@ -69,6 +69,16 @@ bench-prepare simulation *args:
     @simulation="$1"; shift; \
         exec "build/benchmarks/$simulation" --prepare "$@"
 
+# Generate missing FP64 CPU references for the frozen initial states and validate
+# existing ones, e.g. `just bench-reference rds`. Needs no GPU. Name workloads to
+# select them; --replace deliberately regenerates their references.
+bench-reference simulation *args:
+    @mkdir -p build/benchmarks
+    @odin build "benchmarks/$1" {{common_flags}} {{release_flags}} "-out:build/benchmarks/$1"
+    @simulation="$1"; shift; \
+        commit=$(git describe --always --dirty --abbrev=40 --exclude='*'); \
+        exec "build/benchmarks/$simulation" --reference "$commit" "$@"
+
 # Record a Git-associated RDS suite with the standard release flags.
 bench-record simulation: && _publish-rds-record
     #!/bin/sh

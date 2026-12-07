@@ -340,8 +340,11 @@ main :: proc() {
 	case len(os.args) >= 2 && os.args[1] == "--prepare":
 		prepare_initial_states(os.args[2:])
 		return
+	case len(os.args) >= 3 && os.args[1] == "--reference":
+		prepare_references(os.args[2:])
+		return
 	case:
-		fatal("Use `just bench rds`, `just bench-record rds` or `just bench-prepare rds`.")
+		fatal("Use `just bench rds`, `just bench-record rds`, `just bench-prepare rds` or `just bench-reference rds`.")
 	}
 
 	run_utc, _ := time.time_to_rfc3339(time.now())

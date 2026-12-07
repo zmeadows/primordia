@@ -23,6 +23,14 @@ A state is never regenerated implicitly: name workloads, e.g.
 `--replace` to deliberately regenerate them. A regenerated state that differs
 in content, as on another GPU, is a different initial-value problem.
 
+`just bench-reference rds` solves each workload from its frozen state with the
+FP64 CPU RK4 reference, refining the timestep until successive solutions agree,
+and caches the solutions at the comparison checkpoints in `benchmarks/cache/`.
+It needs no GPU, takes workload names and `--replace` as `bench-prepare` does,
+and never prepares initial states. A reference is tied to its initial state's
+content digest, so replacing a state requires replacing its reference. The four
+4K references take about half an hour and 380 MiB each.
+
 MCUPS is millions of logical cell updates per second. GPU MCUPS uses
 `GL_TIME_ELAPSED` queries around batches of integration steps; wall MCUPS uses
 the synchronized CPU time to submit and complete each batch. Both report the
