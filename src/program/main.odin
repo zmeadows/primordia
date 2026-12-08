@@ -135,9 +135,9 @@ run :: proc() -> bool {
 	glfw.SetWindowUserPointer(window, &key_presses)
 	glfw.SetKeyCallback(window, key_callback)
 
-	gui := gui_create(window)
-	if gui == nil do return false
-	defer gui_destroy(gui)
+	gui, gui_ok := gui_create(window)
+	if !gui_ok do return false
+	defer gui_destroy(&gui)
 
 	preset := STARTUP_PRESET
 	settings := preset_settings(preset)
@@ -220,7 +220,7 @@ run :: proc() -> bool {
 
 		gui_begin_frame()
 		statistics.simulated_time = f64(sim_steps) * f64(dt)
-		gui_sidebar(&preset, &settings, &visualization, &phase, simulation_error, statistics)
+		gui_sidebar(&gui, &preset, &settings, &visualization, &phase, simulation_error, statistics)
 
 		// Bring the simulation in line with this frame's settings and phase
 		// before integrating or drawing it. Replace it when the settings change,

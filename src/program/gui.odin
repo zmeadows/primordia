@@ -2,11 +2,15 @@ package program
 
 import "core:c/libc"
 import "core:fmt"
+import "core:image"
+import "core:image/png"
 import "core:math"
 import "core:math/rand"
 import "core:os"
 import "core:strings"
+import gl "vendor:OpenGL"
 import "vendor:glfw"
+import stbi "vendor:stb/image"
 
 import cmn "primordia:common"
 import "primordia:rds"
@@ -67,15 +71,32 @@ SECTION_COLOR :: imgui.Vec4{0.56, 0.59, 0.64, 1}
 MODIFIED_COLOR :: imgui.Vec4{0.92, 0.72, 0.36, 1}
 ERROR_COLOR :: imgui.Vec4{0.96, 0.47, 0.44, 1}
 
+// The PNG has straight (non-premultiplied) alpha, which matches the blending of
+// the ImGui OpenGL backend. The arbitrary colors of its transparent pixels
+// matter only to filtering that ignores alpha.
+LOGO_PNG :: #load("../../assets/primordia_logo.png")
+
+// The fraction of the sidebar width that the logo spans.
+LOGO_WIDTH_FRACTION :: 0.75
+
+// The logo texture holds the logo resampled to the pixel size at which the
+// sidebar draws it, and is replaced when that size changes.
+Gui :: struct {
+	imgui_context:     ^imgui.Context,
+	logo:              ^image.Image,
+	logo_texture:      u32,
+	logo_texture_size: [2]i32,
+}
+
 // Call with the window's OpenGL context current and application callbacks installed.
-gui_create :: proc(window: glfw.WindowHandle) -> (gui: ^imgui.Context) {
+gui_create :: proc(window: glfw.WindowHandle) -> (gui: Gui, ok: bool) {
 	imgui.CHECKVERSION()
 	imgui_context := imgui.CreateContext()
 	if imgui_context == nil {
 		fmt.eprintln("Could not create the Dear ImGui context")
-		return nil
+		return {}, false
 	}
-	defer if gui == nil do imgui.DestroyContext(imgui_context)
+	defer if !ok do imgui.DestroyContext(imgui_context)
 	io := imgui.GetIO()
 	io.IniFilename = nil
 
@@ -128,27 +149,37 @@ gui_create :: proc(window: glfw.WindowHandle) -> (gui: ^imgui.Context) {
 	// The GLFW backend chains the existing callbacks and restores them at shutdown.
 	if !imgui_glfw.InitForOpenGL(window, true) {
 		fmt.eprintln("Could not initialize the Dear ImGui GLFW backend")
-		return nil
+		return {}, false
 	}
-	defer if gui == nil do imgui_glfw.Shutdown()
+	defer if !ok do imgui_glfw.Shutdown()
 
 	if !imgui_opengl3.Init("#version 460 core") {
 		fmt.eprintln("Could not initialize the Dear ImGui OpenGL backend")
-		return nil
+		return {}, false
 	}
-	defer if gui == nil do imgui_opengl3.Shutdown()
+	defer if !ok do imgui_opengl3.Shutdown()
 
 	if !imgui_opengl3.CreateDeviceObjects() {
 		fmt.eprintln("Could not create the Dear ImGui OpenGL resources")
-		return nil
+		return {}, false
 	}
-	return imgui_context
+
+	logo, logo_error := png.load_from_bytes(LOGO_PNG, {.alpha_add_if_missing})
+	if logo_error != nil {
+		fmt.eprintln("Could not decode the logo:", logo_error)
+		return {}, false
+	}
+	assert(logo.channels == 4 && logo.depth == 8)
+
+	return {imgui_context = imgui_context, logo = logo}, true
 }
 
-gui_destroy :: proc(gui: ^imgui.Context) {
+gui_destroy :: proc(gui: ^Gui) {
+	gl.DeleteTextures(1, &gui.logo_texture)
+	image.destroy(gui.logo)
 	imgui_opengl3.Shutdown()
 	imgui_glfw.Shutdown()
-	imgui.DestroyContext(gui)
+	imgui.DestroyContext(gui.imgui_context)
 }
 
 gui_begin_frame :: proc() {
@@ -177,6 +208,7 @@ preset_settings :: proc(preset: rds.Pattern_Preset) -> rds.Reaction_Diffusion_Se
 // only while configuring. The buttons change the phase. A simulation error
 // disables starting.
 gui_sidebar :: proc(
+	gui: ^Gui,
 	preset: ^rds.Pattern_Preset,
 	settings: ^rds.Reaction_Diffusion_Settings,
 	visualization: ^Visualization,
@@ -218,6 +250,56 @@ gui_sidebar :: proc(
 		imgui.SetItemTooltip("%s", description)
 		imgui.SameLine(imgui.GetStyle().WindowPadding.x + 2 * imgui.GetFontSize())
 	}
+
+	// GPU filtering of the logo several times smaller than its pixel size would
+	// blur or alias it, and would blend the colors of transparent pixels into
+	// its edges. Instead it is resampled once, with premultiplied alpha in linear
+	// light, to exactly the framebuffer pixels it covers, and drawn 1:1 at a
+	// whole-pixel position. It is drawn before the disabled block, which would
+	// dim it.
+	scale := imgui.GetIO().DisplayFramebufferScale.x
+	logo_pixels: [2]i32
+	logo_pixels.x = i32(math.round(LOGO_WIDTH_FRACTION * imgui.GetWindowWidth() * scale))
+	logo_pixels.y = i32(math.round(f32(logo_pixels.x) * f32(gui.logo.height) / f32(gui.logo.width)))
+	if logo_pixels != gui.logo_texture_size {
+		resampled := make([]u8, 4 * logo_pixels.x * logo_pixels.y, context.temp_allocator)
+		stbi.resize_uint8_srgb(
+			raw_data(gui.logo.pixels),
+			i64(gui.logo.width),
+			i64(gui.logo.height),
+			0,
+			raw_data(resampled),
+			i64(logo_pixels.x),
+			i64(logo_pixels.y),
+			0,
+			.RGBA,
+		)
+
+		gl.DeleteTextures(1, &gui.logo_texture)
+		gl.CreateTextures(gl.TEXTURE_2D, 1, &gui.logo_texture)
+		gl.TextureStorage2D(gui.logo_texture, 1, gl.RGBA8, logo_pixels.x, logo_pixels.y)
+		gl.TextureSubImage2D(
+			gui.logo_texture,
+			0,
+			0,
+			0,
+			logo_pixels.x,
+			logo_pixels.y,
+			gl.RGBA,
+			gl.UNSIGNED_BYTE,
+			raw_data(resampled),
+		)
+		gl.TextureParameteri(gui.logo_texture, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+		gl.TextureParameteri(gui.logo_texture, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+		gl.TextureParameteri(gui.logo_texture, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+		gl.TextureParameteri(gui.logo_texture, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+		gui.logo_texture_size = logo_pixels
+	}
+	// The sidebar window sits at the origin, so its coordinates are screen coordinates.
+	logo_x := math.round((imgui.GetWindowWidth() * scale - f32(logo_pixels.x)) / 2) / scale
+	logo_y := math.round(imgui.GetCursorPosY() * scale) / scale
+	imgui.SetCursorPos({logo_x, logo_y})
+	imgui.Image({_TexID = imgui.TextureID(gui.logo_texture)}, {f32(logo_pixels.x), f32(logo_pixels.y)} / scale)
 
 	imgui.BeginDisabled(phase^ != .Configuring)
 
