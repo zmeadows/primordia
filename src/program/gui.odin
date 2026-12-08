@@ -82,11 +82,19 @@ LOGO_WIDTH_FRACTION :: 0.75
 
 // The logo texture holds the logo resampled to the pixel size at which the
 // sidebar draws it, and is replaced when that size changes.
+//
+// While auto-scaling is enabled, grid changes set s from a valid reference
+// pair of grid dimensions and diffusion scale rather than from the previous s,
+// so returning to the reference dimensions restores its s exactly.
 Gui :: struct {
-	imgui_context:     ^imgui.Context,
-	logo:              ^image.Image,
-	logo_texture:      u32,
-	logo_texture_size: [2]i32,
+	imgui_context:         ^imgui.Context,
+	logo:                  ^image.Image,
+	logo_texture:          u32,
+	logo_texture_size:     [2]i32,
+	auto_scale_diffusion:  bool,
+	scale_reference_valid: bool,
+	scale_reference_dims:  [2]int,
+	scale_reference_s:     f64,
 }
 
 // Call with the window's OpenGL context current and application callbacks installed.
@@ -173,7 +181,7 @@ gui_create :: proc(window: glfw.WindowHandle) -> (gui: Gui, ok: bool) {
 	}
 	assert(logo.channels == 4 && logo.depth == 8)
 
-	return {imgui_context = imgui_context, logo = logo}, true
+	return {imgui_context = imgui_context, logo = logo, auto_scale_diffusion = true}, true
 }
 
 gui_destroy :: proc(gui: ^Gui) {
@@ -305,6 +313,10 @@ gui_sidebar :: proc(
 
 	imgui.BeginDisabled(phase^ != .Configuring)
 
+	previous_dims := settings.dims.([2]int)
+	previous_s := settings.diffusion.s
+	preset_loaded := false
+
 	section("Preset")
 	imgui.SetNextItemWidth(FILL)
 	if imgui.BeginCombo("##preset", PATTERN_PRESET_NAMES[preset^], {.HeightLargest}) {
@@ -313,6 +325,7 @@ gui_sidebar :: proc(
 			if imgui.Selectable(name, selected) {
 				preset^ = candidate
 				settings^ = preset_settings(candidate)
+				preset_loaded = true
 			}
 			if selected do imgui.SetItemDefaultFocus()
 		}
@@ -320,7 +333,10 @@ gui_sidebar :: proc(
 	}
 	modified := settings^ != preset_settings(preset^)
 	imgui.BeginDisabled(!modified)
-	if imgui.Button("Restore Preset") do settings^ = preset_settings(preset^)
+	if imgui.Button("Restore Preset") {
+		settings^ = preset_settings(preset^)
+		preset_loaded = true
+	}
 	imgui.EndDisabled()
 	if modified {
 		imgui.SameLine()
@@ -338,6 +354,10 @@ gui_sidebar :: proc(
 	input_decimal("##r", &settings.diffusion.r, 0.1)
 	symbol_label("s", "Diffusion scale, with D_A = s²")
 	input_decimal("##s", &settings.diffusion.s, 0.1)
+	imgui.Checkbox("Auto-scale with resolution", &gui.auto_scale_diffusion)
+	imgui.SetItemTooltip(
+		"Adjust s when changing grid dimensions to preserve physical domain area.\nDisable to change domain size instead.",
+	)
 
 	section("Grid")
 	// ImGui edits the dimensions as 64-bit integers in place.
@@ -373,6 +393,27 @@ gui_sidebar :: proc(
 	imgui.SetNextItemWidth(FILL)
 	imgui.InputScalar("##height", .S64, &dims[1])
 	imgui.SetItemTooltip("Height in cells")
+
+	// The physical domain spans W/s by H/s, so scaling s by the square root of
+	// the change in cell count preserves its area, and its shape when the aspect
+	// ratio is kept. A loaded preset or an edited s is authoritative and becomes
+	// the new reference once the dimensions are valid; so does the current s on
+	// enabling. Invalid intermediate dimensions leave s and the reference alone.
+	// A scaled s that the model rejects is shown as an error like any other.
+	if !gui.auto_scale_diffusion || preset_loaded || settings.diffusion.s != previous_s {
+		gui.scale_reference_valid = false
+	}
+	if _, valid := cmn.extract_dimensions(dims^); valid && gui.auto_scale_diffusion {
+		if !gui.scale_reference_valid {
+			gui.scale_reference_valid = true
+			gui.scale_reference_dims = dims^
+			gui.scale_reference_s = settings.diffusion.s
+		} else if dims^ != previous_dims {
+			width_ratio := f64(dims[0]) / f64(gui.scale_reference_dims[0])
+			height_ratio := f64(dims[1]) / f64(gui.scale_reference_dims[1])
+			settings.diffusion.s = gui.scale_reference_s * math.sqrt(width_ratio * height_ratio)
+		}
+	}
 
 	section("Initial Condition")
 	Initial_Condition :: struct {
