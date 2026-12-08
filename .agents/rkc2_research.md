@@ -3192,3 +3192,183 @@ required.
   also need meanings that hold for every integrator. Adding columns changes
   the schema, so it needs approval. A protocol bump is needed only if Euler's
   timing semantics change.
+
+## RKC2 stencil symmetry (2026-12)
+
+The periodic nine-point operator assigns equal weights within the four axial
+and four diagonal offsets. Permuting the grid by translations, either axial
+reflection or a half turn commutes with it. Quarter turns and diagonal
+reflections act on a square grid, and transposition maps a rectangle to its
+swapped dimensions at the same cell spacing. The cell-local Gray–Scott
+reaction commutes with the same maps. This is equivariance of the evolution.
+A state fixed by one of the maps therefore preserves that symmetry. The
+square lattice supplies no arbitrary-angle rotation symmetry.
+
+Adjacent pairs partition the axial cross along one diagonal and partition the
+diagonal offsets along rows. Only identity and the half turn preserve both
+trees among the square's eight orientations. Changing the pairs can change
+the rounded result even with exact neighbor-minus-center subtractions. With
+opposite pairs, every lattice orientation only swaps operands of additions
+within a pair or swaps the two pairs. The weights still multiply the same
+groups. Bitwise symmetry of the resulting local operations assumes
+commutative rounded addition, consistent handling of zeros and subnormals,
+and a compiler that honors the source ordering and precision. The existing
+`precise` variables protect the grouping and prevent contraction of the
+probe's individually rounded products and subtractions. This argument
+covers finite, valid stages and identical scalar coefficients.
+[GLSL 4.60 §4.9](https://registry.khronos.org/OpenGL/specs/gl/GLSLangSpec.4.60.pdf)
+
+### Fixed integration and accuracy
+
+Temporary variants differed only in the three pair sums. On the RX 6900 XT,
+radeonsi Mesa 25.0.7 and LLVM 19.1.7, fixed opposite pairs preserved every
+sampled symmetry and passed every tested equivariance comparison bit for bit.
+Tests used orbit copies in FP32, asymmetric developed crops, sharp seeds,
+and a slow homogeneous control. Scales were 1, 4, 8 and 16, with square and
+transposed rectangular grids, odd partial workgroups and periodic shifts
+across tile boundaries. The batch included degrees 2–64. Selective readbacks
+compared the base RHS, every increment and reconstruction at degrees 2 and 64.
+Their reconstructed fields matched the asynchronously submitted runs.
+
+- On the symmetric 127² scale-1 crop at $(h,m)=(0.5,2)$ the original base RHS
+  already broke symmetry. After one full step the B max/RMS was
+  $1.49\times10^{-8}/5.19\times10^{-10}$ and A matched. At $t=1024$ A was
+  $5.96\times10^{-7}/1.18\times10^{-7}$ and B
+  $5.07\times10^{-7}/8.93\times10^{-8}$. The nonsymmetric crop's reflection
+  reached $8.94\times10^{-7}/1.06\times10^{-7}$ in A and
+  $8.05\times10^{-7}/7.96\times10^{-8}$ in B. Both variants matched bit for
+  bit under the half turn and translations. A 23×19 repeating tile stayed
+  exact. The larger $(4,4)$ step reached $1.91\times10^{-6}$ max A defect
+  on a symmetric 131² crop under adjacent pairs.
+- The 145² sharp scale-16 seed at $(0.5,27)$ had first-step max/RMS symmetry
+  defects of $1.19\times10^{-7}/1.04\times10^{-8}$ in A and
+  $5.96\times10^{-8}/3.37\times10^{-9}$ in B under adjacent pairs. On the
+  scale-1 symmetric crop, one deliberate $2^{-22}$ A and $2^{-24}$ B
+  perturbation was measurable initially and had decayed to bitwise symmetry
+  by $t=1024$ with opposite pairs. Adjacent-pair defects remained.
+- Independent FP64 RKC2 used differentiated Chebyshev polynomials, full RHS
+  evaluations and the state recurrence on each matched schedule. At scale 1
+  and $(0.5,2)$, one-step A RMS was $1.53\times10^{-8}$ either way, with
+  final increment RMS moving from $8.23\times10^{-10}$ to $8.35\times10^{-10}$.
+  At $t=1024$ the A max/RMS went from $1.43\times10^{-6}/1.57\times10^{-7}$
+  to $1.25\times10^{-6}/1.52\times10^{-7}$ and B RMS from
+  $1.19\times10^{-7}$ to $1.14\times10^{-7}$. The gradient-rich 31×19
+  RK4 comparison at $t=2$ gave orders 2.025/1.996 with 16 to 32 steps, and
+  its two RK4 refinements agreed to $2.7\times10^{-15}$ max.
+- On a rich periodic 113×109 scale-16 crop with $(4,53)$, A RMS at $t=64$
+  fell from $2.91\times10^{-7}$ to $5.39\times10^{-8}$, and B RMS from
+  $1.66\times10^{-7}$ to $2.39\times10^{-8}$. At $t=1024$ the decaying
+  crop's A max/RMS was $8.72\times10^{-7}/4.72\times10^{-7}$ versus
+  $8.73\times10^{-7}/4.73\times10^{-7}$. A full FP64 step rounded to FP32
+  after each reconstruction gave $4.72\times10^{-7}$ RMS too. A rich
+  scale-4 crop at $(2,10)$ had $3.32\times10^{-8}$ A RMS either way at
+  $t=1024$. These controls show persistent storage bias without the
+  Euler-sized loss of accidental dithering. The $(0.75,0)$ control with
+  $f=10^{-7}$ stalled at $h=0.25$ in both variants and missed the exact A
+  solution by $1.60\times10^{-6}$ at $t=64$. Both variants also held a
+  $2^{-22}$ checkerboard at the degree-27 positive crest after 16 steps,
+  when FP64 RKC2 had decayed it to $1.07\times10^{-7}$. Weak attenuation and
+  reconstruction quantization remain independent limitations.
+
+### Adaptive equivariance and reductions
+
+A single simulation uses uniform coefficients, so its spatial symmetry held
+bit for bit at every sampled checkpoint with opposite pairs, including the
+scale-16 sharp seed, the repeating tile and the scale-1 developed crop to
+$t=128$. The developed crop's adjacent-pair A and B max/RMS at $t=128$ were
+$1.79\times10^{-7}/3.75\times10^{-8}$ and
+$1.19\times10^{-7}/2.41\times10^{-8}$. Across separate transformed runs,
+initial RHS and per-cell probe and same-step endpoint records matched bit
+for bit with opposite pairs. The developed crop matched all 152 steps,
+packed coefficients and checkpoint fields across all eight orientations and
+the shift. Some other pairs only agreed numerically. On a 71×53 smooth
+RMS-controlled field the accepted counts and degrees matched through 516
+attempts to $t=128$, but $h$ differed by up to $3.67\times10^{-4}$ after
+the trajectories evolved and up to 511 coefficient packs changed. Final
+A and B RMS differences were at most $6.30\times10^{-8}$ and
+$8.26\times10^{-9}$. A replay of the same accepted schedule made the shifted
+fields bitwise equal. On the scale-16 sharp seed, reflections and rotations
+matched bitwise, while a shift gave different packs and up to one stored ULP
+in the concentrations. Independently accumulated adaptive accuracy was
+similar: the scale-1 sharp seed's A max/RMS against refined RK4 at $t=16$
+went from $9.763\times10^{-5}/9.321\times10^{-6}$ to
+$9.757\times10^{-5}/9.318\times10^{-6}$. Against their own FP64 RKC2
+schedules at $t=128$, the developed crop's A RMS went from
+$4.95\times10^{-8}$ to $6.07\times10^{-8}$ and the seed's from
+$4.18\times10^{-8}$ to $3.68\times10^{-8}$.
+
+The local 16×16 and global 256-record trees were reproduced on the CPU and
+matched 60 GPU reductions bit for bit using synthetic and captured records.
+Reflections of aligned lanes can just exchange tree branches. Quarter
+turns, partial tiles, translations and arbitrary group permutations can
+reassociate the sums. Maxima and flag ORs matched in all finite,
+nonoverflowing controls. Permuting actual probe and endpoint records
+changed squared sums by up to $1.88\times10^{-7}$ relative. A controlling
+RMS score is about half as sensitive in relative terms. Maxima dominated
+the developed scale-1 probe and its first error score, while RMS dominated
+the broad smooth control. Host FP64 accumulation of the already computed
+FP32 contributions made both traced fields bitwise equivariant in the
+sampled scale-1 and scale-8 rechecks. At scale 8, attempted or accepted
+times still differed by up to $2.42\times10^{-13}$, with the same packs.
+A separate source of host variation is the ordered product in the
+diffusion radius. Transposing 7×5 changed the scale-16 initial probe
+interval by about $4.34\times10^{-19}$.
+
+Tuned diagnostics expose discrete decisions that ordinary cases did not:
+
+- With the same first attempted $h=0.25$ on the broad field, transpose moved
+  the error score from $1.0000000324$ to $1$, avoiding one rejection. Both
+  reached $t=1$ with five accepted steps and differed by $2.38\times10^{-7}$
+  max A. Rounding scores of $1$ and $1.0000000324$ under a shift accepted or
+  rejected the same $h=0.002$ first attempt. Both eventually reported
+  concentration resolution, at $t=0.002$ and $t=0$ respectively.
+- With an unforced startup and tolerances tuned to a degree boundary, reflection
+  moved the initial step from $0.8848038951$ to $0.8848038721$ and the
+  selected degree from 3 to 2. Both trajectories reached $t=4$ in two
+  acceptances and differed by $1.93\times10^{-5}$ max A. This fell to
+  $3.28\times10^{-6}$ by $t=128$. These controls establish actual decision
+  sensitivity. The ordinary trajectories through $t=128$ gave no comparable
+  divergence.
+
+The broad control uses coordinates $X=x/71$, $Y=y/53$, with A initialized
+to $0.68+0.010\cos(2\pi X)+0.013\sin(2\pi Y)$ and B to
+$0.23+0.009\cos(2\pi(2X+Y))+0.013\sin(2\pi X)$ before FP32 rounding.
+Shared atol/rtol pairs for the error, rounding and degree boundaries were
+$(1.22257863126\times10^{-8},1.22257863126\times10^{-6})$,
+$(2.47210282460\times10^{-10},2.47210282460\times10^{-8})$ and
+$(0.002821395114444712,0.2821395114444712)$. Probe and endpoint reduction
+precision merits a separate decision if bitwise equality of independent
+adaptive schedules becomes a requirement. Begin with FP64 accumulation of
+the existing terms and check the cost and the residual host arithmetic.
+Exact schedule equality would need a stronger guarantee than FP64.
+
+### Qualification and decision
+
+All 28 fixed candidates and 18 adaptive profile/workload combinations
+requalified against the existing FP64 RK4 caches at strict. At all three
+tiers, fixed selected $(6,5)$ at scale 1, $(6,17)$ at 4, $(6,33)$ at 8,
+and $(6.5,64)$ at 16. Adaptive selected the loose profile everywhere. Work
+matched, including zero benchmark rejections, 20–256 fixed or 21–265
+adaptive RHS equivalents per selected trajectory, 24–260 or 38–301
+dispatches and zero or 7–10 scalar waits. The selected worst max/RMS over
+both fields stayed $8.7181\times10^{-5}/1.9590\times10^{-6}$ fixed and
+$4.4921\times10^{-5}/9.9500\times10^{-7}$ adaptive at the shown precision.
+Across all evaluated candidates and profiles, worst-checkpoint max metrics
+changed by at most $2.98\times10^{-8}$ and RMS metrics by at most
+$1.34\times10^{-10}$.
+
+Quick screening preceded recorded-length ABBA runs at standard on all six
+workloads, with identical fixed schedules and actual adaptive integration.
+Means of the run medians changed by −0.70% to +0.58% wall and −0.71% to
++0.48% GPU integration efficiency for fixed, and −0.70% to +1.23% wall
+and −0.63% to +1.20% GPU for adaptive. The 256² fixed recheck in the reverse
+order gave +0.16% wall and +0.14% GPU, consistent with the first round's
+run-to-run drift. Adopt opposite pairs in the stage, full RHS and startup
+probe stencils. Keep the current controller and reduction trees.
+
+Revalidate on NVIDIA with stage and probe bit comparisons, cross-workgroup
+shifts, adaptive near-threshold controls and identical-schedule timings.
+The bitwise claims are device observations, with a mathematical argument
+for the field arithmetic under the assumptions above. The long-horizon
+runs covered selected crops and seeds, with no claim about systematic
+fidelity or adaptive behavior beyond those horizons.

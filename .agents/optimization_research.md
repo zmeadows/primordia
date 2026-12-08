@@ -328,12 +328,9 @@ per cell, not isolated.
 
 ### RKC2 and NVIDIA
 
-- `rkc2.comp` and `rkc2_error.comp` use neighbor differences in adjacent
-  pairs, (n + w) + (e + s), which the Euler tests show is not symmetric at
-  s = 1. Opposite pairs would make RKC2's Laplacian symmetric at no expected
-  accuracy cost; unchanged here. Hypothesis, untested: RKC2's final
-  reconstruction, base + increment, meets the same round-to-nearest storage
-  bias, and stochastic rounding may help there too.
+- RKC2 subsequently adopted the same opposite pairs with its existing precise
+  weighted sum. See the symmetry investigation in `rkc2_research.md` for
+  adaptive reduction sensitivity and the separate concentration-rounding limit.
 - On NVIDIA: repeat the bitwise symmetry and equivariance checks (they depend
   on the compiler honoring `precise` and on commutative additions, both
   required by IEEE and GLSL, but untested there), the single-step
