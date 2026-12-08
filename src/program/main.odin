@@ -70,8 +70,13 @@ main :: proc() {
 		fk = {f = 0.0545, k = 0.0620},
 		init = rds.make_square_apply_fn(1 / 2.),
 		dims = .Square_256,
+		seed = 42,
 	}
-	window_size := cmn.suggested_window_resolution(settings.dims)
+	window_size, valid := cmn.suggested_window_resolution(settings.dims)
+	if !valid {
+		fmt.eprintln("Invalid simulation grid dimensions")
+		os.exit(1)
+	}
 
 	window := graphics.context_create(visible = true, width = window_size[0], height = window_size[1])
 	if window == nil do os.exit(1)

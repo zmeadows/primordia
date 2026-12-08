@@ -43,7 +43,8 @@ compare_cpu_and_gpu :: proc(t: ^testing.T, settings: rds.Reaction_Diffusion_Sett
 		if !testing.expectf(t, created, "[%s] %s: GPU simulation creation failed", test_name, mode) do return
 		defer rds_gpu.sim_destroy(&gpu_sim)
 
-		cpu_sim := rds_cpu.sim_create(settings)
+		cpu_sim, cpu_created := rds_cpu.sim_create(settings)
+		if !testing.expectf(t, cpu_created, "[%s] %s: CPU simulation creation failed", test_name, mode) do return
 		defer rds_cpu.sim_destroy(&cpu_sim)
 
 		// Give the reference the GPU's FP32-rounded parameters; its arithmetic remains FP64.
@@ -201,6 +202,7 @@ cpu_vs_gpu_coral_single_square :: proc(t: ^testing.T) {
 		fk = {f = 0.0545, k = 0.0620},
 		dims = .Square_256,
 		init = rds.make_square_apply_fn(1 / 15.),
+		seed = 0,
 	}
 	compare_cpu_and_gpu(t, settings, #procedure)
 }
@@ -212,6 +214,7 @@ cpu_vs_gpu_reaction_only :: proc(t: ^testing.T) {
 		fk = {f = 0.0180, k = 0.0510},
 		dims = .Square_256,
 		init = init_random_uniform_seeded,
+		seed = INIT_COND_SEED,
 	}
 	compare_cpu_and_gpu(t, settings, #procedure)
 }
@@ -224,6 +227,7 @@ cpu_vs_gpu_periodic_boundaries :: proc(t: ^testing.T) {
 		fk = {f = 0, k = 0},
 		dims = [2]int{385, 217},
 		init = init_boundary_seeds,
+		seed = 0,
 	}
 	compare_cpu_and_gpu(t, settings, #procedure)
 }
@@ -235,6 +239,7 @@ cpu_vs_gpu_dense_gradients :: proc(t: ^testing.T) {
 		fk = {f = 0.0580, k = 0.0650},
 		dims = .Square_384,
 		init = init_random_uniform_seeded,
+		seed = INIT_COND_SEED,
 	}
 	compare_cpu_and_gpu(t, settings, #procedure)
 }
@@ -246,6 +251,7 @@ cpu_vs_gpu_high_frequency :: proc(t: ^testing.T) {
 		fk = {f = 0, k = 0},
 		dims = .Square_256,
 		init = init_checkerboard,
+		seed = 0,
 	}
 	compare_cpu_and_gpu(t, settings, #procedure)
 }
@@ -257,6 +263,7 @@ cpu_vs_gpu_sparse_perturbations :: proc(t: ^testing.T) {
 		fk = {f = 0.0300, k = 0.0620},
 		dims = .Landscape_384,
 		init = init_random_sparse_seeded,
+		seed = INIT_COND_SEED,
 	}
 	compare_cpu_and_gpu(t, settings, #procedure)
 }
@@ -268,6 +275,7 @@ cpu_vs_gpu_random_discontinuities :: proc(t: ^testing.T) {
 		fk = {f = 0.0367, k = 0.0649},
 		dims = .Square_256,
 		init = init_random_binary_seeded,
+		seed = INIT_COND_SEED,
 	}
 	compare_cpu_and_gpu(t, settings, #procedure)
 }

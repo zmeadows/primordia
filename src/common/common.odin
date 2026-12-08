@@ -41,7 +41,8 @@ Grid_Dimensions :: union {
 }
 
 // TODO[@zmeadows][P1]: might need careful SIMD rules/consideration (especially w/ halo cells, alternate strides, etc)
-extract_dimensions :: proc(res: Grid_Dimensions) -> [2]int {
+@(require_results)
+extract_dimensions :: proc(res: Grid_Dimensions) -> ([2]int, bool) {
 	@(static, rodata)
 	RESOLUTION_DIMENSIONS := [Grid_Dimensions_Preset][2]int {
 		.Square_32      = {32, 32},
@@ -76,22 +77,24 @@ extract_dimensions :: proc(res: Grid_Dimensions) -> [2]int {
 	case [2]int:
 		width, height := dims[0], dims[1]
 		if width <= 2 || height <= 2 || width > max(int) / height {
-			panic("Invalid grid dimensions")
+			return {}, false
 		}
-		return dims
+		return dims, true
 
 	case Grid_Dimensions_Preset:
-		return RESOLUTION_DIMENSIONS[dims]
+		if dims < min(Grid_Dimensions_Preset) || dims > max(Grid_Dimensions_Preset) do return {}, false
+		return RESOLUTION_DIMENSIONS[dims], true
 	}
 
-	panic("Missing grid dimensions")
+	return {}, false
 }
 
-suggested_window_resolution :: proc(res: Grid_Dimensions) -> [2]i32 {
-	dims := extract_dimensions(res)
+@(require_results)
+suggested_window_resolution :: proc(res: Grid_Dimensions) -> (size: [2]i32, ok: bool) {
+	dims := extract_dimensions(res) or_return
 	width, height := f64(dims[0]), f64(dims[1])
 	scale := min(2048 / width, 1152 / height)
-	return {max(1, i32(math.round(width * scale))), max(1, i32(math.round(height * scale)))}
+	return {max(1, i32(math.round(width * scale))), max(1, i32(math.round(height * scale)))}, true
 }
 
 Kahan_Sum :: struct($FP: typeid) where intrinsics.type_is_float(FP) {

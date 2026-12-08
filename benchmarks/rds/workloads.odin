@@ -66,11 +66,12 @@ workload_gpu_sim_create :: proc(
 		diffusion = {r = DIFFUSION_RATIO, s = f64(workload.s)},
 		fk = {f = f64(FEED_RATE), k = f64(KILL_RATE)},
 		dims = [2]int{workload.width, workload.height},
-		// Initializers cannot receive the spatial scale.
-		init = proc(w, h: int, A, B: []f64) {
+		init = proc(_: rds.Reaction_Diffusion_Settings, A, B: []f64) -> bool {
 			slice.fill(A, 1)
 			slice.fill(B, 0)
+			return true
 		},
+		seed = 0,
 	}
 	sim, created := rds_gpu.sim_create(settings, rkc2_capability)
 	if !created do fatal("Could not create the %s GPU simulation", name)

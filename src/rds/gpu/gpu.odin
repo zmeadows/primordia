@@ -1,6 +1,7 @@
 package rds_gpu
 
 import "core:fmt"
+import "core:math"
 import cmn "primordia:common"
 import "primordia:graphics"
 import "primordia:rds"
@@ -41,7 +42,7 @@ Reaction_Diffusion_Sim :: struct {
 
 // Defaults to Euler-only allocation. Fixed RKC2 capability also supports Euler,
 // and adaptive capability also supports fixed RKC2. Returns a zero simulation
-// and false on allocation or OpenGL failure.
+// and false on configuration, allocation or OpenGL failure.
 @(require_results)
 sim_create :: proc(
 	settings: rds.Reaction_Diffusion_Settings,
@@ -50,20 +51,29 @@ sim_create :: proc(
 	result: Reaction_Diffusion_Sim,
 	ok: bool,
 ) {
-	dims := cmn.extract_dimensions(settings.dims)
+	dims := cmn.extract_dimensions(settings.dims) or_return
+	D_A, D_B := rds.extract_diffusion_params(settings.diffusion) or_return
+	F, K := rds.extract_feed_kill_rates(settings.fk) or_return
+	if settings.init == nil do return {}, false
+
+	// GLSL can flush subnormals to zero. Keep zero coefficients valid, and
+	// ensure the combined loss rate also fits after rounding the two rates.
+	for value in ([4]f64{D_A, D_B, F, K}) {
+		if value > math.F32_MAX || (value != 0 && f32(value) < math.F32_MIN) do return {}, false
+	}
+	if f64(f32(F)) + f64(f32(K)) > math.F32_MAX do return {}, false
+
 	W, H := dims[0], dims[1]
 	N := W * H
 
 	max_size: i32
 	gl.GetIntegerv(gl.MAX_TEXTURE_SIZE, &max_size)
 	max_row_width :: int(max(i32)) / size_of([2]f32) // GLsizei readback byte count
-	if W > min(int(max_size), max_row_width) || H > int(max_size) || N > max(int) / size_of([2]f32) {
+	if W > min(int(max_size), max_row_width) || H > int(max_size) || N > max(int) / size_of(f64) {
 		fmt.eprintfln("GPU simulation grid is too large: %d x %d", W, H)
 		return {}, false
 	}
 
-	D_A, D_B := rds.extract_diffusion_params(settings.diffusion)
-	F, K := rds.extract_feed_kill_rates(settings.fk)
 	sim := Reaction_Diffusion_Sim {
 		width_logical  = W,
 		height_logical = H,
@@ -82,7 +92,7 @@ sim_create :: proc(
 	if b_err != nil || B == nil do return {}, false
 	defer delete(B)
 
-	rds.apply_initial_condition(settings.init, W, H, A, B)
+	if !rds.apply_initial_condition(settings, A, B) do return {}, false
 
 	// The binding's debug wrappers consume GL errors. Check the underlying
 	// calls directly so allocation and transfer failures reach the caller.

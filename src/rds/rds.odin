@@ -1,5 +1,6 @@
 package rds
 
+import "core:math"
 @(require) import cmn "primordia:common"
 
 Diffusion_Parameters :: struct {
@@ -7,12 +8,24 @@ Diffusion_Parameters :: struct {
 	s: f64,
 }
 
-extract_diffusion_params :: proc(params: Diffusion_Parameters) -> (D_A, D_B: f64) {
-	if !(params.r > 0) do panic(#procedure + ": invalid diffusion parameter r")
-	if !(params.s >= 0) do panic(#procedure + ": invalid diffusion parameter s")
+@(private)
+valid_nonnegative_parameter :: proc(value: f64) -> bool {
+	// The floating-point environment treats subnormals as zero in comparisons.
+	magnitude := transmute(u64)value & (1 << 63 - 1)
+	if 0 < magnitude && magnitude < transmute(u64)f64(math.F64_MIN) do return false
+	return 0 <= value && value <= max(f64)
+}
 
-	S2 := params.s * params.s
-	return S2, S2 / params.r
+@(require_results)
+extract_diffusion_params :: proc(params: Diffusion_Parameters) -> (D_A, D_B: f64, ok: bool) {
+	r, s := params.r, params.s
+	if !(math.F64_MIN <= r && r <= max(f64)) || !valid_nonnegative_parameter(s) do return 0, 0, false
+
+	D_A = s * s
+	D_B = D_A / r
+	if !(D_A <= max(f64) && D_B <= max(f64)) do return 0, 0, false
+	if s > 0 && (D_A < math.F64_MIN || D_B < math.F64_MIN) do return 0, 0, false
+	return D_A, D_B, true
 }
 
 Feed_Kill_Rates :: struct {
@@ -20,18 +33,17 @@ Feed_Kill_Rates :: struct {
 	k: f64, // kill rate
 }
 
-extract_feed_kill_rates :: proc(rates: Feed_Kill_Rates) -> (f, k: f64) {
-	if !(rates.f >= 0) do panic(#procedure + ": invalid feed rate")
-	if !(rates.k >= 0) do panic(#procedure + ": invalid kill rate")
-
-	return rates.f, rates.k
+@(require_results)
+extract_feed_kill_rates :: proc(rates: Feed_Kill_Rates) -> (f, k: f64, ok: bool) {
+	f, k = rates.f, rates.k
+	if !valid_nonnegative_parameter(f) || !valid_nonnegative_parameter(k) || f + k > max(f64) do return 0, 0, false
+	return f, k, true
 }
 
-// TODO[@zmeadows][P1]: validate explicit inputs when given, replace invalid inputs with known good defaults
 Reaction_Diffusion_Settings :: struct #all_or_none {
 	diffusion: Diffusion_Parameters,
 	fk:        Feed_Kill_Rates,
 	init:      InitCond_Apply_Fn,
 	dims:      cmn.Grid_Dimensions,
-	// NOTE: D_A = s^2, D_B = s^2 / r => r = D_A / D_B
+	seed:      u64,
 }

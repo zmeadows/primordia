@@ -28,14 +28,17 @@ homogeneous_trivial :: proc(t: ^testing.T) {
 		diffusion = {r = 2.0, s = 1.0},
 		fk = {f = 0.0545, k = 0.0620},
 		dims = [2]int{32, 32},
-		init = proc(w, h: int, A, B: []f64) {
+		seed = 0,
+		init = proc(_: rds.Reaction_Diffusion_Settings, A, B: []f64) -> bool {
 			slice.fill(A, 1.)
 			slice.fill(B, 0.)
+			return true
 		},
 	}
 
 	for method in Integration_Method {
-		sim := rds_cpu.sim_create(settings)
+		sim, created := rds_cpu.sim_create(settings)
+		if !testing.expect(t, created, "CPU simulation creation failed") do return
 		defer rds_cpu.sim_destroy(&sim)
 
 		A := make([]f64, sim.N_logical)
@@ -106,14 +109,17 @@ homogeneous_nontrivial :: proc(t: ^testing.T) {
 		diffusion = {r = 2.0, s = 1.0},
 		fk = {f = 0.015625, k = 0.046875},
 		dims = [2]int{65, 49},
-		init = proc(w, h: int, A, B: []f64) {
+		seed = 0,
+		init = proc(_: rds.Reaction_Diffusion_Settings, A, B: []f64) -> bool {
 			slice.fill(A, EXPECTED_A)
 			slice.fill(B, EXPECTED_B)
+			return true
 		},
 	}
 
 	for method in Integration_Method {
-		sim := rds_cpu.sim_create(settings)
+		sim, created := rds_cpu.sim_create(settings)
+		if !testing.expect(t, created, "CPU simulation creation failed") do return
 		defer rds_cpu.sim_destroy(&sim)
 
 		A := make([]f64, sim.N_logical)
@@ -185,13 +191,16 @@ homogeneous_exponential_relaxation :: proc(t: ^testing.T) {
 		diffusion = {r = 2.0, s = 1.0},
 		fk = {f = F, k = 0.0620},
 		dims = [2]int{31, 23},
-		init = proc(w, h: int, A, B: []f64) {
+		seed = 0,
+		init = proc(_: rds.Reaction_Diffusion_Settings, A, B: []f64) -> bool {
 			slice.fill(A, A0)
 			slice.fill(B, 0.)
+			return true
 		},
 	}
 
-	sim := rds_cpu.sim_create(settings)
+	sim, created := rds_cpu.sim_create(settings)
+	if !testing.expect(t, created, "CPU simulation creation failed") do return
 	defer rds_cpu.sim_destroy(&sim)
 
 	A := make([]f64, sim.N_logical)
@@ -280,9 +289,11 @@ rk4_homogeneous_nonlinear_reaction :: proc(t: ^testing.T) {
 		diffusion = {r = 2.0, s = 1.0},
 		fk = {f = 0, k = 0},
 		dims = [2]int{31, 23},
-		init = proc(w, h: int, A, B: []f64) {
+		seed = 0,
+		init = proc(_: rds.Reaction_Diffusion_Settings, A, B: []f64) -> bool {
 			slice.fill(A, A0)
 			slice.fill(B, B0)
+			return true
 		},
 	}
 
@@ -293,7 +304,8 @@ rk4_homogeneous_nonlinear_reaction :: proc(t: ^testing.T) {
 		return math.ln(B / (C - B)) / (C * C) - 1. / (C * B)
 	}
 
-	sim := rds_cpu.sim_create(settings)
+	sim, created := rds_cpu.sim_create(settings)
+	if !testing.expect(t, created, "CPU simulation creation failed") do return
 	defer rds_cpu.sim_destroy(&sim)
 
 	A := make([]f64, sim.N_logical)
@@ -394,7 +406,11 @@ sinusoidal_diffusion :: proc(t: ^testing.T) {
 		diffusion = {r = 2.0, s = 1.0},
 		fk = {f = 0, k = 0},
 		dims = DIMS,
-		init = proc(w, h: int, A, B: []f64) {
+		seed = 0,
+		init = proc(settings: rds.Reaction_Diffusion_Settings, A, B: []f64) -> (ok: bool) {
+			dims := cmn.extract_dimensions(settings.dims) or_return
+			w, h := dims[0], dims[1]
+
 			qx := 2.0 * math.PI * f64(M) / f64(w)
 			qy := 2.0 * math.PI * f64(N) / f64(h)
 
@@ -406,10 +422,12 @@ sinusoidal_diffusion :: proc(t: ^testing.T) {
 			}
 
 			slice.fill(B, 0.)
+			return true
 		},
 	}
 
-	sim := rds_cpu.sim_create(settings)
+	sim, created := rds_cpu.sim_create(settings)
+	if !testing.expect(t, created, "CPU simulation creation failed") do return
 	defer rds_cpu.sim_destroy(&sim)
 
 	W, H := DIMS[0], DIMS[1]
@@ -532,9 +550,11 @@ rk4_sinusoidal_diffusion :: proc(t: ^testing.T) {
 		diffusion = {r = 2.0, s = 1.0},
 		fk = {f = 0, k = 0},
 		dims = [2]int{W, H},
-		init = proc(w, h: int, A, B: []f64) {
+		seed = 0,
+		init = proc(_: rds.Reaction_Diffusion_Settings, A, B: []f64) -> bool {
 			slice.fill(A, 0.)
 			slice.fill(B, 0.)
+			return true
 		},
 	}
 
@@ -574,7 +594,8 @@ rk4_sinusoidal_diffusion :: proc(t: ^testing.T) {
 		z := D * lambda * TEST_DT
 		decay := 1.0 + z + z * z / 2.0 + z * z * z / 6.0 + z * z * z * z / 24.0
 
-		sim := rds_cpu.sim_create(settings)
+		sim, created := rds_cpu.sim_create(settings)
+		if !testing.expect(t, created, "CPU simulation creation failed") do return
 		defer rds_cpu.sim_destroy(&sim)
 
 		slice.fill(A, 0.)
@@ -685,13 +706,16 @@ b_diffusion_corner_impulse :: proc(t: ^testing.T) {
 		diffusion = {r = 2.0, s = 1.0},
 		fk = {f = 0, k = 0},
 		dims = [2]int{W, H},
-		init = proc(w, h: int, A, B: []f64) {
+		seed = 0,
+		init = proc(_: rds.Reaction_Diffusion_Settings, A, B: []f64) -> bool {
 			slice.fill(A, 0.)
 			slice.fill(B, 0.)
+			return true
 		},
 	}
 
-	sim := rds_cpu.sim_create(settings)
+	sim, created := rds_cpu.sim_create(settings)
+	if !testing.expect(t, created, "CPU simulation creation failed") do return
 	defer rds_cpu.sim_destroy(&sim)
 
 	A := make([]f64, W * H)
@@ -804,19 +828,22 @@ conservation_of_concentration :: proc(t: ^testing.T) {
 		diffusion = {r = 2.0, s = 1.0},
 		fk = {f = 0, k = 0},
 		dims = [2]int{127, 93},
-		init = proc(w, h: int, A, B: []f64) {
-			state := rand.create(u64(SEED))
+		seed = SEED,
+		init = proc(settings: rds.Reaction_Diffusion_Settings, A, B: []f64) -> bool {
+			state := rand.create(settings.seed)
 			gen := rand.default_random_generator(&state)
 
-			for i in 0 ..< w * h {
+			for i in 0 ..< len(A) {
 				A[i] = rand.float64_range(0.5, 0.75, gen)
 				B[i] = rand.float64_range(0.05, 0.25, gen)
 			}
+			return true
 		},
 	}
 
 	for method in Integration_Method {
-		sim := rds_cpu.sim_create(settings)
+		sim, created := rds_cpu.sim_create(settings)
+		if !testing.expect(t, created, "CPU simulation creation failed") do return
 		defer rds_cpu.sim_destroy(&sim)
 
 		A := make([]f64, sim.N_logical)
@@ -895,7 +922,11 @@ rk4_nonlinear_convergence :: proc(t: ^testing.T) {
 		diffusion = {r = 2.0, s = 1.0},
 		fk = {f = 0.0545, k = 0.0620},
 		dims = [2]int{W, H},
-		init = proc(w, h: int, A, B: []f64) {
+		seed = 0,
+		init = proc(settings: rds.Reaction_Diffusion_Settings, A, B: []f64) -> (ok: bool) {
+			dims := cmn.extract_dimensions(settings.dims) or_return
+			w, h := dims[0], dims[1]
+
 			for i in 0 ..< w * h {
 				qx := 2.0 * math.PI * f64(i % w) / f64(w)
 				qy := 2.0 * math.PI * f64(i / w) / f64(h)
@@ -903,6 +934,7 @@ rk4_nonlinear_convergence :: proc(t: ^testing.T) {
 				A[i] = 0.6 + 0.15 * math.cos(5 * qx) * math.cos(4 * qy)
 				B[i] = 0.2 + 0.1 * math.sin(3 * qx + 2 * qy)
 			}
+			return true
 		},
 	}
 
@@ -912,7 +944,8 @@ rk4_nonlinear_convergence :: proc(t: ^testing.T) {
 	for nsteps, run in NSTEPS {
 		dt := FINAL_TIME / f64(nsteps)
 
-		sim := rds_cpu.sim_create(settings)
+		sim, created := rds_cpu.sim_create(settings)
+		if !testing.expect(t, created, "CPU simulation creation failed") do return
 		defer rds_cpu.sim_destroy(&sim)
 
 		for _ in 0 ..< nsteps {

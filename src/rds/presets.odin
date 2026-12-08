@@ -51,6 +51,7 @@ pattern_preset_settings :: proc(preset: Pattern_Preset) -> Reaction_Diffusion_Se
 			fk = {0.010, 0.047},
 			init = apply_pearson_square,
 			dims = [2]int{256, 256},
+			seed = 42,
 		}
 	case .Beta_Phase_Turbulence:
 		return {
@@ -58,6 +59,7 @@ pattern_preset_settings :: proc(preset: Pattern_Preset) -> Reaction_Diffusion_Se
 			fk = {0.014, 0.039},
 			init = apply_pearson_square,
 			dims = [2]int{256, 256},
+			seed = 42,
 		}
 	case .Gamma_Oscillating_Stripes:
 		return {
@@ -65,6 +67,7 @@ pattern_preset_settings :: proc(preset: Pattern_Preset) -> Reaction_Diffusion_Se
 			fk = {0.026, 0.055},
 			init = apply_pearson_square,
 			dims = [2]int{256, 256},
+			seed = 42,
 		}
 	case .Delta_Hexagonal_Lattice:
 		return {
@@ -72,16 +75,16 @@ pattern_preset_settings :: proc(preset: Pattern_Preset) -> Reaction_Diffusion_Se
 			fk = {0.030, 0.055},
 			init = apply_pearson_square,
 			dims = [2]int{256, 256},
+			seed = 42,
 		}
 	case .Delta_Turing_Instability:
 		// Munafo, Fig. 5e. Small noise suffices on the blue branch at these rates.
-		F: f64 : 0.060
-		K: f64 : 0.062
 		return {
 			diffusion = MUNAFO_DIFFUSION,
-			fk = {F, K},
-			init = make_equilibrium_noise_apply_fn(F, K),
+			fk = {0.060, 0.062},
+			init = apply_equilibrium_noise,
 			dims = [2]int{256, 256},
+			seed = 42,
 		}
 	case .Epsilon_Chaotic_Mitosis:
 		return {
@@ -89,6 +92,7 @@ pattern_preset_settings :: proc(preset: Pattern_Preset) -> Reaction_Diffusion_Se
 			fk = {0.018, 0.055},
 			init = apply_pearson_square,
 			dims = [2]int{256, 256},
+			seed = 42,
 		}
 	case .Zeta_Disturbed_Lattice:
 		return {
@@ -96,6 +100,7 @@ pattern_preset_settings :: proc(preset: Pattern_Preset) -> Reaction_Diffusion_Se
 			fk = {0.022, 0.061},
 			init = apply_pearson_square,
 			dims = [2]int{256, 256},
+			seed = 42,
 		}
 	case .Eta_Spots_And_Worms:
 		return {
@@ -103,6 +108,7 @@ pattern_preset_settings :: proc(preset: Pattern_Preset) -> Reaction_Diffusion_Se
 			fk = {0.034, 0.063},
 			init = apply_pearson_square,
 			dims = [2]int{256, 256},
+			seed = 42,
 		}
 	case .Theta_Connected_Labyrinth:
 		return {
@@ -110,15 +116,15 @@ pattern_preset_settings :: proc(preset: Pattern_Preset) -> Reaction_Diffusion_Se
 			fk = {0.030, 0.057},
 			init = apply_pearson_square,
 			dims = [2]int{256, 256},
+			seed = 42,
 		}
 	case .Iota_Negative_Spots:
-		F: f64 : 0.046
-		K: f64 : 0.0594
 		return {
 			diffusion = MUNAFO_DIFFUSION,
-			fk = {F, K},
-			init = make_negative_spot_clusters_apply_fn(F, K),
+			fk = {0.046, 0.0594},
+			init = apply_negative_spot_clusters,
 			dims = [2]int{458, 458},
+			seed = 42,
 		}
 	case .Kappa_Coral_Maze:
 		return {
@@ -126,6 +132,7 @@ pattern_preset_settings :: proc(preset: Pattern_Preset) -> Reaction_Diffusion_Se
 			fk = {0.050, 0.063},
 			init = apply_pearson_square,
 			dims = [2]int{256, 256},
+			seed = 42,
 		}
 	case .Lambda_Stable_Mitosis:
 		return {
@@ -133,6 +140,7 @@ pattern_preset_settings :: proc(preset: Pattern_Preset) -> Reaction_Diffusion_Se
 			fk = {0.034, 0.065},
 			init = apply_pearson_square,
 			dims = [2]int{256, 256},
+			seed = 42,
 		}
 	case .Mu_Growing_Worms:
 		return {
@@ -140,6 +148,7 @@ pattern_preset_settings :: proc(preset: Pattern_Preset) -> Reaction_Diffusion_Se
 			fk = {0.046, 0.065},
 			init = apply_pearson_square,
 			dims = [2]int{256, 256},
+			seed = 42,
 		}
 	case .Nu_Autosolitons:
 		return {
@@ -147,36 +156,40 @@ pattern_preset_settings :: proc(preset: Pattern_Preset) -> Reaction_Diffusion_Se
 			fk = {0.040, 0.070},
 			init = apply_sparse_positive_spots,
 			dims = [2]int{256, 256},
+			seed = 42,
 		}
 	case .Xi_Spiral_Waves:
 		// Munafo, Sec. 3. At this spacing 960 cells span about 6.7 length units.
-		return {diffusion = MUNAFO_DIFFUSION, fk = {0.014, 0.047}, init = apply_xi_rectangles, dims = [2]int{960, 960}}
-	case .Pi_Localized_Structures:
-		F: f64 : 0.060
-		K: f64 : 0.0609
 		return {
 			diffusion = MUNAFO_DIFFUSION,
-			fk = {F, K},
-			init = make_blue_rectangle_apply_fn(F, K),
+			fk = {0.014, 0.047},
+			init = apply_xi_rectangles,
+			dims = [2]int{960, 960},
+			seed = 42,
+		}
+	case .Pi_Localized_Structures:
+		return {
+			diffusion = MUNAFO_DIFFUSION,
+			fk = {0.060, 0.0609},
+			init = apply_blue_rectangles,
 			dims = [2]int{256, 256},
+			seed = 42,
 		}
 	case .Rho_Negative_Bubbles:
-		F: f64 : 0.090
-		K: f64 : 0.059
 		return {
 			diffusion = MUNAFO_DIFFUSION,
-			fk = {F, K},
-			init = make_bubble_islands_apply_fn(F, K, false),
+			fk = {0.090, 0.059},
+			init = make_bubble_islands_apply_fn(false),
 			dims = [2]int{458, 458},
+			seed = 42,
 		}
 	case .Sigma_Positive_Bubbles:
-		F: f64 : 0.090
-		K: f64 : 0.057
 		return {
 			diffusion = MUNAFO_DIFFUSION,
-			fk = {F, K},
-			init = make_bubble_islands_apply_fn(F, K, true),
+			fk = {0.090, 0.057},
+			init = make_bubble_islands_apply_fn(true),
 			dims = [2]int{458, 458},
+			seed = 42,
 		}
 	}
 

@@ -3,16 +3,6 @@ package rds_cpu
 @(require) import cmn "primordia:common"
 @(require) import "primordia:rds"
 
-import "core:mem"
-
-alloc_f64_array :: #force_inline proc(n: int) -> []f64 {
-	data, err := mem.make_aligned([]f64, n, 64)
-	if err != .None {
-		panic("out of memory.")
-	}
-	return data
-}
-
 Reaction_Diffusion_Sim :: struct #all_or_none {
 	A, B, A_next, B_next:            []f64, // data storage (including halo)
 	A_stage, B_stage:                []f64, // RK4 intermediate states (including halo)
@@ -76,8 +66,13 @@ sim_halo_refresh :: proc "contextless" (sim: ^Reaction_Diffusion_Sim, #no_alias 
 	cmn.copy_non_overlapping(B[bottom_halo:], B[W:2 * W])
 }
 
-sim_create :: proc(settings: rds.Reaction_Diffusion_Settings) -> Reaction_Diffusion_Sim {
-	dims := cmn.extract_dimensions(settings.dims)
+// Returns a zero simulation and false on configuration or allocation failure.
+@(require_results)
+sim_create :: proc(settings: rds.Reaction_Diffusion_Settings) -> (result: Reaction_Diffusion_Sim, ok: bool) {
+	dims := cmn.extract_dimensions(settings.dims) or_return
+	D_A, D_B := rds.extract_diffusion_params(settings.diffusion) or_return
+	F, K := rds.extract_feed_kill_rates(settings.fk) or_return
+	if settings.init == nil do return {}, false
 
 	W_logical := dims[0]
 	H_logical := dims[1]
@@ -85,21 +80,29 @@ sim_create :: proc(settings: rds.Reaction_Diffusion_Settings) -> Reaction_Diffus
 
 	W_physical := W_logical + 2
 	H_physical := H_logical + 2
+	if W_physical > max(int) / size_of(f64) / H_physical do return {}, false
 	N_physical := W_physical * H_physical
 
-	D_A, D_B := rds.extract_diffusion_params(settings.diffusion)
+	// Temporary non-halo arrays hold the initial state.
+	A_init, a_err := non_zero_make([]f64, N_logical)
+	if a_err != nil || A_init == nil do return {}, false
+	defer delete(A_init)
 
-	F, K := rds.extract_feed_kill_rates(settings.fk)
+	B_init, b_err := non_zero_make([]f64, N_logical)
+	if b_err != nil || B_init == nil do return {}, false
+	defer delete(B_init)
+
+	if !rds.apply_initial_condition(settings, A_init, B_init) do return {}, false
 
 	sim := Reaction_Diffusion_Sim {
-		A               = alloc_f64_array(N_physical),
-		B               = alloc_f64_array(N_physical),
-		A_next          = alloc_f64_array(N_physical),
-		B_next          = alloc_f64_array(N_physical),
-		A_stage         = alloc_f64_array(N_physical),
-		B_stage         = alloc_f64_array(N_physical),
-		A_accumulator   = alloc_f64_array(N_physical),
-		B_accumulator   = alloc_f64_array(N_physical),
+		A               = nil,
+		B               = nil,
+		A_next          = nil,
+		B_next          = nil,
+		A_stage         = nil,
+		B_stage         = nil,
+		A_accumulator   = nil,
+		B_accumulator   = nil,
 		D_A             = D_A,
 		D_B             = D_B,
 		f               = F,
@@ -111,18 +114,17 @@ sim_create :: proc(settings: rds.Reaction_Diffusion_Settings) -> Reaction_Diffus
 		N_logical       = N_logical,
 		N_physical      = N_physical,
 	}
+	defer if !ok do sim_destroy(&sim)
 
-	// temporary non-halo arrays to hold initial state
-	A_init := make([]f64, N_logical)
-	B_init := make([]f64, N_logical)
-	defer delete(A_init)
-	defer delete(B_init)
-
-	rds.apply_initial_condition(settings.init, sim.width_logical, sim.height_logical, A_init, B_init)
+	for field in ([?]^[]f64{&sim.A, &sim.B, &sim.A_next, &sim.B_next, &sim.A_stage, &sim.B_stage, &sim.A_accumulator, &sim.B_accumulator}) {
+		data, err := make_aligned([]f64, N_physical, 64)
+		if err != nil || data == nil do return {}, false
+		field^ = data
+	}
 
 	sim_write_state(&sim, A_init, B_init)
 
-	return sim
+	return sim, true
 }
 
 sim_destroy :: proc(sim: ^Reaction_Diffusion_Sim) {
@@ -134,6 +136,7 @@ sim_destroy :: proc(sim: ^Reaction_Diffusion_Sim) {
 	delete(sim.B_stage)
 	delete(sim.A_accumulator)
 	delete(sim.B_accumulator)
+	sim^ = {}
 }
 
 sim_integrate_euler :: #force_no_inline proc "contextless" (sim: ^Reaction_Diffusion_Sim, dt: f64) {

@@ -314,12 +314,15 @@ generate_reference :: proc(workload: Workload, initial_state: Initial_State, git
 		fk = {f = f64(FEED_RATE), k = f64(KILL_RATE)},
 		dims = [2]int{workload.width, workload.height},
 		// Every trajectory starts from the frozen state instead.
-		init = proc(w, h: int, A, B: []f64) {
+		init = proc(_: rds.Reaction_Diffusion_Settings, A, B: []f64) -> bool {
 			slice.fill(A, 1)
 			slice.fill(B, 0)
+			return true
 		},
+		seed = 0,
 	}
-	sim := rds_cpu.sim_create(settings)
+	sim, created := rds_cpu.sim_create(settings)
+	if !created do fatal("Could not create the %s CPU simulation", name)
 	defer rds_cpu.sim_destroy(&sim)
 
 	// The shared model derives these; the workload must not change with it.
