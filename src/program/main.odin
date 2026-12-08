@@ -306,7 +306,7 @@ run :: proc() -> bool {
 		sidebar_pixels := i32(math.round(f64(SIDEBAR_WIDTH) * f64(framebuffer_width) / f64(window_width)))
 		region_width := framebuffer_width - sidebar_pixels
 
-		gl.ClearColor(0, 0, 0, 1)
+		gl.ClearColor(0.114, 0.125, 0.129, 1)
 		gl.Clear(gl.COLOR_BUFFER_BIT)
 		if sim_created && region_width > 0 {
 			graphics.grid_renderer_draw(

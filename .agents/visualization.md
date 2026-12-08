@@ -17,8 +17,9 @@
   in 2026-12 an exit sent to a socket guessed with `ls -t` ended the real
   session.
 - Reading the back buffer with `glReadPixels` before swapping checks layout
-  and color exactly. The grayscale trivial state (A = 1, B = 0) is black, like
-  the letterbox, so layout checks need a non-trivial initial condition.
+  and color exactly. The grayscale trivial state (A = 1, B = 0) is uniform
+  black, which is hard to tell from the dark letterbox, so layout checks need
+  a non-trivial initial condition.
 - Under sway, GLFW never reports a window as iconified. A hidden window (for
   example, in sway's scratchpad) blocks in `SwapBuffers` with swap interval 1
   until it is shown again.

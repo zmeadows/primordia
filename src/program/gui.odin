@@ -64,12 +64,13 @@ VISUALIZATION_NAMES := [Visualization]cstring {
 	.Ink_Contours = "Ink Contours",
 }
 
-ACCENT :: imgui.Vec4{0.19, 0.46, 0.38, 1}
-ACCENT_HOVERED :: imgui.Vec4{0.23, 0.54, 0.45, 1}
-ACCENT_ACTIVE :: imgui.Vec4{0.16, 0.40, 0.33, 1}
-SECTION_COLOR :: imgui.Vec4{0.56, 0.59, 0.64, 1}
-MODIFIED_COLOR :: imgui.Vec4{0.92, 0.72, 0.36, 1}
-ERROR_COLOR :: imgui.Vec4{0.96, 0.47, 0.44, 1}
+// The interface follows the gruvbox dark palette, like the logo.
+ACCENT :: imgui.Vec4{0.259, 0.482, 0.345, 1}
+ACCENT_HOVERED :: imgui.Vec4{0.31, 0.55, 0.40, 1}
+ACCENT_ACTIVE :: imgui.Vec4{0.22, 0.42, 0.30, 1}
+SECTION_COLOR :: imgui.Vec4{0.659, 0.600, 0.518, 1}
+MODIFIED_COLOR :: imgui.Vec4{0.980, 0.741, 0.184, 1}
+ERROR_COLOR :: imgui.Vec4{0.984, 0.286, 0.204, 1}
 
 // The PNG has straight (non-premultiplied) alpha, which matches the blending of
 // the ImGui OpenGL backend. The arbitrary colors of its transparent pixels
@@ -128,23 +129,24 @@ gui_create :: proc(window: glfw.WindowHandle) -> (gui: Gui, ok: bool) {
 	style.SeparatorTextPadding = {0, 4}
 
 	colors := &style.Colors
-	colors[imgui.Col.Text] = {0.88, 0.89, 0.91, 1}
-	colors[imgui.Col.TextDisabled] = {0.50, 0.52, 0.56, 1}
-	colors[imgui.Col.WindowBg] = {0.105, 0.110, 0.122, 1}
-	colors[imgui.Col.PopupBg] = {0.125, 0.131, 0.145, 0.98}
-	colors[imgui.Col.Border] = {0.22, 0.23, 0.26, 1}
-	colors[imgui.Col.FrameBg] = {0.165, 0.172, 0.190, 1}
-	colors[imgui.Col.FrameBgHovered] = {0.205, 0.215, 0.238, 1}
-	colors[imgui.Col.FrameBgActive] = {0.235, 0.247, 0.275, 1}
-	colors[imgui.Col.Button] = {0.200, 0.210, 0.234, 1}
-	colors[imgui.Col.ButtonHovered] = {0.255, 0.268, 0.298, 1}
-	colors[imgui.Col.ButtonActive] = {0.295, 0.312, 0.348, 1}
-	colors[imgui.Col.Header] = {0.235, 0.290, 0.360, 1}
-	colors[imgui.Col.HeaderHovered] = {0.270, 0.340, 0.430, 1}
-	colors[imgui.Col.HeaderActive] = {0.300, 0.380, 0.480, 1}
-	colors[imgui.Col.Separator] = {0.25, 0.26, 0.29, 1}
+	colors[imgui.Col.Text] = {0.922, 0.859, 0.698, 1}
+	colors[imgui.Col.TextDisabled] = {0.573, 0.514, 0.455, 1}
+	colors[imgui.Col.WindowBg] = {0.157, 0.157, 0.157, 1}
+	colors[imgui.Col.PopupBg] = {0.196, 0.188, 0.184, 0.98}
+	colors[imgui.Col.Border] = {0.235, 0.220, 0.212, 1}
+	colors[imgui.Col.FrameBg] = {0.235, 0.220, 0.212, 1}
+	colors[imgui.Col.FrameBgHovered] = {0.314, 0.286, 0.271, 1}
+	colors[imgui.Col.FrameBgActive] = {0.400, 0.361, 0.329, 1}
+	colors[imgui.Col.Button] = {0.314, 0.286, 0.271, 1}
+	colors[imgui.Col.ButtonHovered] = {0.400, 0.361, 0.329, 1}
+	colors[imgui.Col.ButtonActive] = {0.486, 0.435, 0.392, 1}
+	colors[imgui.Col.Header] = {0.314, 0.286, 0.271, 1}
+	colors[imgui.Col.HeaderHovered] = {0.400, 0.361, 0.329, 1}
+	colors[imgui.Col.HeaderActive] = {0.486, 0.435, 0.392, 1}
+	colors[imgui.Col.Separator] = {0.314, 0.286, 0.271, 1}
 	colors[imgui.Col.ScrollbarBg] = {0, 0, 0, 0}
-	colors[imgui.Col.TextSelectedBg] = {0.30, 0.42, 0.55, 0.6}
+	colors[imgui.Col.TextSelectedBg] = {0.271, 0.522, 0.533, 0.6}
+	colors[imgui.Col.NavCursor] = {0.514, 0.647, 0.596, 1}
 
 	// The GLFW backend chains the existing callbacks and restores them at shutdown.
 	if !imgui_glfw.InitForOpenGL(window, true) {
