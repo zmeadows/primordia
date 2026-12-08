@@ -446,7 +446,7 @@ shortest_decimal :: proc(value: f64) -> (digits: i32, exponent: int) {
 	return digits, exponent
 }
 
-// Explains a failed simulation creation where the cause is directly identifiable.
+// Explains a failed simulation creation where the settings identify the cause.
 explain_simulation_failure :: proc(settings: rds.Reaction_Diffusion_Settings) -> cstring {
 	if _, ok := cmn.extract_dimensions(settings.dims); !ok {
 		return "Invalid grid dimensions: width and height must each be at least 3 cells."
@@ -460,21 +460,7 @@ explain_simulation_failure :: proc(settings: rds.Reaction_Diffusion_Settings) ->
 		return "Invalid reaction rates: f and k must be finite and nonnegative."
 	}
 
-	// Applying the initial condition to a small grid separates its own
-	// requirements from the limits on the grid and parameters of the GPU solver.
-	small := settings
-	small.dims = [2]int{16, 16}
-	A, B: [16 * 16]f64
-	if rds.apply_initial_condition(small, A[:], B[:]) {
-		return(
-			"Could not create the GPU simulation. The grid may exceed GPU limits, or a parameter may exceed the FP32 range." \
-		)
-	}
-	if _, _, ok := rds.blue_equilibrium(settings.fk); !ok {
-		return "The initial condition does not support these settings. These rates have no blue equilibrium."
-	}
-	if settings.diffusion.s == 0 {
-		return "The initial condition does not support these settings. The diffusion scale s is zero."
-	}
-	return "The initial condition does not support these settings."
+	// Telling whether the initial condition rejected the settings would need
+	// another initialization, which would not show that it supports this grid.
+	return "Could not create the simulation. The initial condition or the GPU solver may not support these settings."
 }
