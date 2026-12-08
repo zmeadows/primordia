@@ -1,11 +1,71 @@
 package program
 
+import "core:c/libc"
 import "core:fmt"
+import "core:math"
+import "core:math/rand"
+import "core:os"
+import "core:strings"
 import "vendor:glfw"
+
+import cmn "primordia:common"
+import "primordia:rds"
 
 import "../../vendor/imgui"
 import imgui_glfw "../../vendor/imgui/imgui_impl_glfw"
 import imgui_opengl3 "../../vendor/imgui/imgui_impl_opengl3"
+
+// Layout in GLFW screen coordinates. The simulation fills the window to the
+// right of the sidebar. The font size is in pixels at an output scale of 1.
+WINDOW_HEIGHT :: 1200
+SIDEBAR_WIDTH :: 320
+FONT_SIZE :: 18
+
+// System fonts with Greek glyphs for the preset names, in order of preference.
+// Noto Sans has narrower digits than DejaVu Sans, which lets the sidebar show
+// every significant digit of the preset diffusion scales. If none is installed,
+// ImGui's built-in font draws Greek letters as its fallback glyph, and the rest
+// of each name still identifies the preset.
+FONT_PATHS :: [?]cstring {
+	"/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+	"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+	"/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+}
+
+@(rodata)
+PATTERN_PRESET_NAMES := [rds.Pattern_Preset]cstring {
+	.Alpha_Wave_Chaos          = "α — Wave Chaos",
+	.Beta_Phase_Turbulence     = "β — Phase Turbulence",
+	.Gamma_Oscillating_Stripes = "γ — Oscillating Stripes",
+	.Delta_Hexagonal_Lattice   = "δ — Hexagonal Lattice",
+	.Delta_Turing_Instability  = "δ — Turing Instability",
+	.Epsilon_Chaotic_Mitosis   = "ε — Chaotic Mitosis",
+	.Zeta_Disturbed_Lattice    = "ζ — Disturbed Lattice",
+	.Eta_Spots_And_Worms       = "η — Spots and Worms",
+	.Theta_Connected_Labyrinth = "θ — Connected Labyrinth",
+	.Iota_Negative_Spots       = "ι — Negative Spots",
+	.Kappa_Coral_Maze          = "κ — Coral Maze",
+	.Lambda_Stable_Mitosis     = "λ — Stable Mitosis",
+	.Mu_Growing_Worms          = "μ — Growing Worms",
+	.Nu_Autosolitons           = "ν — Autosolitons",
+	.Xi_Spiral_Waves           = "ξ — Spiral Waves",
+	.Pi_Localized_Structures   = "π — Localized Structures",
+	.Rho_Negative_Bubbles      = "ρ — Negative Bubbles",
+	.Sigma_Positive_Bubbles    = "σ — Positive Bubbles",
+}
+
+@(rodata)
+VISUALIZATION_NAMES := [Visualization]cstring {
+	.Grayscale    = "Grayscale",
+	.Ink_Contours = "Ink Contours",
+}
+
+ACCENT :: imgui.Vec4{0.19, 0.46, 0.38, 1}
+ACCENT_HOVERED :: imgui.Vec4{0.23, 0.54, 0.45, 1}
+ACCENT_ACTIVE :: imgui.Vec4{0.16, 0.40, 0.33, 1}
+SECTION_COLOR :: imgui.Vec4{0.56, 0.59, 0.64, 1}
+MODIFIED_COLOR :: imgui.Vec4{0.92, 0.72, 0.36, 1}
+ERROR_COLOR :: imgui.Vec4{0.96, 0.47, 0.44, 1}
 
 // Call with the window's OpenGL context current and application callbacks installed.
 gui_create :: proc(window: glfw.WindowHandle) -> (gui: ^imgui.Context) {
@@ -16,7 +76,54 @@ gui_create :: proc(window: glfw.WindowHandle) -> (gui: ^imgui.Context) {
 		return nil
 	}
 	defer if gui == nil do imgui.DestroyContext(imgui_context)
-	imgui.GetIO().IniFilename = nil
+	io := imgui.GetIO()
+	io.IniFilename = nil
+
+	font: ^imgui.Font
+	for path in FONT_PATHS {
+		if !os.exists(string(path)) do continue
+		font = imgui.FontAtlas_AddFontFromFileTTF(io.Fonts, path, FONT_SIZE)
+		if font != nil do break
+	}
+	if font == nil {
+		fmt.eprintln("No system font with Greek glyphs was found; using the Dear ImGui default font")
+		imgui.FontAtlas_AddFontDefaultVector(io.Fonts)
+	}
+
+	imgui.StyleColorsDark()
+	style := imgui.GetStyle()
+	style.FontSizeBase = FONT_SIZE
+	style.WindowPadding = {12, 14}
+	style.WindowRounding = 0
+	style.WindowBorderSize = 0
+	style.FramePadding = {8, 5}
+	style.FrameRounding = 4
+	style.PopupRounding = 4
+	style.GrabRounding = 4
+	style.ItemSpacing = {8, 8}
+	style.ItemInnerSpacing = {4, 6}
+	style.ScrollbarSize = 10
+	style.SeparatorTextBorderSize = 1
+	style.SeparatorTextPadding = {0, 4}
+
+	colors := &style.Colors
+	colors[imgui.Col.Text] = {0.88, 0.89, 0.91, 1}
+	colors[imgui.Col.TextDisabled] = {0.50, 0.52, 0.56, 1}
+	colors[imgui.Col.WindowBg] = {0.105, 0.110, 0.122, 1}
+	colors[imgui.Col.PopupBg] = {0.125, 0.131, 0.145, 0.98}
+	colors[imgui.Col.Border] = {0.22, 0.23, 0.26, 1}
+	colors[imgui.Col.FrameBg] = {0.165, 0.172, 0.190, 1}
+	colors[imgui.Col.FrameBgHovered] = {0.205, 0.215, 0.238, 1}
+	colors[imgui.Col.FrameBgActive] = {0.235, 0.247, 0.275, 1}
+	colors[imgui.Col.Button] = {0.200, 0.210, 0.234, 1}
+	colors[imgui.Col.ButtonHovered] = {0.255, 0.268, 0.298, 1}
+	colors[imgui.Col.ButtonActive] = {0.295, 0.312, 0.348, 1}
+	colors[imgui.Col.Header] = {0.235, 0.290, 0.360, 1}
+	colors[imgui.Col.HeaderHovered] = {0.270, 0.340, 0.430, 1}
+	colors[imgui.Col.HeaderActive] = {0.300, 0.380, 0.480, 1}
+	colors[imgui.Col.Separator] = {0.25, 0.26, 0.29, 1}
+	colors[imgui.Col.ScrollbarBg] = {0, 0, 0, 0}
+	colors[imgui.Col.TextSelectedBg] = {0.30, 0.42, 0.55, 0.6}
 
 	// The GLFW backend chains the existing callbacks and restores them at shutdown.
 	if !imgui_glfw.InitForOpenGL(window, true) {
@@ -53,4 +160,295 @@ gui_begin_frame :: proc() {
 gui_render :: proc() {
 	imgui.Render()
 	imgui_opengl3.RenderDrawData(imgui.GetDrawData())
+}
+
+// Copies a preset's settings with explicit grid dimensions, which the sidebar
+// edits. The preset definitions themselves are never modified.
+preset_settings :: proc(preset: rds.Pattern_Preset) -> rds.Reaction_Diffusion_Settings {
+	settings := rds.pattern_preset_settings(preset)
+	dims, ok := cmn.extract_dimensions(settings.dims)
+	assert(ok, "Invalid preset grid dimensions")
+	settings.dims = dims
+	return settings
+}
+
+// Draws the fixed sidebar along the left edge of the window. Mathematical edits
+// replace settings, whose grid dimensions must be explicit, and are accepted
+// only while configuring. The buttons change the phase. A simulation error
+// disables starting.
+gui_sidebar :: proc(
+	preset: ^rds.Pattern_Preset,
+	settings: ^rds.Reaction_Diffusion_Settings,
+	visualization: ^Visualization,
+	phase: ^Phase,
+	simulation_error: cstring,
+) {
+	// Keyboard navigation would make Tab focus the first field, colliding with
+	// the visualization shortcut. Fields are still edited with the mouse.
+	flags := imgui.WindowFlags {
+		.NoTitleBar,
+		.NoResize,
+		.NoMove,
+		.NoCollapse,
+		.NoSavedSettings,
+		.NoDocking,
+		.NoNavInputs,
+	}
+	imgui.SetNextWindowPos({0, 0})
+	imgui.SetNextWindowSize({SIDEBAR_WIDTH, imgui.GetIO().DisplaySize.y})
+	defer imgui.End()
+	if !imgui.Begin("Configuration", nil, flags) do return
+
+	style := imgui.GetStyle()
+	FILL :: -math.F32_MIN
+
+	section :: proc(title: cstring) {
+		imgui.Spacing()
+		imgui.PushStyleColorImVec4(.Text, SECTION_COLOR)
+		imgui.SeparatorText(title)
+		imgui.PopStyleColor()
+	}
+
+	// A narrow label column for the domain symbols, leaving the decimal fields
+	// wide enough for all significant digits.
+	symbol_label :: proc(symbol: cstring, description: cstring) {
+		imgui.AlignTextToFramePadding()
+		imgui.TextUnformatted(symbol)
+		imgui.SetItemTooltip("%s", description)
+		imgui.SameLine(imgui.GetStyle().WindowPadding.x + 2 * imgui.GetFontSize())
+	}
+
+	imgui.BeginDisabled(phase^ != .Configuring)
+
+	section("Preset")
+	imgui.SetNextItemWidth(FILL)
+	if imgui.BeginCombo("##preset", PATTERN_PRESET_NAMES[preset^], {.HeightLargest}) {
+		for name, candidate in PATTERN_PRESET_NAMES {
+			selected := candidate == preset^
+			if imgui.Selectable(name, selected) {
+				preset^ = candidate
+				settings^ = preset_settings(candidate)
+			}
+			if selected do imgui.SetItemDefaultFocus()
+		}
+		imgui.EndCombo()
+	}
+	modified := settings^ != preset_settings(preset^)
+	imgui.BeginDisabled(!modified)
+	if imgui.Button("Restore Preset") do settings^ = preset_settings(preset^)
+	imgui.EndDisabled()
+	if modified {
+		imgui.SameLine()
+		imgui.TextColored(MODIFIED_COLOR, "Modified")
+	}
+
+	section("Reaction")
+	symbol_label("f", "Feed rate")
+	input_decimal("##f", &settings.fk.f, 0.0001)
+	symbol_label("k", "Kill rate")
+	input_decimal("##k", &settings.fk.k, 0.0001)
+
+	section("Diffusion")
+	symbol_label("r", "Diffusion ratio D_A / D_B")
+	input_decimal("##r", &settings.diffusion.r, 0.1)
+	symbol_label("s", "Diffusion scale, with D_A = s²")
+	input_decimal("##s", &settings.diffusion.s, 0.1)
+
+	section("Grid")
+	// ImGui edits the dimensions as 64-bit integers in place.
+	#assert(size_of(int) == size_of(i64))
+	dims := &settings.dims.([2]int)
+	grid_preset_name :: proc(grid: cmn.Grid_Dimensions_Preset, dims: [2]int) -> cstring {
+		name, _ := strings.replace_all(fmt.tprint(grid), "_", " ", context.temp_allocator)
+		return fmt.ctprintf("%s (%d × %d)", name, dims[0], dims[1])
+	}
+	grid_preview: cstring = "Custom"
+	for grid in cmn.Grid_Dimensions_Preset {
+		grid_dims, _ := cmn.extract_dimensions(grid)
+		if grid_dims == dims^ do grid_preview = grid_preset_name(grid, grid_dims)
+	}
+	imgui.SetNextItemWidth(FILL)
+	if imgui.BeginCombo("##grid", grid_preview, {.HeightLargest}) {
+		for grid in cmn.Grid_Dimensions_Preset {
+			grid_dims, _ := cmn.extract_dimensions(grid)
+			selected := grid_dims == dims^
+			if imgui.Selectable(grid_preset_name(grid, grid_dims), selected) do dims^ = grid_dims
+			if selected do imgui.SetItemDefaultFocus()
+		}
+		imgui.EndCombo()
+	}
+	times_width := imgui.CalcTextSize("×").x
+	dimension_width := (imgui.GetContentRegionAvail().x - times_width - 2 * style.ItemSpacing.x) / 2
+	imgui.SetNextItemWidth(dimension_width)
+	imgui.InputScalar("##width", .S64, &dims[0])
+	imgui.SetItemTooltip("Width in cells")
+	imgui.SameLine()
+	imgui.TextUnformatted("×")
+	imgui.SameLine()
+	imgui.SetNextItemWidth(FILL)
+	imgui.InputScalar("##height", .S64, &dims[1])
+	imgui.SetItemTooltip("Height in cells")
+
+	section("Initial Condition")
+	Initial_Condition :: struct {
+		name: cstring,
+		init: rds.InitCond_Apply_Fn,
+	}
+	initial_conditions := [?]Initial_Condition {
+		{"Pearson Square", rds.apply_pearson_square},
+		{"Symmetric Square", rds.make_square_apply_fn(1 / 2.)},
+		{"Equilibrium Noise", rds.apply_equilibrium_noise},
+		{"Random Rectangles — Red", rds.apply_xi_rectangles},
+		{"Random Rectangles — Blue", rds.apply_blue_rectangles},
+		{"Negative Spot Clusters", rds.apply_negative_spot_clusters},
+		{"Sparse Positive Spots", rds.apply_sparse_positive_spots},
+		{"Red Islands", rds.make_bubble_islands_apply_fn(false)},
+		{"Blue Islands", rds.make_bubble_islands_apply_fn(true)},
+	}
+	initial_condition_preview: cstring = "Custom"
+	for candidate in initial_conditions {
+		if candidate.init == settings.init do initial_condition_preview = candidate.name
+	}
+	imgui.SetNextItemWidth(FILL)
+	if imgui.BeginCombo("##initial_condition", initial_condition_preview, {.HeightLargest}) {
+		for candidate in initial_conditions {
+			selected := candidate.init == settings.init
+			if imgui.Selectable(candidate.name, selected) do settings.init = candidate.init
+			if selected do imgui.SetItemDefaultFocus()
+		}
+		imgui.EndCombo()
+	}
+	imgui.AlignTextToFramePadding()
+	imgui.TextUnformatted("Seed")
+	imgui.SameLine()
+	randomize_width := imgui.CalcTextSize("Randomize").x + 2 * style.FramePadding.x
+	imgui.SetNextItemWidth(imgui.GetContentRegionAvail().x - randomize_width - style.ItemSpacing.x)
+	imgui.InputScalar("##seed", .U64, &settings.seed)
+	imgui.SameLine()
+	if imgui.Button("Randomize") do settings.seed = rand.uint64()
+
+	imgui.EndDisabled()
+
+	imgui.Spacing()
+	imgui.Spacing()
+	if simulation_error != nil {
+		imgui.PushStyleColorImVec4(.Text, ERROR_COLOR)
+		imgui.TextWrappedUnformatted(simulation_error)
+		imgui.PopStyleColor()
+	}
+	button_height := 2 * imgui.GetFrameHeight()
+	switch phase^ {
+	case .Configuring:
+		imgui.BeginDisabled(simulation_error != nil)
+		imgui.PushStyleColorImVec4(.Button, ACCENT)
+		imgui.PushStyleColorImVec4(.ButtonHovered, ACCENT_HOVERED)
+		imgui.PushStyleColorImVec4(.ButtonActive, ACCENT_ACTIVE)
+		if imgui.Button("Start Simulation", {FILL, button_height}) do phase^ = .Running
+		imgui.PopStyleColor(3)
+		imgui.EndDisabled()
+	case .Running, .Paused:
+		if imgui.Button("Return to Configuration", {FILL, button_height}) do phase^ = .Configuring
+		imgui.TextDisabled(
+			"Running. Space pauses, Esc returns." if phase^ == .Running else "Paused. Space resumes, Esc returns.",
+		)
+	}
+
+	section("Visualization")
+	imgui.SetNextItemWidth(FILL)
+	if imgui.BeginCombo("##visualization", VISUALIZATION_NAMES[visualization^]) {
+		for name, candidate in VISUALIZATION_NAMES {
+			selected := candidate == visualization^
+			if imgui.Selectable(name, selected) do visualization^ = candidate
+			if selected do imgui.SetItemDefaultFocus()
+		}
+		imgui.EndCombo()
+	}
+	imgui.TextDisabled("Tab and Shift+Tab cycle.")
+}
+
+// An FP64 field showing the shortest decimal that parses back to its value.
+// ImGui parses the displayed text again when a field loses focus, so a shorter
+// display format would round the value merely by clicking the field. The step
+// buttons add in decimal: the sum is rounded to the decimal places of the value
+// or the step, so 0.05 + 0.0001 gives 0.0501 rather than accumulating binary
+// representation error. Values are neither clamped nor validated here.
+input_decimal :: proc(label: cstring, value: ^f64, step: f64) {
+	value_digits, value_exponent := shortest_decimal(value^)
+	format := fmt.ctprintf("%%.%dg", value_digits)
+
+	button_size := imgui.GetFrameHeight()
+	spacing := imgui.GetStyle().ItemInnerSpacing.x
+	imgui.SetNextItemWidth(imgui.GetContentRegionAvail().x - 2 * (button_size + spacing))
+	imgui.InputScalar(label, .Double, value, format = format, flags = {.CharsScientific})
+
+	imgui.PushID(label)
+	imgui.PushItemFlag({.ButtonRepeat}, true)
+	for direction, i in ([2]f64{-1, 1}) {
+		imgui.SameLine(0, spacing)
+		if !imgui.Button("-" if i == 0 else "+", {button_size, button_size}) do continue
+
+		step_digits, step_exponent := shortest_decimal(step)
+		places := max(int(value_digits) - 1 - value_exponent, int(step_digits) - 1 - step_exponent, 0)
+		sum := value^ + direction * step
+		_, sum_exponent := shortest_decimal(sum)
+		digits := i32(clamp(sum_exponent + places + 1, 1, 17))
+
+		buffer: [32]u8
+		libc.snprintf(raw_data(buffer[:]), len(buffer), "%.*e", digits - 1, sum)
+		value^ = libc.strtod(cstring(raw_data(buffer[:])), nil)
+	}
+	imgui.PopItemFlag()
+	imgui.PopID()
+}
+
+// The fewest significant digits, at most 17, whose correctly rounded decimal
+// parses back to value, and the decimal exponent of that decimal. Uses the C
+// library that ImGui uses to format and parse its fields.
+shortest_decimal :: proc(value: f64) -> (digits: i32, exponent: int) {
+	buffer: [32]u8
+	text := cstring(raw_data(buffer[:]))
+	for digits = 1;; digits += 1 {
+		libc.snprintf(raw_data(buffer[:]), len(buffer), "%.*e", digits - 1, value)
+		if digits == 17 || libc.strtod(text, nil) == value do break
+	}
+	for c, i in buffer {
+		if c == 'e' {
+			exponent = int(libc.strtol(cstring(&buffer[i + 1]), nil, 10))
+			break
+		}
+	}
+	return digits, exponent
+}
+
+// Explains a failed simulation creation where the cause is directly identifiable.
+explain_simulation_failure :: proc(settings: rds.Reaction_Diffusion_Settings) -> cstring {
+	if _, ok := cmn.extract_dimensions(settings.dims); !ok {
+		return "Invalid grid dimensions: width and height must each be at least 3 cells."
+	}
+	if _, _, ok := rds.extract_diffusion_params(settings.diffusion); !ok {
+		return(
+			"Invalid diffusion parameters: r must be positive, s nonnegative, and both diffusion coefficients finite." \
+		)
+	}
+	if _, _, ok := rds.extract_feed_kill_rates(settings.fk); !ok {
+		return "Invalid reaction rates: f and k must be finite and nonnegative."
+	}
+
+	// Applying the initial condition to a small grid separates its own
+	// requirements from the limits on the grid and parameters of the GPU solver.
+	small := settings
+	small.dims = [2]int{16, 16}
+	A, B: [16 * 16]f64
+	if rds.apply_initial_condition(small, A[:], B[:]) {
+		return(
+			"Could not create the GPU simulation. The grid may exceed GPU limits, or a parameter may exceed the FP32 range." \
+		)
+	}
+	if _, _, ok := rds.blue_equilibrium(settings.fk); !ok {
+		return "The initial condition does not support these settings. These rates have no blue equilibrium."
+	}
+	if settings.diffusion.s == 0 {
+		return "The initial condition does not support these settings. The diffusion scale s is zero."
+	}
+	return "The initial condition does not support these settings."
 }

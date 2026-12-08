@@ -1,6 +1,5 @@
 package common
 
-import "core:math"
 import "core:mem"
 _ :: mem
 
@@ -87,14 +86,6 @@ extract_dimensions :: proc(res: Grid_Dimensions) -> ([2]int, bool) {
 	}
 
 	return {}, false
-}
-
-@(require_results)
-suggested_window_resolution :: proc(res: Grid_Dimensions) -> (size: [2]i32, ok: bool) {
-	dims := extract_dimensions(res) or_return
-	width, height := f64(dims[0]), f64(dims[1])
-	scale := min(2048 / width, 1152 / height)
-	return {max(1, i32(math.round(width * scale))), max(1, i32(math.round(height * scale)))}, true
 }
 
 Kahan_Sum :: struct($FP: typeid) where intrinsics.type_is_float(FP) {

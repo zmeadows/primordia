@@ -60,7 +60,6 @@ make_square_apply_fn :: proc($RATIO: f64) -> InitCond_Apply_Fn {
 	return apply
 }
 
-@(private)
 apply_pearson_square :: proc(settings: Reaction_Diffusion_Settings, A, B: []f64) -> (ok: bool) {
 	dims := cmn.extract_dimensions(settings.dims) or_return
 	w, h := dims[0], dims[1]
@@ -87,7 +86,6 @@ apply_pearson_square :: proc(settings: Reaction_Diffusion_Settings, A, B: []f64)
 	return true
 }
 
-@(private)
 blue_equilibrium :: proc(rates: Feed_Kill_Rates) -> (A, B: f64, ok: bool) {
 	f, k := extract_feed_kill_rates(rates) or_return
 	if f == 0 do return 0, 0, false
@@ -103,7 +101,6 @@ blue_equilibrium :: proc(rates: Feed_Kill_Rates) -> (A, B: f64, ok: bool) {
 	return A, B, true
 }
 
-@(private)
 apply_equilibrium_noise :: proc(settings: Reaction_Diffusion_Settings, A, B: []f64) -> (ok: bool) {
 	A_blue, B_blue := blue_equilibrium(settings.fk) or_return
 
@@ -171,14 +168,12 @@ apply_random_rectangles :: proc(
 	return true
 }
 
-@(private)
 apply_xi_rectangles :: proc(settings: Reaction_Diffusion_Settings, A, B: []f64) -> bool {
 	// At the preset rates only the red equilibrium exists. Use it as a
 	// background in place of Munafo's alternative (0, 1).
 	return apply_random_rectangles(settings, A, B, 1, 0)
 }
 
-@(private)
 apply_blue_rectangles :: proc(settings: Reaction_Diffusion_Settings, A, B: []f64) -> (ok: bool) {
 	A_blue, B_blue := blue_equilibrium(settings.fk) or_return
 	return apply_random_rectangles(settings, A, B, A_blue, B_blue)
@@ -203,7 +198,6 @@ fill_disk :: proc(w, h: int, A, B: []f64, x, y: int, radius: f64, A_seed, B_seed
 	}
 }
 
-@(private)
 apply_negative_spot_clusters :: proc(settings: Reaction_Diffusion_Settings, A, B: []f64) -> (ok: bool) {
 	dims := cmn.extract_dimensions(settings.dims) or_return
 	w, h := dims[0], dims[1]
@@ -233,7 +227,6 @@ apply_negative_spot_clusters :: proc(settings: Reaction_Diffusion_Settings, A, B
 	return true
 }
 
-@(private)
 apply_sparse_positive_spots :: proc(settings: Reaction_Diffusion_Settings, A, B: []f64) -> (ok: bool) {
 	dims := cmn.extract_dimensions(settings.dims) or_return
 	w, h := dims[0], dims[1]
@@ -254,7 +247,6 @@ apply_sparse_positive_spots :: proc(settings: Reaction_Diffusion_Settings, A, B:
 	return true
 }
 
-@(private)
 make_bubble_islands_apply_fn :: proc($BLUE_ISLANDS: bool) -> InitCond_Apply_Fn {
 	apply :: proc(settings: Reaction_Diffusion_Settings, A, B: []f64) -> (ok: bool) {
 		dims := cmn.extract_dimensions(settings.dims) or_return

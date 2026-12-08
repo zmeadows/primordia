@@ -4,7 +4,7 @@ import "core:math"
 import gl "vendor:OpenGL"
 
 // Draws a grid texture through a caller-owned render program into the largest
-// centered viewport with the grid's aspect ratio. The program's vertex shader
+// viewport with the grid's aspect ratio centered in a framebuffer region. The program's vertex shader
 // must cover the viewport with one triangle generated from gl_VertexID, without
 // vertex attributes. Its fragment shader samples the texture through binding 0.
 // Requires a current OpenGL context; destroy it before releasing the context.
@@ -36,21 +36,22 @@ grid_renderer_destroy :: proc(renderer: ^Grid_Renderer) {
 	renderer^ = {}
 }
 
-// Borrows the program and texture for the draw. The framebuffer size is in
-// pixels and must be nonzero. The area outside the viewport is left untouched
-// for the caller to clear. Leaves the viewport set, the program and vertex array bound, and
-// the texture and display sampler on texture unit 0.
+// Borrows the program and texture for the draw. The region is in framebuffer
+// pixels, with its origin at the lower left, and must have a nonzero size. The
+// area outside the viewport is left untouched for the caller to clear. Leaves the
+// viewport set, the program and vertex array bound, and the texture and display
+// sampler on texture unit 0.
 grid_renderer_draw :: proc(
 	renderer: ^Grid_Renderer,
 	program: u32,
 	texture: u32,
 	grid_width, grid_height: int,
-	framebuffer_width, framebuffer_height: i32,
+	region_x, region_y, region_width, region_height: i32,
 ) {
-	scale := min(f64(framebuffer_width) / f64(grid_width), f64(framebuffer_height) / f64(grid_height))
+	scale := min(f64(region_width) / f64(grid_width), f64(region_height) / f64(grid_height))
 	width := max(1, i32(math.round(f64(grid_width) * scale)))
 	height := max(1, i32(math.round(f64(grid_height) * scale)))
-	gl.Viewport((framebuffer_width - width) / 2, (framebuffer_height - height) / 2, width, height)
+	gl.Viewport(region_x + (region_width - width) / 2, region_y + (region_height - height) / 2, width, height)
 
 	gl.UseProgram(program)
 	gl.BindVertexArray(renderer.vertex_array)
