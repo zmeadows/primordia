@@ -12,6 +12,8 @@ import rds_gpu "primordia:rds/gpu"
 import gl "vendor:OpenGL"
 import "vendor:glfw"
 
+import "../../vendor/imgui"
+
 GRID_VERTEX_SOURCE :: #load("shaders/grid.vert", string)
 GRAYSCALE_SOURCE :: #load("shaders/grayscale.frag", string)
 INK_CONTOURS_SOURCE :: #load("shaders/ink_contours.frag", string)
@@ -64,6 +66,10 @@ key_callback :: proc "c" (window: glfw.WindowHandle, key, scancode, action, mods
 }
 
 main :: proc() {
+	if !run() do os.exit(1)
+}
+
+run :: proc() -> bool {
 	// TODO[@zmeadows][P1]: add more interesting configurations...
 	settings := rds.Reaction_Diffusion_Settings {
 		diffusion = {r = 2.0, s = 1.0},
@@ -75,11 +81,11 @@ main :: proc() {
 	window_size, valid := cmn.suggested_window_resolution(settings.dims)
 	if !valid {
 		fmt.eprintln("Invalid simulation grid dimensions")
-		os.exit(1)
+		return false
 	}
 
 	window := graphics.context_create(visible = true, width = window_size[0], height = window_size[1])
-	if window == nil do os.exit(1)
+	if window == nil do return false
 	defer graphics.context_destroy(window)
 
 	// Presenting at the display rate also limits how far submitted
@@ -90,7 +96,7 @@ main :: proc() {
 	sim, sim_created := rds_gpu.sim_create(settings)
 	if !sim_created {
 		fmt.eprintln("Could not create the GPU simulation")
-		os.exit(1)
+		return false
 	}
 	defer rds_gpu.sim_destroy(&sim)
 
@@ -111,7 +117,7 @@ main :: proc() {
 	}
 	for source, visualization in VISUALIZATION_SOURCES {
 		visualization_programs[visualization] = graphics.render_program_create(GRID_VERTEX_SOURCE, source)
-		if visualization_programs[visualization] == 0 do os.exit(1)
+		if visualization_programs[visualization] == 0 do return false
 	}
 	visualization := DEFAULT_VISUALIZATION
 
@@ -122,6 +128,10 @@ main :: proc() {
 	glfw.SetWindowUserPointer(window, &key_presses)
 	glfw.SetKeyCallback(window, key_callback)
 
+	gui := gui_create(window)
+	if gui == nil do return false
+	defer gui_destroy(gui)
+
 	paused := false
 	step_seconds := f64(dt) / SIMULATED_TIME_PER_SECOND
 	unsimulated_seconds := 0.0
@@ -130,13 +140,17 @@ main :: proc() {
 	for !glfw.WindowShouldClose(window) {
 		glfw.PollEvents()
 
+		// Use ImGui's capture state before NewFrame updates it. A widget can
+		// become active after the capture flag is computed.
+		if imgui.GetIO().WantCaptureKeyboard || imgui.IsAnyItemActive() do key_presses = {}
+
 		// Recreating the simulation reproduces its deterministic initial conditions.
 		if key_presses.reset {
 			rds_gpu.sim_destroy(&sim)
 			sim, sim_created = rds_gpu.sim_create(settings)
 			if !sim_created {
 				fmt.eprintln("Could not recreate the GPU simulation")
-				os.exit(1)
+				return false
 			}
 			paused = true
 			unsimulated_seconds = 0
@@ -157,6 +171,8 @@ main :: proc() {
 			previous_tick = time.tick_now()
 			continue
 		}
+
+		gui_begin_frame()
 
 		// Take fixed steps to keep pace with real time, independently of the frame
 		// rate. Time spent paused is discarded rather than caught up on resume.
@@ -184,6 +200,9 @@ main :: proc() {
 			framebuffer_height,
 		)
 
+		gui_render()
 		glfw.SwapBuffers(window)
 	}
+
+	return true
 }

@@ -33,14 +33,14 @@ export bench_flags := ""
 
 # Build the optimized application without scheduling restrictions (default recipe).
 # Apply affinity and priority when running it.
-run *extra:
+run *extra: _build-imgui
     mkdir -p build
     odin build src/program {{common_flags}} {{release_flags}} -out:build/primordia "$@"
     @renice --priority "$default_nice" -p "$$" >/dev/null && \
         exec taskset -c "$default_cpu" build/primordia
 
 # Run the debug application; optional compiler flags follow the recipe name.
-run-debug *extra:
+run-debug *extra: _build-imgui
     odin run src/program {{common_flags}} {{debug_flags}} "$@"
 
 # Profile the quick benchmark using userspace cycle sampling and DWARF stacks, e.g.
@@ -211,19 +211,45 @@ check:
     odin check benchmarks/rds {{check_flags}} -debug
 
 # Build a persistent release executable.
-build *extra:
+build *extra: _build-imgui
     mkdir -p build
     odin build src/program {{common_flags}} {{release_flags}} -out:build/primordia "$@"
 
 # Build a persistent debug executable for a debugger.
-build-debug *extra:
+build-debug *extra: _build-imgui
     mkdir -p build
     odin build src/program {{common_flags}} {{debug_flags}} -out:build/primordia-debug "$@"
 
 # Build an optimized executable with debug symbols (also enables ODIN_DEBUG).
-build-profile *extra:
+build-profile *extra: _build-imgui
     mkdir -p build
     odin build src/program {{common_flags}} {{profile_flags}} -out:build/primordia-profile "$@"
+
+# Publish the archive only after compilation succeeds, including on concurrent builds.
+[private]
+_build-imgui:
+    #!/bin/sh
+    set -eu
+    native="$PWD/vendor/imgui/native"
+    archive=build/libimgui.a
+    if [ -f "$archive" ]; then
+        changed=$(find justfile "$native" -newer "$archive" -print -quit)
+        [ -n "$changed" ] || exit 0
+    fi
+
+    mkdir -p build
+    staging=$(mktemp -d build/imgui.XXXXXXXX)
+    trap 'rm -rf -- "$staging"' EXIT
+    (
+        cd "$staging"
+        /usr/bin/clang++-22 -std=c++11 -stdlib=libstdc++ -O3 -fPIC \
+            -fno-exceptions -fno-rtti -fno-threadsafe-statics \
+            -DIMGUI_DISABLE_OBSOLETE_FUNCTIONS '-DIMGUI_IMPL_API=extern "C"' -DGLFW_INCLUDE_NONE \
+            -I"$native/imgui" -I"$native/glfw/include" -c \
+            "$native"/imgui/*.cpp "$native"/dcimgui/*.cpp "$native"/imgui/backends/*.cpp
+        /usr/bin/llvm-ar-22 rcs libimgui.a ./*.o
+    )
+    mv -f -- "$staging/libimgui.a" "$archive"
 
 # Format all project source files recursively using the root configuration.
 fmt:
