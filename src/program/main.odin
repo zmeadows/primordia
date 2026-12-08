@@ -2,6 +2,7 @@ package program
 
 import "core:fmt"
 import "core:math"
+import "core:math/rand"
 import "core:os"
 import "core:time"
 
@@ -50,12 +51,10 @@ STARTUP_PRESET :: rds.Pattern_Preset.Kappa_Coral_Maze
 // viewport limits, for when no monitor work area bounds it more tightly.
 MAX_WINDOW_WIDTH :: 16384
 
-// Key presses received since the last frame, in the order the frame applies
-// them: return to configuration, then pause toggle, which configuration
-// ignores, then visualization steps. Key repeats are ignored.
+// Key presses received since the last frame. Key repeats are ignored, and
+// presses of one key within a frame act once.
 Key_Presses :: struct {
-	return_to_configuration: bool,
-	toggle_pause:            bool,
+	space, enter, escape, r: bool,
 	visualization_step:      int, // +1 per Tab, -1 per Shift+Tab
 }
 
@@ -65,13 +64,30 @@ key_callback :: proc "c" (window: glfw.WindowHandle, key, scancode, action, mods
 	presses := (^Key_Presses)(glfw.GetWindowUserPointer(window))
 	switch key {
 	case glfw.KEY_SPACE:
-		presses.toggle_pause = !presses.toggle_pause
+		presses.space = true
+	case glfw.KEY_ENTER, glfw.KEY_KP_ENTER:
+		presses.enter = true
 	case glfw.KEY_ESCAPE:
-		presses.return_to_configuration = true
+		presses.escape = true
+	case glfw.KEY_R:
+		presses.r = true
 	case glfw.KEY_TAB:
 		presses.visualization_step += -1 if mods & glfw.MOD_SHIFT != 0 else 1
 	}
 }
+
+// Statistics shown in the sidebar. The rates cover the latest complete
+// measurement interval, and are measured only when the simulation ran
+// throughout it.
+Runtime_Statistics :: struct {
+	simulated_time:            f64,
+	frames_per_second:         f64,
+	rates_measured:            bool,
+	mcups:                     f64,
+	simulated_time_per_second: f64,
+}
+
+STATISTICS_INTERVAL_SECONDS :: 0.5
 
 // The width giving the simulation viewport the grid's aspect ratio at the window
 // height, bounded by the primary monitor's work area when GLFW reports one.
@@ -135,13 +151,23 @@ run :: proc() -> bool {
 	sim_created := false
 	defer rds_gpu.sim_destroy(&sim)
 	sim_settings: rds.Reaction_Diffusion_Settings
-	sim_evolved := false
 	simulation_error: cstring
 
+	// Steps submitted to the simulation since its creation. Each frame waits
+	// for the previous frame's steps, so all of them have completed when the
+	// sidebar shows the simulated time.
 	dt: f32
+	sim_steps := 0
 	schedule := integration_schedule_create() or_return
 	defer integration_schedule_destroy(&schedule)
 	previous_tick := time.tick_now()
+
+	// The numerical rates count the steps whose completion a frame observed,
+	// at most one frame after it occurred, and the real time between frames.
+	statistics: Runtime_Statistics
+	interval_start := previous_tick
+	interval_frames := 0
+	interval_completed_steps := 0
 
 	for !glfw.WindowShouldClose(window) {
 		free_all(context.temp_allocator)
@@ -157,25 +183,25 @@ run :: proc() -> bool {
 			key_presses = {}
 		}
 
-		if key_presses.return_to_configuration do phase = .Configuring
-		if key_presses.toggle_pause {
-			#partial switch phase {
-			case .Running:
-				phase = .Paused
-			case .Paused:
-				phase = .Running
-			}
+		// Space starts, pauses and resumes. Enter only starts, and only
+		// Escape discards an evolved simulation. The preview exists only if
+		// the settings are valid.
+		switch phase {
+		case .Configuring:
+			if (key_presses.space || key_presses.enter) && sim_created do phase = .Running
+			if key_presses.r do settings.seed = rand.uint64()
+		case .Running:
+			if key_presses.space do phase = .Paused
+			if key_presses.escape do phase = .Configuring
+		case .Paused:
+			if key_presses.space do phase = .Running
+			if key_presses.escape do phase = .Configuring
 		}
 
 		// Floored modulo wraps steps in either direction.
 		visualization = Visualization((int(visualization) + key_presses.visualization_step) %% len(Visualization))
 
 		key_presses = {}
-
-		// Waiting here for the previous frame's integration, before this frame
-		// can change the simulation, also bounds the work left on the GPU after
-		// a pause, a return to configuration or a request to close.
-		integration_batch_complete(&schedule)
 
 		// A minimized window has nothing to show. Sleep until the next event
 		// and pause the simulation rather than spinning.
@@ -187,19 +213,25 @@ run :: proc() -> bool {
 			continue
 		}
 
+		// Waiting here for the previous frame's integration, before this frame
+		// can change the simulation, also bounds the work left on the GPU after
+		// a pause, a return to configuration or a request to close.
+		completed_steps := integration_batch_complete(&schedule)
+
 		gui_begin_frame()
-		gui_sidebar(&preset, &settings, &visualization, &phase, simulation_error)
+		statistics.simulated_time = f64(sim_steps) * f64(dt)
+		gui_sidebar(&preset, &settings, &visualization, &phase, simulation_error, statistics)
 
 		// Bring the simulation in line with this frame's settings and phase
 		// before integrating or drawing it. Replace it when the settings change,
 		// coalescing a frame's edits, and regenerate the initial state on
 		// returning to configuration. An edit committed by clicking Start thus
 		// applies before the simulation runs.
-		if settings != sim_settings || (phase == .Configuring && sim_evolved) {
+		if settings != sim_settings || (phase == .Configuring && sim_steps > 0) {
 			rds_gpu.sim_destroy(&sim)
 			sim, sim_created = rds_gpu.sim_create(settings)
 			sim_settings = settings
-			sim_evolved = false
+			sim_steps = 0
 			simulation_error = nil
 			if sim_created {
 				// Forward Euler with the nine-point stencil is stable for diffusion alone
@@ -226,6 +258,7 @@ run :: proc() -> bool {
 				}
 			}
 		}
+		// Clicking Start can commit an invalid edit in the same frame.
 		if !sim_created do phase = .Configuring
 
 		// Real time is credited only between frames that both run the
@@ -234,12 +267,37 @@ run :: proc() -> bool {
 		now := time.tick_now()
 		frame_seconds := time.duration_seconds(time.tick_diff(previous_tick, now))
 		previous_tick = now
-		if phase == .Running && previous_phase == .Running {
-			if integration_batch_submit(&schedule, &sim, dt, frame_seconds) > 0 do sim_evolved = true
+		started := phase == .Running && previous_phase != .Running
+		if phase == .Running && !started {
+			sim_steps += integration_batch_submit(&schedule, &sim, dt, frame_seconds)
 		} else {
 			schedule.owed_steps = 0
 		}
 		previous_phase = phase
+
+		// A frame ends an interval at the time it measured above. Starting or
+		// resuming begins a new interval, so that intervals ending while
+		// running were spent running.
+		interval_frames += 1
+		if phase == .Running do interval_completed_steps += completed_steps
+		if phase != .Running do statistics.rates_measured = false
+		if started {
+			interval_start = now
+			interval_frames = 0
+			interval_completed_steps = 0
+		}
+		if interval_seconds := time.duration_seconds(time.tick_diff(interval_start, now));
+		   interval_seconds >= STATISTICS_INTERVAL_SECONDS {
+			statistics.frames_per_second = f64(interval_frames) / interval_seconds
+			if phase == .Running {
+				statistics.rates_measured = true
+				statistics.mcups = f64(interval_completed_steps) * f64(sim.N_logical) / interval_seconds / 1e6
+				statistics.simulated_time_per_second = f64(interval_completed_steps) * f64(dt) / interval_seconds
+			}
+			interval_start = now
+			interval_frames = 0
+			interval_completed_steps = 0
+		}
 
 		// ImGui lays out the sidebar in window coordinates, which differ from
 		// framebuffer pixels on scaled outputs. The simulation takes the rest of

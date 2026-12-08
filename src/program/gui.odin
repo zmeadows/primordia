@@ -182,6 +182,7 @@ gui_sidebar :: proc(
 	visualization: ^Visualization,
 	phase: ^Phase,
 	simulation_error: cstring,
+	statistics: Runtime_Statistics,
 ) {
 	// Keyboard navigation would make Tab focus the first field, colliding with
 	// the visualization shortcut. Fields are still edited with the mouse.
@@ -346,11 +347,15 @@ gui_sidebar :: proc(
 		if imgui.Button("Start Simulation", {FILL, button_height}) do phase^ = .Running
 		imgui.PopStyleColor(3)
 		imgui.EndDisabled()
-	case .Running, .Paused:
-		if imgui.Button("Return to Configuration", {FILL, button_height}) do phase^ = .Configuring
-		imgui.TextDisabled(
-			"Running. Space pauses, Esc returns." if phase^ == .Running else "Paused. Space resumes, Esc returns.",
-		)
+		imgui.TextDisabled("Space or Enter starts, R randomizes.")
+	case .Running:
+		if imgui.Button("Pause", {FILL, button_height}) do phase^ = .Paused
+		if imgui.Button("Return to Configuration", {FILL, 0}) do phase^ = .Configuring
+		imgui.TextDisabled("Space pauses, Esc returns.")
+	case .Paused:
+		if imgui.Button("Resume", {FILL, button_height}) do phase^ = .Running
+		if imgui.Button("Return to Configuration", {FILL, 0}) do phase^ = .Configuring
+		imgui.TextDisabled("Space resumes, Esc returns.")
 	}
 
 	section("Visualization")
@@ -364,6 +369,27 @@ gui_sidebar :: proc(
 		imgui.EndCombo()
 	}
 	imgui.TextDisabled("Tab and Shift+Tab cycle.")
+
+	section("Statistics")
+	statistic :: proc(label: cstring, description: cstring, value: cstring) {
+		imgui.TextUnformatted(label)
+		imgui.SetItemTooltip("%s", description)
+		imgui.SameLine(imgui.GetStyle().WindowPadding.x + 4 * imgui.GetFontSize())
+		imgui.TextUnformatted(value)
+	}
+	INACTIVE :: "—"
+	statistic("Time", "Simulated time since the initial state", fmt.ctprintf("%.1f", statistics.simulated_time))
+	rate: cstring = INACTIVE
+	mcups: cstring = INACTIVE
+	if statistics.rates_measured {
+		rate = fmt.ctprintf("%.0f of %.0f per s", statistics.simulated_time_per_second, SIMULATED_TIME_PER_SECOND)
+		mcups = fmt.ctprintf("%.0f", statistics.mcups)
+	}
+	statistic("Rate", "Simulated time per real second, and the target", rate)
+	statistic("MCUPS", "Millions of completed cell updates per real second", mcups)
+	fps: cstring = INACTIVE
+	if statistics.frames_per_second > 0 do fps = fmt.ctprintf("%.0f", statistics.frames_per_second)
+	statistic("FPS", "Frames drawn per real second", fps)
 }
 
 // An FP64 field showing the shortest decimal that parses back to its value.
