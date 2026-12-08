@@ -35,7 +35,7 @@ VISUALIZATION_SOURCES :: [Visualization]string {
 	.Gruvbox_Contours = GRUVBOX_CONTOURS_SOURCE,
 	.Gruvbox_Spectrum = GRUVBOX_SPECTRUM_SOURCE,
 }
-DEFAULT_VISUALIZATION :: Visualization.Ink_Contours
+DEFAULT_VISUALIZATION :: Visualization.Gruvbox_Spectrum
 
 // Simulated time advances by 900 units per second of real time, the pace of
 // the earlier CPU application at 30 steps of 0.5 per 60 Hz frame, when the
