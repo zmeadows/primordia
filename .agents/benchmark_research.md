@@ -205,6 +205,11 @@ checkpoint, without order checks or extrapolation (`references.odin`).
 
 ## Euler accuracy at full resolution (2026-12)
 
+Measured with the original stencil arithmetic. The opposite-pair arithmetic
+(`optimization_research.md`, Euler arithmetic) selects the same timesteps
+everywhere and cuts the selected worst errors 2x at s = 8 and 2.6x at s = 16;
+the small-dt growth below is unchanged.
+
 `just bench-accuracy rds` (`accuracy.odin`) on the frozen states against the
 stored references, with exact checkpoint schedules: candidates 1.1875/s^2
 (95% of the 1.25/s^2 diffusion bound) down to 2^-6/s^2. Worst over
@@ -361,8 +366,10 @@ rates 1.5-2.5% above a repeat on the idle desktop.
 
 - Cross-driver or cross-GPU reproducibility of the developed state and of FP32
   errors is untested.
-- The FP32 accumulation mechanism (update stagnation against A ~ 1, stencil
-  cancellation, rounding bias) was not isolated.
+- Resolved (2026-12, `optimization_research.md`, Euler arithmetic): the
+  growth of FP32 error as dt falls is round-to-nearest storage bias, not
+  stencil cancellation; unbiased stochastic rounding removed it in temporary
+  experiments.
 - Nonlinear stability of Euler at dt s^2 > 1 was tested only on developed
   fields to T <= 64 (T = 16 at s = 1), and the application timestep only on
   the presets above to t = 10^4.

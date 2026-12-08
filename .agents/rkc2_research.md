@@ -831,7 +831,9 @@ pairwise, keeping the same two weights and offset ordering.
 Neighbor-minus-center subtraction is exact for nearby same-sign
 samples within a factor of two in IEEE arithmetic. Each group uses
 three more add/subtract operations per species than the shader's
-written grouping. As an intermediate option, two pairs each summed
+written grouping. Adjacent pairs are not reflection-symmetric in FP32;
+Euler later adopted opposite pairs (`optimization_research.md`, Euler
+arithmetic). As an intermediate option, two pairs each summed
 before subtracting $2C$ still incur rounding before cancellation.
 
 The table gives single RHS error on the full frozen fields at $t=0$,
