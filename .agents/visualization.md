@@ -42,3 +42,26 @@
 - Without vsync, such a harness runs many frames per simulation step, so
   lifecycle checks should wait for state, such as an evolved simulation, rather
   than for a frame count.
+
+## Interactive integration scheduling (RX 6900 XT, Mesa 25.0.7, 2026-12)
+
+Measured in a hidden context with a 60 Hz swap emulated by sleeping, so
+compositor effects are excluded.
+
+- Submission time says nothing about GPU time. The former scheduler's
+  per-frame demand at 1440x1440, s = 7 (4,500 Euler steps for its 0.1 s frame
+  credit) took 3.3 ms to submit and 124.5 ms to complete.
+- At `INTEGRATION_SHARE` 0.5, every acceptance workload, from 256x256 to
+  4096x4096, held 60 FPS with p99 frames of 16.7 ms and batches of at most
+  9 ms. 1440x1440, s = 7 measured about 45 us per step: 230 simulated time
+  per second and 24,000 MCUPS. The benchmark's full-load rate implies about
+  29 us; the GPU probably clocks lower at half duty (clocks not measured).
+- Very small timesteps on small grids (256x256, s = 20; 64x64, s = 30) are
+  bound by CPU submission at 1.5-2 us per step, which is why the step cost is
+  the larger of a batch's GPU and submission times. Single submissions
+  occasionally took 15 ms.
+- In the scripted interface harness, `imgui_glfw.KeyCallback` delivers
+  synthetic keys to both ImGui and the application's chained callback.
+  Characters queued with `AddInputCharactersUTF8` did not replace the
+  20-digit seed field's text, though they did in the width and f fields
+  (unexplained).
