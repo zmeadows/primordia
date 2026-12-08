@@ -52,8 +52,9 @@ vec2 laplacian(sampler2D field, ivec2 cell, ivec2 size, vec2 center)
     precise vec2 ne = texelFetch(field, ivec2(high.x, low.y), 0).rg - center;
     precise vec2 sw = texelFetch(field, ivec2(low.x, high.y), 0).rg - center;
     precise vec2 se = texelFetch(field, high, 0).rg - center;
-    precise vec2 axial = (n + w) + (e + s);
-    precise vec2 diagonal = (nw + ne) + (sw + se);
+    // Reflections and quarter turns only swap operands of these precise sums.
+    precise vec2 axial = (n + s) + (w + e);
+    precise vec2 diagonal = (nw + se) + (ne + sw);
     precise vec2 result = 0.2 * axial + 0.05 * diagonal;
     return result;
 }
