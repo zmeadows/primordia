@@ -45,3 +45,34 @@
 
 # QUESTIONS
 * what are Turing patterns?
+
+
+
+
+# ORGANIZATIONAL SET POINT (Dec. 12th, 2026)
+
+```
+Milestone	Status	Remaining work
+A — Fidelity research configurations	Mostly complete	Visually validate the 18 implemented pattern presets and establish phenomenon-specific measurements.
+B — Work–precision analysis	Pending	Compare actual achieved accuracy against computational cost for Euler, fixed RKC2 and adaptive RKC2. Identify optimal operating points and FP32 accuracy floors.
+C — Long-term mathematical fidelity	Partially complete	Symmetry and rounding behavior have been investigated. Periodicity, propagation, replication, phase drift and other phenomenon-specific properties remain.
+D — Alternative integration methods	Pending	Determine whether RK4, ROCK4 or exponential integration would address demonstrated deficiencies.
+E — Spatial discretization fidelity	Pending	Investigate spatial convergence, directional anisotropy and resolution-dependent dynamics.
+F — Application integration	Partially complete	Interactive configuration and scheduling are implemented. Adjustable simulation speed, numerical quality controls, RKC2 integration and offline video production remain.
+```
+
+```
+Feature	Priority
+Exceptional artistic shaders	Very high
+Offline video rendering	Very high
+Ultra-high-resolution image export	Very high
+Parameter keyframing and choreography	Very high
+Reproducible simulation states	High
+Automated parameter-space exploration	High
+Batch rendering	High
+Seamless animation generation	High
+Additional simulation families	High
+WebGPU migration	Optional
+Cross-platform support	Low
+Public browser simulations	Deferred
+```
