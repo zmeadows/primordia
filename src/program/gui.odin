@@ -63,6 +63,7 @@ VISUALIZATION_NAMES := [Visualization]cstring {
 	.Grayscale        = "Grayscale",
 	.Ink_Contours     = "Ink Contours",
 	.Gruvbox_Contours = "Gruvbox Contours",
+	.Gruvbox_Spectrum = "Gruvbox Spectrum",
 }
 
 // The interface follows the gruvbox dark palette, like the logo.

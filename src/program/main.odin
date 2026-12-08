@@ -20,17 +20,20 @@ GRID_VERTEX_SOURCE :: #load("shaders/grid.vert", string)
 GRAYSCALE_SOURCE :: #load("shaders/grayscale.frag", string)
 INK_CONTOURS_SOURCE :: #load("shaders/ink_contours.frag", string)
 GRUVBOX_CONTOURS_SOURCE :: #load("shaders/gruvbox_contours.frag", string)
+GRUVBOX_SPECTRUM_SOURCE :: #load("shaders/gruvbox_spectrum.frag", string)
 
 // Tab and Shift+Tab cycle through the visualizations in declaration order.
 Visualization :: enum {
 	Grayscale,
 	Ink_Contours,
 	Gruvbox_Contours,
+	Gruvbox_Spectrum,
 }
 VISUALIZATION_SOURCES :: [Visualization]string {
 	.Grayscale        = GRAYSCALE_SOURCE,
 	.Ink_Contours     = INK_CONTOURS_SOURCE,
 	.Gruvbox_Contours = GRUVBOX_CONTOURS_SOURCE,
+	.Gruvbox_Spectrum = GRUVBOX_SPECTRUM_SOURCE,
 }
 DEFAULT_VISUALIZATION :: Visualization.Ink_Contours
 
