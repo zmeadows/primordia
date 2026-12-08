@@ -31,16 +31,9 @@ VISUALIZATION_SOURCES :: [Visualization]string {
 DEFAULT_VISUALIZATION :: Visualization.Ink_Contours
 
 // Simulated time advances by 900 units per second of real time, the pace of
-// the earlier CPU application at 30 steps of 0.5 per 60 Hz frame. Smaller
-// timesteps take proportionally more steps. When the GPU cannot keep up, the
-// frame limit below slows the simulation rather than letting work accumulate.
+// the earlier CPU application at 30 steps of 0.5 per 60 Hz frame, when the
+// integration schedule allows. Smaller timesteps take proportionally more steps.
 SIMULATED_TIME_PER_SECOND :: 900.0
-
-// The most real time credited to the simulation in one frame. Time lost to
-// longer stalls is skipped rather than caught up with a burst of steps. On
-// Wayland, a hidden window is not reported as minimized; SwapBuffers blocks
-// until it is shown again, which ends in such a stall.
-MAX_FRAME_SECONDS :: 0.1
 
 // Configuration edits the settings of an unevolved simulation, shown as a
 // preview. Starting integrates that simulation, and returning to configuration
@@ -105,8 +98,6 @@ run :: proc() -> bool {
 	if window == nil do return false
 	defer graphics.context_destroy(window)
 
-	// Presenting at the display rate also limits how far submitted
-	// integration steps can run ahead of the GPU.
 	glfw.SwapInterval(1)
 	fmt.printfln("OpenGL %s; %s", gl.GetString(gl.VERSION), gl.GetString(gl.RENDERER))
 
@@ -148,8 +139,8 @@ run :: proc() -> bool {
 	simulation_error: cstring
 
 	dt: f32
-	step_seconds := 0.0
-	unsimulated_seconds := 0.0
+	schedule := integration_schedule_create() or_return
+	defer integration_schedule_destroy(&schedule)
 	previous_tick := time.tick_now()
 
 	for !glfw.WindowShouldClose(window) {
@@ -180,6 +171,11 @@ run :: proc() -> bool {
 		visualization = Visualization((int(visualization) + key_presses.visualization_step) %% len(Visualization))
 
 		key_presses = {}
+
+		// Waiting here for the previous frame's integration, before this frame
+		// can change the simulation, also bounds the work left on the GPU after
+		// a pause, a return to configuration or a request to close.
+		integration_batch_complete(&schedule)
 
 		// A minimized window has nothing to show. Sleep until the next event
 		// and pause the simulation rather than spinning.
@@ -215,7 +211,7 @@ run :: proc() -> bool {
 				// diffusion. It was tested on the presets and guarantees neither nonlinear
 				// stability nor accuracy.
 				dt = 1 / (1 + max(sim.D_A, sim.D_B))
-				step_seconds = f64(dt) / SIMULATED_TIME_PER_SECOND
+				schedule.step_seconds = 0 // A new grid has a new cost.
 			} else {
 				simulation_error = explain_simulation_failure(settings)
 			}
@@ -232,22 +228,16 @@ run :: proc() -> bool {
 		}
 		if !sim_created do phase = .Configuring
 
-		// Take fixed steps to keep pace with real time, independently of the
-		// frame rate. Real time is credited only between frames that both run
-		// the simulation, so time spent configuring, paused or creating the
+		// Real time is credited only between frames that both run the
+		// simulation, so time spent configuring, paused or creating the
 		// simulation is never owed. Starting or resuming sets the origin here.
 		now := time.tick_now()
 		frame_seconds := time.duration_seconds(time.tick_diff(previous_tick, now))
 		previous_tick = now
 		if phase == .Running && previous_phase == .Running {
-			unsimulated_seconds += min(frame_seconds, MAX_FRAME_SECONDS)
-			for unsimulated_seconds >= step_seconds {
-				rds_gpu.sim_integrate_euler(&sim, dt)
-				unsimulated_seconds -= step_seconds
-				sim_evolved = true
-			}
+			if integration_batch_submit(&schedule, &sim, dt, frame_seconds) > 0 do sim_evolved = true
 		} else {
-			unsimulated_seconds = 0
+			schedule.owed_steps = 0
 		}
 		previous_phase = phase
 
