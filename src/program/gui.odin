@@ -60,8 +60,9 @@ PATTERN_PRESET_NAMES := [rds.Pattern_Preset]cstring {
 
 @(rodata)
 VISUALIZATION_NAMES := [Visualization]cstring {
-	.Grayscale    = "Grayscale",
-	.Ink_Contours = "Ink Contours",
+	.Grayscale        = "Grayscale",
+	.Ink_Contours     = "Ink Contours",
+	.Gruvbox_Contours = "Gruvbox Contours",
 }
 
 // The interface follows the gruvbox dark palette, like the logo.
