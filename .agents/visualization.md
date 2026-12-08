@@ -24,3 +24,21 @@
   until it is shown again.
 - GLFW's libdecor plugin prints `Gtk-WARNING ... gtk_disable_setlocale()` on
   Wayland, including in the hidden-context tests. It is harmless.
+
+## Interface validation without a display (Dear ImGui 1.93, 2026-12)
+
+- A scripted copy of the application can run with a hidden window and no
+  compositor: queue input with `ImGuiIO_AddMousePosEvent`,
+  `AddMouseButtonEvent`, `AddInputCharactersUTF8` and `AddKeyEvent` before
+  `NewFrame`, a few frames apart because ImGui trickles queued events, and
+  locate widgets with `GetItemRectMin/Max`. The GLFW backend leaves the mouse
+  alone in an unfocused window. Move the mouse away before capturing, since
+  tooltips extend over the simulation.
+- A hidden Wayland window that never swaps keeps its first back buffer size
+  after `SetWindowSize`, so reads beyond it are invalid. Render into an FBO of
+  the framebuffer size instead. Sizing it to twice the window and setting
+  `io.DisplayFramebufferScale` to 2 after the GLFW backend's `NewFrame`
+  emulates a HiDPI output, including font rasterization.
+- Without vsync, such a harness runs many frames per simulation step, so
+  lifecycle checks should wait for state, such as an evolved simulation, rather
+  than for a frame count.
