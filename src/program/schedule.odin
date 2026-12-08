@@ -85,9 +85,10 @@ integration_batch_submit :: proc(
 	}
 
 	// Demand beyond one batch, as after a stall, is discarded rather than
-	// caught up later. Only the fraction of a step carries over.
+	// caught up later. Only the fraction of a step carries over. The demand is
+	// capped before conversion, which is undefined beyond the range of int.
 	schedule.owed_steps += steps_per_second * frame_seconds
-	steps = min(int(schedule.owed_steps), max_steps)
+	steps = int(min(schedule.owed_steps, f64(max_steps)))
 	schedule.owed_steps -= math.floor(schedule.owed_steps)
 	if steps == 0 do return 0
 
