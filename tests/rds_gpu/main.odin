@@ -197,8 +197,8 @@ compare_cpu_and_gpu :: proc(t: ^testing.T, settings: rds.Reaction_Diffusion_Sett
 @(test)
 cpu_vs_gpu_coral_single_square :: proc(t: ^testing.T) {
 	settings := rds.Reaction_Diffusion_Settings {
-		diffusion = rds.Diffusion_Explicit{r = 2.0, s = 1.0},
-		fk = rds.Feed_Kill_Rate_Explicit{f = 0.0545, k = 0.0620},
+		diffusion = {r = 2.0, s = 1.0},
+		fk = {f = 0.0545, k = 0.0620},
 		dims = .Square_256,
 		init = rds.make_square_apply_fn(1 / 15.),
 	}
@@ -208,10 +208,10 @@ cpu_vs_gpu_coral_single_square :: proc(t: ^testing.T) {
 @(test)
 cpu_vs_gpu_reaction_only :: proc(t: ^testing.T) {
 	settings :: rds.Reaction_Diffusion_Settings {
-		diffusion = rds.Diffusion_Explicit{r = 1.0, s = 0.0},
-		fk = rds.Feed_Kill_Rate_Explicit{f = 0.0180, k = 0.0510},
+		diffusion = {r = 1.0, s = 0.0},
+		fk = {f = 0.0180, k = 0.0510},
 		dims = .Square_256,
-		init = rds.init_random_uniform_seeded,
+		init = init_random_uniform_seeded,
 	}
 	compare_cpu_and_gpu(t, settings, #procedure)
 }
@@ -220,10 +220,10 @@ cpu_vs_gpu_reaction_only :: proc(t: ^testing.T) {
 @(test)
 cpu_vs_gpu_periodic_boundaries :: proc(t: ^testing.T) {
 	settings :: rds.Reaction_Diffusion_Settings {
-		diffusion = rds.Diffusion_Explicit{r = 1.0, s = 1.0},
-		fk = rds.Feed_Kill_Rate_Explicit{f = 0, k = 0},
+		diffusion = {r = 1.0, s = 1.0},
+		fk = {f = 0, k = 0},
 		dims = [2]int{385, 217},
-		init = rds.init_boundary_seeds,
+		init = init_boundary_seeds,
 	}
 	compare_cpu_and_gpu(t, settings, #procedure)
 }
@@ -231,10 +231,10 @@ cpu_vs_gpu_periodic_boundaries :: proc(t: ^testing.T) {
 @(test)
 cpu_vs_gpu_dense_gradients :: proc(t: ^testing.T) {
 	settings :: rds.Reaction_Diffusion_Settings {
-		diffusion = rds.Diffusion_Explicit{r = 0.5, s = 0.5},
-		fk = rds.Feed_Kill_Rate_Explicit{f = 0.0580, k = 0.0650},
+		diffusion = {r = 0.5, s = 0.5},
+		fk = {f = 0.0580, k = 0.0650},
 		dims = .Square_384,
-		init = rds.init_random_uniform_seeded,
+		init = init_random_uniform_seeded,
 	}
 	compare_cpu_and_gpu(t, settings, #procedure)
 }
@@ -242,10 +242,10 @@ cpu_vs_gpu_dense_gradients :: proc(t: ^testing.T) {
 @(test)
 cpu_vs_gpu_high_frequency :: proc(t: ^testing.T) {
 	settings :: rds.Reaction_Diffusion_Settings {
-		diffusion = rds.Diffusion_Explicit{r = 2.0, s = 1.0},
-		fk = rds.Feed_Kill_Rate_Explicit{f = 0, k = 0},
+		diffusion = {r = 2.0, s = 1.0},
+		fk = {f = 0, k = 0},
 		dims = .Square_256,
-		init = rds.init_checkerboard,
+		init = init_checkerboard,
 	}
 	compare_cpu_and_gpu(t, settings, #procedure)
 }
@@ -253,10 +253,10 @@ cpu_vs_gpu_high_frequency :: proc(t: ^testing.T) {
 @(test)
 cpu_vs_gpu_sparse_perturbations :: proc(t: ^testing.T) {
 	settings :: rds.Reaction_Diffusion_Settings {
-		diffusion = rds.Diffusion_Explicit{r = 2.0, s = 0.5},
-		fk = rds.Feed_Kill_Rate_Explicit{f = 0.0300, k = 0.0620},
+		diffusion = {r = 2.0, s = 0.5},
+		fk = {f = 0.0300, k = 0.0620},
 		dims = .Landscape_384,
-		init = rds.init_random_sparse_seeded,
+		init = init_random_sparse_seeded,
 	}
 	compare_cpu_and_gpu(t, settings, #procedure)
 }
@@ -264,10 +264,10 @@ cpu_vs_gpu_sparse_perturbations :: proc(t: ^testing.T) {
 @(test)
 cpu_vs_gpu_random_discontinuities :: proc(t: ^testing.T) {
 	settings :: rds.Reaction_Diffusion_Settings {
-		diffusion = rds.Diffusion_Explicit{r = 3.0, s = 1.0},
-		fk = rds.Feed_Kill_Rate_Explicit{f = 0.0367, k = 0.0649},
+		diffusion = {r = 3.0, s = 1.0},
+		fk = {f = 0.0367, k = 0.0649},
 		dims = .Square_256,
-		init = rds.init_random_binary_seeded,
+		init = init_random_binary_seeded,
 	}
 	compare_cpu_and_gpu(t, settings, #procedure)
 }

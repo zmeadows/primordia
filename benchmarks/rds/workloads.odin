@@ -63,8 +63,8 @@ workload_gpu_sim_create :: proc(
 	name := workload_name(workload)
 
 	settings := rds.Reaction_Diffusion_Settings {
-		diffusion = rds.Diffusion_Explicit{r = DIFFUSION_RATIO, s = f64(workload.s)},
-		fk = rds.Feed_Kill_Rate_Explicit{f = f64(FEED_RATE), k = f64(KILL_RATE)},
+		diffusion = {r = DIFFUSION_RATIO, s = f64(workload.s)},
+		fk = {f = f64(FEED_RATE), k = f64(KILL_RATE)},
 		dims = [2]int{workload.width, workload.height},
 		// Initializers cannot receive the spatial scale.
 		init = proc(w, h: int, A, B: []f64) {

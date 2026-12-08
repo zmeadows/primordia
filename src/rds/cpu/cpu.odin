@@ -89,9 +89,7 @@ sim_create :: proc(settings: rds.Reaction_Diffusion_Settings) -> Reaction_Diffus
 
 	D_A, D_B := rds.extract_diffusion_params(settings.diffusion)
 
-	rates := rds.extract_feed_kill_rates(settings.fk)
-	F := rates[0]
-	K := rates[1]
+	F, K := rds.extract_feed_kill_rates(settings.fk)
 
 	sim := Reaction_Diffusion_Sim {
 		A               = alloc_f64_array(N_physical),

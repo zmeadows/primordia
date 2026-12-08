@@ -63,15 +63,15 @@ sim_create :: proc(
 	}
 
 	D_A, D_B := rds.extract_diffusion_params(settings.diffusion)
-	rates := rds.extract_feed_kill_rates(settings.fk)
+	F, K := rds.extract_feed_kill_rates(settings.fk)
 	sim := Reaction_Diffusion_Sim {
 		width_logical  = W,
 		height_logical = H,
 		N_logical      = N,
 		D_A            = f32(D_A),
 		D_B            = f32(D_B),
-		f              = f32(rates[0]),
-		k              = f32(rates[1]),
+		f              = f32(F),
+		k              = f32(K),
 	}
 
 	A, a_err := non_zero_make([]f64, N)

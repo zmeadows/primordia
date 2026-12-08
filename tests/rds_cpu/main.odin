@@ -25,8 +25,8 @@ homogeneous_trivial :: proc(t: ^testing.T) {
 	EXPECTED_B :: f64(0)
 
 	settings := rds.Reaction_Diffusion_Settings {
-		diffusion = rds.Diffusion_Explicit{r = 2.0, s = 1.0},
-		fk = rds.Feed_Kill_Rate_Explicit{f = 0.0545, k = 0.0620},
+		diffusion = {r = 2.0, s = 1.0},
+		fk = {f = 0.0545, k = 0.0620},
 		dims = [2]int{32, 32},
 		init = proc(w, h: int, A, B: []f64) {
 			slice.fill(A, 1.)
@@ -103,8 +103,8 @@ homogeneous_nontrivial :: proc(t: ^testing.T) {
 	EXPECTED_B :: f64(0.125)
 
 	settings := rds.Reaction_Diffusion_Settings {
-		diffusion = rds.Diffusion_Explicit{r = 2.0, s = 1.0},
-		fk = rds.Feed_Kill_Rate_Explicit{f = 0.015625, k = 0.046875},
+		diffusion = {r = 2.0, s = 1.0},
+		fk = {f = 0.015625, k = 0.046875},
 		dims = [2]int{65, 49},
 		init = proc(w, h: int, A, B: []f64) {
 			slice.fill(A, EXPECTED_A)
@@ -182,8 +182,8 @@ homogeneous_exponential_relaxation :: proc(t: ^testing.T) {
 	F :: 0.0545
 
 	settings := rds.Reaction_Diffusion_Settings {
-		diffusion = rds.Diffusion_Explicit{r = 2.0, s = 1.0},
-		fk = rds.Feed_Kill_Rate_Explicit{f = F, k = 0.0620},
+		diffusion = {r = 2.0, s = 1.0},
+		fk = {f = F, k = 0.0620},
 		dims = [2]int{31, 23},
 		init = proc(w, h: int, A, B: []f64) {
 			slice.fill(A, A0)
@@ -277,8 +277,8 @@ rk4_homogeneous_nonlinear_reaction :: proc(t: ^testing.T) {
 	C :: A0 + B0
 
 	settings := rds.Reaction_Diffusion_Settings {
-		diffusion = rds.Diffusion_Explicit{r = 2.0, s = 1.0},
-		fk = rds.Feed_Kill_Rate_Explicit{f = 0, k = 0},
+		diffusion = {r = 2.0, s = 1.0},
+		fk = {f = 0, k = 0},
 		dims = [2]int{31, 23},
 		init = proc(w, h: int, A, B: []f64) {
 			slice.fill(A, A0)
@@ -391,8 +391,8 @@ sinusoidal_diffusion :: proc(t: ^testing.T) {
 	D_A :: 1.0
 
 	settings := rds.Reaction_Diffusion_Settings {
-		diffusion = rds.Diffusion_Explicit{r = 2.0, s = 1.0},
-		fk = rds.Feed_Kill_Rate_Explicit{f = 0, k = 0},
+		diffusion = {r = 2.0, s = 1.0},
+		fk = {f = 0, k = 0},
 		dims = DIMS,
 		init = proc(w, h: int, A, B: []f64) {
 			qx := 2.0 * math.PI * f64(M) / f64(w)
@@ -519,7 +519,7 @@ rk4_sinusoidal_diffusion :: proc(t: ^testing.T) {
 	M :: 10
 	N :: 7
 
-	// Diffusion_Explicit gives D_A = s^2 and D_B = s^2 / r.
+	// Diffusion parameters give D_A = s^2 and D_B = s^2 / r.
 	D_A :: 1.0
 	D_B :: 0.5
 
@@ -529,8 +529,8 @@ rk4_sinusoidal_diffusion :: proc(t: ^testing.T) {
 	}
 
 	settings := rds.Reaction_Diffusion_Settings {
-		diffusion = rds.Diffusion_Explicit{r = 2.0, s = 1.0},
-		fk = rds.Feed_Kill_Rate_Explicit{f = 0, k = 0},
+		diffusion = {r = 2.0, s = 1.0},
+		fk = {f = 0, k = 0},
 		dims = [2]int{W, H},
 		init = proc(w, h: int, A, B: []f64) {
 			slice.fill(A, 0.)
@@ -682,8 +682,8 @@ b_diffusion_corner_impulse :: proc(t: ^testing.T) {
 	H :: 11
 
 	settings := rds.Reaction_Diffusion_Settings {
-		diffusion = rds.Diffusion_Explicit{r = 2.0, s = 1.0},
-		fk = rds.Feed_Kill_Rate_Explicit{f = 0, k = 0},
+		diffusion = {r = 2.0, s = 1.0},
+		fk = {f = 0, k = 0},
 		dims = [2]int{W, H},
 		init = proc(w, h: int, A, B: []f64) {
 			slice.fill(A, 0.)
@@ -801,8 +801,8 @@ conservation_of_concentration :: proc(t: ^testing.T) {
 	}
 
 	settings := rds.Reaction_Diffusion_Settings {
-		diffusion = rds.Diffusion_Explicit{r = 2.0, s = 1.0},
-		fk = rds.Feed_Kill_Rate_Explicit{f = 0, k = 0},
+		diffusion = {r = 2.0, s = 1.0},
+		fk = {f = 0, k = 0},
 		dims = [2]int{127, 93},
 		init = proc(w, h: int, A, B: []f64) {
 			state := rand.create(u64(SEED))
@@ -892,8 +892,8 @@ rk4_nonlinear_convergence :: proc(t: ^testing.T) {
 
 	// Spatially varying fields in both species exercise the coupled nonlinear reaction together with diffusion.
 	settings := rds.Reaction_Diffusion_Settings {
-		diffusion = rds.Diffusion_Explicit{r = 2.0, s = 1.0},
-		fk = rds.Feed_Kill_Rate_Explicit{f = 0.0545, k = 0.0620},
+		diffusion = {r = 2.0, s = 1.0},
+		fk = {f = 0.0545, k = 0.0620},
 		dims = [2]int{W, H},
 		init = proc(w, h: int, A, B: []f64) {
 			for i in 0 ..< w * h {

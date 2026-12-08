@@ -64,7 +64,13 @@ key_callback :: proc "c" (window: glfw.WindowHandle, key, scancode, action, mods
 }
 
 main :: proc() {
-	settings := rds.REACTION_DIFFUSION_SETTINGS_DEFAULT
+	// TODO[@zmeadows][P1]: add more interesting configurations...
+	settings := rds.Reaction_Diffusion_Settings {
+		diffusion = {r = 2.0, s = 1.0},
+		fk = {f = 0.0545, k = 0.0620},
+		init = rds.make_square_apply_fn(1 / 2.),
+		dims = .Square_256,
+	}
 	window_size := cmn.suggested_window_resolution(settings.dims)
 
 	window := graphics.context_create(visible = true, width = window_size[0], height = window_size[1])
