@@ -135,6 +135,7 @@ run :: proc() -> bool {
 	preset := STARTUP_PRESET
 	settings := preset_settings(preset)
 	phase := Phase.Configuring
+	previous_phase := phase
 
 	// The simulation, if any, was created from sim_settings. It is zero, with
 	// an error to report, when creation failed. The zero settings never match
@@ -190,9 +191,14 @@ run :: proc() -> bool {
 			continue
 		}
 
-		// Replace the simulation when the settings change, and regenerate the
-		// initial state on returning to configuration. Sidebar edits take
-		// effect here on the next frame, coalescing a frame's edits.
+		gui_begin_frame()
+		gui_sidebar(&preset, &settings, &visualization, &phase, simulation_error)
+
+		// Bring the simulation in line with this frame's settings and phase
+		// before integrating or drawing it. Replace it when the settings change,
+		// coalescing a frame's edits, and regenerate the initial state on
+		// returning to configuration. An edit committed by clicking Start thus
+		// applies before the simulation runs.
 		if settings != sim_settings || (phase == .Configuring && sim_evolved) {
 			rds_gpu.sim_destroy(&sim)
 			sim, sim_created = rds_gpu.sim_create(settings)
@@ -211,7 +217,6 @@ run :: proc() -> bool {
 				dt = 1 / (1 + max(sim.D_A, sim.D_B))
 				step_seconds = f64(dt) / SIMULATED_TIME_PER_SECOND
 			} else {
-				phase = .Configuring
 				simulation_error = explain_simulation_failure(settings)
 			}
 
@@ -224,19 +229,18 @@ run :: proc() -> bool {
 					requested_window_width = width
 				}
 			}
-
-			// Creation time is not owed to the simulation.
-			previous_tick = time.tick_now()
 		}
+		if !sim_created do phase = .Configuring
 
-		gui_begin_frame()
-		gui_sidebar(&preset, &settings, &visualization, &phase, simulation_error)
-
-		// Take fixed steps to keep pace with real time, independently of the frame
-		// rate. Time spent configuring or paused is discarded rather than caught up.
+		// Take fixed steps to keep pace with real time, independently of the
+		// frame rate. Real time is credited only between frames that both run
+		// the simulation, so time spent configuring, paused or creating the
+		// simulation is never owed. Starting or resuming sets the origin here.
 		now := time.tick_now()
-		if phase == .Running {
-			unsimulated_seconds += min(time.duration_seconds(time.tick_diff(previous_tick, now)), MAX_FRAME_SECONDS)
+		frame_seconds := time.duration_seconds(time.tick_diff(previous_tick, now))
+		previous_tick = now
+		if phase == .Running && previous_phase == .Running {
+			unsimulated_seconds += min(frame_seconds, MAX_FRAME_SECONDS)
 			for unsimulated_seconds >= step_seconds {
 				rds_gpu.sim_integrate_euler(&sim, dt)
 				unsimulated_seconds -= step_seconds
@@ -245,7 +249,7 @@ run :: proc() -> bool {
 		} else {
 			unsimulated_seconds = 0
 		}
-		previous_tick = now
+		previous_phase = phase
 
 		// ImGui lays out the sidebar in window coordinates, which differ from
 		// framebuffer pixels on scaled outputs. The simulation takes the rest of
