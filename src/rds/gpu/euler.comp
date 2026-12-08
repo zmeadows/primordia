@@ -41,11 +41,16 @@ void main()
     vec2 southwest = textureLodOffset(current, s, 0.0, ivec2(-1, 1)).rg;
     vec2 southeast = textureLodOffset(current, s, 0.0, ivec2(1, 1)).rg;
 
-    // Nine-point Mehrstellen stencil. The differences vanish exactly on
-    // homogeneous fields, so a uniform state has a zero Laplacian.
-    vec2 four_C = 4.0 * center;
-    vec2 axial = north + west + east + south - four_C;
-    vec2 diagonal = northwest + northeast + southwest + southeast - four_C;
+    // Nine-point Mehrstellen stencil: -1 at the center, 0.2 axially and 0.05
+    // diagonally. Subtracting the center from each neighbor before summing
+    // keeps the small differences of smooth fields, which concentration-sized
+    // sums would round away, and gives an exact zero on homogeneous fields.
+    // In this opposite-pair grouping each reflection or quarter turn of the
+    // stencil only swaps the operands of commutative additions, so symmetric
+    // fields stay exactly symmetric; precise keeps the grouping. See
+    // .agents/optimization_research.md.
+    precise vec2 axial = ((north - center) + (south - center)) + ((west - center) + (east - center));
+    precise vec2 diagonal = ((northwest - center) + (southeast - center)) + ((northeast - center) + (southwest - center));
     vec2 L = 0.2 * axial + 0.05 * diagonal;
 
     float A = center.x;
