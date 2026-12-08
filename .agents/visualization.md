@@ -2,6 +2,8 @@
 
 ## Window validation (sway 1.10, GLFW 3.4, Mesa 25.0.7, 2026-12)
 
+Obtain approval before launching or terminating a compositor (see `AGENTS.md`).
+
 - A nested headless sway is an isolated Wayland display that still renders on
   the physical GPU, with any output scale for HiDPI checks and no focus theft
   from the desktop: `WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway -c
@@ -10,12 +12,12 @@
   `swaymsg '[title="Primordia"] resize set W H'`, and capture with `grim` on
   its `WAYLAND_DISPLAY`. With `xwayland enable`, setting `DISPLAY` and
   unsetting `WAYLAND_DISPLAY` exercises GLFW's X11 path.
-- Isolate it from the desktop session. A nested sway inherits the session's
-  `SWAYSOCK`, `I3SOCK`, `WAYLAND_DISPLAY` and `DISPLAY`; start it with them
-  unset, and give clients and `swaymsg` only the socket and display that
-  instance reports. Stop it by killing its own PID, never with `swaymsg exit`:
-  in 2026-12 an exit sent to a socket guessed with `ls -t` ended the real
-  session.
+- A nested sway inherits the session's
+  `SWAYSOCK`, `I3SOCK`, `WAYLAND_DISPLAY` and `DISPLAY`. Unset them for
+  startup and pass only the nested instance's reported socket and display
+  to clients and `swaymsg`. Terminate only the verified nested PID. In
+  December 2026, `swaymsg exit` to a socket picked by `ls -t` ended the
+  real session.
 - Reading the back buffer with `glReadPixels` before swapping checks layout
   and color exactly. The grayscale trivial state (A = 1, B = 0) is uniform
   black, which is hard to tell from the dark letterbox, so layout checks need
@@ -26,10 +28,10 @@
 - GLFW's libdecor plugin prints `Gtk-WARNING ... gtk_disable_setlocale()` on
   Wayland, including in the hidden-context tests. It is harmless.
 
-## Interface validation without a display (Dear ImGui 1.93, 2026-12)
+## Hidden-window interface validation (Dear ImGui 1.93, 2026-12)
 
 - A scripted copy of the application can run with a hidden window and no
-  compositor: queue input with `ImGuiIO_AddMousePosEvent`,
+  separate compositor. Queue input with `ImGuiIO_AddMousePosEvent`,
   `AddMouseButtonEvent`, `AddInputCharactersUTF8` and `AddKeyEvent` before
   `NewFrame`, a few frames apart because ImGui trickles queued events, and
   locate widgets with `GetItemRectMin/Max`. The GLFW backend leaves the mouse
@@ -41,28 +43,49 @@
   `io.DisplayFramebufferScale` to 2 after the GLFW backend's `NewFrame`
   emulates a HiDPI output, including font rasterization.
 - Without vsync, such a harness runs many frames per simulation step, so
-  lifecycle checks should wait for state, such as an evolved simulation, rather
-  than for a frame count.
+  use an observable state such as an evolved simulation for lifecycle checks.
+- `imgui_glfw.KeyCallback` delivers synthetic keys to both ImGui and the
+  application's chained callback. `AddInputCharactersUTF8` replaced width
+  and f text but failed to replace the 20-digit seed text in this harness.
+  The cause was unresolved.
 
-## Interactive integration scheduling (RX 6900 XT, Mesa 25.0.7, 2026-12)
+## Interactive integration
 
-Measured in a hidden context with a 60 Hz swap emulated by sleeping, so
-compositor effects are excluded.
+### Euler timestep
 
-- Submission time says nothing about GPU time. The former scheduler's
-  per-frame demand at 1440x1440, s = 7 (4,500 Euler steps for its 0.1 s frame
-  credit) took 3.3 ms to submit and 124.5 ms to complete.
+The application uses `dt = 1 / (1 + D_max)` and aims for 900 simulated time units per second.
+This keeps dt = 0.5 at D_max = 1 and adds margin for reaction at weak diffusion. The
+pure-diffusion bound 1.25/D_max omits the reaction Jacobian. At D_max = 1, the candidate
+`1 / max(1, D_max)` made zero-feed/kill runs settle artificially low (mean B 0.67–0.81 versus
+0.87–1.0) or become nonfinite. As B approaches 1, the A decay rate includes B² in addition to
+1.6 D_A, enough to exceed the Euler bound at dt = 1. The former constant dt = 0.5 also
+diverged in the explicit s ≥ 2 cases tested.
+
+In 462 temporary 256² GPU runs to t = 10,000, the adopted rule stayed finite across the tested
+presets and diffusion ratios, including sharp starts. For weaker diffusion, raising dt above
+0.5 increased early max error from 0.03–0.06 to 0.10–0.15 at t = 1 against a run with dt/16.
+Later pattern statistics were generally similar, with sensitive exceptions. Spirals seeded
+from a single square at r = 2, s = 2 died between t = 2000 and 5000 in FP64 at dt =
+0.0125–0.16 and survived at dt = 0.2. FP32 and FP64 spirals with boundary seeds differed
+completely by t = 10,000 at the same dt. Long-horizon pattern agreement cannot qualify an
+application timestep on its own. The exact sweep and its other exceptions are in
+`git show 708e34f1c56bfbfec4626c69993ca803f69f2d1f:.agents/benchmark_research.md`, under
+Application timestep.
+
+### Scheduling measurements
+
+RX 6900 XT, Mesa 25.0.7, December 2026. Measured in a hidden context with a 60 Hz swap
+emulated by sleeping, excluding compositor effects.
+
+- The former scheduler's per-frame demand at 1440x1440, s = 7
+  (4,500 Euler steps for its 0.1 s frame credit) took 3.3 ms to submit
+  and 124.5 ms to complete.
 - At `INTEGRATION_SHARE` 0.5, every acceptance workload, from 256x256 to
   4096x4096, held 60 FPS with p99 frames of 16.7 ms and batches of at most
   9 ms. 1440x1440, s = 7 measured about 45 us per step: 230 simulated time
   per second and 24,000 MCUPS. The benchmark's full-load rate implies about
-  29 us; the GPU probably clocks lower at half duty (clocks not measured).
-- Very small timesteps on small grids (256x256, s = 20; 64x64, s = 30) are
+  29 us. Lower clocks at half duty are a hypothesis (clocks were unmeasured).
+- Very small timesteps on small grids (256x256 at s = 20 and 64x64 at s = 30) are
   bound by CPU submission at 1.5-2 us per step, which is why the step cost is
   the larger of a batch's GPU and submission times. Single submissions
   occasionally took 15 ms.
-- In the scripted interface harness, `imgui_glfw.KeyCallback` delivers
-  synthetic keys to both ImGui and the application's chained callback.
-  Characters queued with `AddInputCharactersUTF8` did not replace the
-  20-digit seed field's text, though they did in the width and f fields
-  (unexplained).

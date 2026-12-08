@@ -1,337 +1,135 @@
-# Optimization research
+# GPU optimization research
 
-Hardware-specific findings from GPU optimization experiments. The general
-workflow is in `optimization.md`. Findings hold for the environment stated with
-each; revisit them on other hardware.
+December 2026 measurements used an RX 6900 XT (Navi 21, RDNA2, 80 CUs, 128 MB Infinity Cache),
+Mesa 25.0.7 radeonsi with LLVM 19.1.7, kernel 6.12.118, i5-12600K, Odin dev-2026-12:709b1cf
+and automatic DPM. Protocol 1, Euler, standard tier unless specified. Hardware rankings and
+precision observations require revalidation on other drivers.
 
-## Workgroup geometry (2026-12)
+## Euler workgroup geometry
 
-RX 6900 XT (Navi 21, RDNA2, 80 CUs), Mesa 25.0.7 radeonsi with LLVM 19.1.7,
-kernel 6.12.118, i5-12600K, Odin dev-2026-12:709b1cf, automatic DPM; protocol
-1, standard tier. Baseline: `rds_gpu_euler_baseline`.
+Retained 16×16. Compact alternatives gained at most 1.1% at 4K in Wave64, and the fastest were
+sensitive to Wave32. The small-grid gains did not justify sacrificing sustained throughput. A
+4K step took about 116 µs (71,400 MCUPS), versus about 1.9 µs at 256². The minimum logical
+state traffic at 4K, one read and write per cell, implies 1.14 TB/s versus 512 GB/s peak DRAM
+bandwidth. The 127 MiB texture pair fits roughly within the Infinity Cache. This estimate uses
+no traffic counters and cannot identify the limiting resource.
 
-### Implementation facts
+GPU integration efficiency change versus same-session 16×16 at (0.5/s^2), with recorded-length
+full-suite confirmation of the starred rows in ABCD–DCBA order. The 4K column is s = 16, other
+scales were within 0.7 percentage points. Results at (1.1875/s^2) were within 0.5 points of
+(0.5/s^2).
 
-- The geometry is 16x16, declared twice: `local_size` in `euler.comp` and
-  `EULER_WORKGROUP_SIZE` in `gpu.odin`. Dispatch rounds up per axis, and the shader
-  returns early for invocations outside the texture, so no dimension
-  constraint exists. Periodic neighbours come from the REPEAT sampler, not
-  from workgroup indexing, so geometry cannot affect boundary handling. All
-  workloads are multiples of 16; 2160 is not a multiple of 32.
-- radeonsi reports limits of 1024 invocations per workgroup and 64 KiB of
-  shared memory.
-- radeonsi compiles the integrator as Wave64 for workgroups of 64 or more
-  invocations and as Wave32 for 32 (8x4, 4x8). `AMD_DEBUG` reported 20 VGPRs
-  (24 for Wave32), 32 SGPRs, no LDS and 16 waves per SIMD, the maximum it
-  reports for this GPU, so register and LDS use do not limit theoretical
-  occupancy at any geometry. Achieved occupancy was not measured; maximal
-  theoretical occupancy does not show that scheduling, latency hiding or
-  resource use cannot improve.
-- Assuming each wave takes 64 consecutive local invocation indices, x fastest
-  (not verified on this driver), a 16x16 Wave64 group runs as four 16x4 tiles.
-- At 4K one step takes about 116 us (71,400 MCUPS). Logical traffic of 8 bytes
-  read and 8 written per cell at that rate is about 1.14 TB/s, above the
-  GPU's specified peak DRAM bandwidth of 512 GB/s; the two state textures
-  (127 MiB) about fill its 128 MB Infinity Cache (AMD's specifications). This
-  is an estimate from logical data movement
-  and measured throughput, not measured memory traffic, and does not show a
-  bandwidth bottleneck.
-
-### Results
-
-GPU integration efficiency at dt = 0.5/s^2, relative to 16x16 measured in the
-same session. Screening used quick runs of single binaries per geometry,
-interleaved, with 16x16 repeated every 4-6 runs. Rows marked * were confirmed
-with the full suite at recorded sampling, twice each in ABCD-DCBA order. The 4K
-column is s = 16. s = 1, 4 and 8 agreed with it within about 0.7 points, and
-1.1875/s^2 agreed with 0.5/s^2 within 0.5 points: for this Euler shader,
-per-step cost barely depends on s or the timestep.
-
-| Geometry | 256^2 | 1024^2 | 4K |
+| Shape | 256² | 1024² | 4K |
 | --- | ---: | ---: | ---: |
-| 8x4, 4x8 (Wave32) | +16% | -0.9% | -1.4%, -2.4% |
-| 8x8 * | +8.7% | +0.7% | -0.1 to -0.4% |
-| 16x4, 32x2 | +7.5%, +8.2% | +0.5%, 0% | -0.3%, -1.1% |
-| 16x8, 32x4 | +9% | +0.5% | -0.6%, -1.6% |
-| 4x16, 8x16 | +6% | 0% | -0.7%, -1.1% |
-| 32x8 | +3.0% | +0.5% | +0.2% |
-| 64x4, 8x32 | -1.2%, -2.4% | -1.7%, -0.6% | -1.5%, -0.9% |
-| 32x16 * | +4% | +0.7% | +0.5 to +0.7% |
-| 16x32, 64x8 | 0% | - | 0%, -1.0% |
-| 64x16 | +2.6% | - | -1.6% |
-| 32x32 * | +4% | +1.0% | +0.8 to +1.1% |
-| 64x1, 4x64 | +2.3%, -0.5% | -9.5%, -2.6% | -17%, -8% |
+| 8×4, 4×8 (Wave32) | +16% | −0.9% | −1.4%, −2.4% |
+| 8×8 * | +8.7% | +0.7% | −0.1 to −0.4% |
+| 16×8 | +9% | +0.5% | −0.6% |
+| 32×8 | +3% | +0.5% | +0.2% |
+| 32×16 * | +4% | +0.7% | +0.5 to +0.7% |
+| 32×32 * | +4% | +1.0% | +0.8 to +1.1% |
+| 64×1, 4×64 | +2.3%, −0.5% | −9.5%, −2.6% | −17%, −8% |
 
-- Elongated tiles lose heavily at large grids, consistent with texture-cache
-  locality. Among compact tiles, 4K throughput varies by about ±1%, and
-  neither total size nor Wave64 footprint orders it: 32x4 and 32x16 have the
-  same 32x2 footprint but differ by 2.2 points.
-- At 256^2 a step takes about 1.9 us. Groups of 128 or fewer invocations
-  gained 6-16%. 32-wide groups gained 3-4% at every size, including 32x32 with
-  only 64 workgroups, so workgroup count alone does not explain it. The
-  mechanism was not isolated: dispatch overhead, scheduling, occupancy, clocks
-  and cache locality all remain candidates.
-- Forcing Wave32 (`AMD_DEBUG=w32cs`) probes sensitivity to execution width on
-  this GPU. At 4K, relative to Wave64 16x16: 16x16 -1.5%, 8x8 -2.4%, 32x16
-  -3.3%, 32x32 -24%. A 1024-invocation Wave32 group needs 32 waves on one CU,
-  so 32x32 then runs one group per CU. The 32-wide tiles that win under Wave64
-  lose under Wave32. This argues for caution about adopting large groups on
-  AMD evidence alone. It is not a proxy for NVIDIA, whose scheduling, caches
-  and occupancy limits differ, and predicts nothing about the shapes' relative
-  performance there.
-- Variability: single-run MADs were 0.02-0.1% (within-run). Repeated 16x16
-  quick runs over 40 minutes stayed within ±0.4% at 256^2 and ±0.2% elsewhere
-  (between-run), and systematic offsets between quick passes reached 0.5% at
-  4K (drift). Recorded 16x16 sessions agreed with the baseline record within
-  0.1% at 4K and 0.5% at 256^2. Differences under about 1% were therefore
-  treated as unresolved until they reproduced in reversed order. GPU
-  temperature rose from 45 C to about 63 C during the first run, then stayed
-  between 61 and 67 C.
+- Elongated tiles lose at large grids, consistent with cache locality. The assumed contiguous,
+  x-fastest Wave64 footprint does not order performance (32×4 and 32×16 differ by 2.2 points
+  despite the same assumed footprint). The small-grid gain has several possible causes. Even
+  32×32 with only 64 workgroups gained 4%.
+- Radeonsi selected Wave64 at 64 or more invocations, Wave32 at 32. It reported 20 VGPRs (24
+  for Wave32), 32 SGPRs, zero LDS and 16 waves per SIMD. This establishes theoretical resource
+  limits, without measuring achieved occupancy. Forcing Wave32 via `AMD_DEBUG=w32cs` changed
+  4K results versus Wave64 16×16 to −1.5%, −2.4%, −3.3% and −24% for 16×16, 8×8, 32×16 and
+  32×32. A 1024-invocation Wave32 group consumes 32 waves and runs one group per CU. The
+  forced result probes RDNA2 and cannot predict NVIDIA rankings.
+- Single-run MAD was 0.02–0.1%. Repeated 16×16 over 40 min stayed within ±0.4% at 256² and
+  ±0.2% elsewhere, while quick-pass offsets reached 0.5% at 4K. Temperature rose from 45 to 63
+  °C in the first run, then stayed at 61–67 °C. Recorded 16×16 sessions were within 0.1% of
+  history at 4K and 0.5% at 256². Gains under about 1% needed reversed-order confirmation.
+- All 20 geometries matched bitwise at 300 steps on nine grids, including 257×131, 33×7, 3×3,
+  4099×3 and 5×1037. That covers partial dispatch and periodic wrapping on this driver. On a
+  new environment, start with 16×16, 8×8, 16×8, 32×8 and 32×16 across a small and 4K grid.
+  Query actual limits. As an illustration, CUDA 12.8 lists 1536 threads per SM for 8.6 and
+  8.9, which would cap a 1024-invocation group at two-thirds theoretical occupancy if those
+  limits apply to OpenGL.
 
-### Numerical behaviour
+## Euler arithmetic
 
-All 20 geometries produced bitwise-identical states after 300 steps on nine
-grids: 256^2, 1024^2, 3840x2160, 257x131, 1000x999, 33x7, 3x3, 4099x3 and
-5x1037. Every benchmark run reported identical worst errors and step counts.
-Geometry changes neither coverage nor arithmetic on this driver.
+Adopted opposite-pair neighbor differences in `euler.comp`. Each reflection or quarter turn
+swaps operands within a pair or the two pairs within a group. `precise` preserves those
+groups. Pairs summed before subtracting the center retain symmetry but lose small differences
+to cancellation. Adjacent or sequential differences give similar local accuracy while breaking
+some lattice symmetries. Neighbor-minus-center subtraction of nearby same-sign values is exact
+by Sterbenz's lemma. The two FP32 weights share a +1.49e-8 relative rounding, preserving the
+zero center sum of the weighted operator in exact arithmetic.
 
-### Decision
+Radeonsi already fused the Euler update and contracted the RHS, including the weighted
+Laplacian. Explicit FMA gave no worthwhile change, and preventing contraction raised RHS error
+about 10%. Marking the group sums `precise` cost nothing measurable here, but marking their
+weighted result `precise` blocked the weight FMA and raised Laplacian error about 25%.
+Opposite-pair lowering used 24 instead of 20 VGPRs with the same theoretical wave limit. Euler
+observed B subnormals in decaying seeds. The
+[RKC2 underflow fixture](rkc2_research.md#gpu-ownership-synchronization-and-portability)
+observed flushing on its tested path on the same driver.
 
-16x16 was retained: no geometry change was justified. The best Wave64 shapes
-(32x16, 32x32) gain 0.5-1.1% on the sustained 4K workloads. That is
-reproducible, but small, and they are the shapes most sensitive to forced
-Wave32. Small groups help only the 256^2 workload and cost up to 1.6% at 4K.
-32x16 is the runner-up if this AMD GPU were the long-term target: +4% at 256^2
-and +0.5 to +0.7% elsewhere.
+Temporary shaders used the production textures, sampler and dispatch. `e64` ran FP64 Euler on
+GPU with the GPU-rounded weights and rates, within 5e-16 of the equivalent CPU control over
+200 steps. `r64` evaluated the RHS in FP64 from the FP32 state and rounded the update once.
+From frozen 4K s = 16 at (1.1875/s^2), with the FP64 update as oracle:
 
-### Repeat on NVIDIA
-
-- First follow New GPU or driver in `benchmarking.md`: validate, keep the
-  caches, record a new baseline with approval.
-- Rerun the screen with 16x16, 8x8, 16x8, 32x8 and 32x16 on 256^2 and one 4K
-  workload, plus a bitwise check against 16x16 on the new driver. The AMD
-  results, including forced Wave32, do not predict the ranking there.
-- Determine the actual GPU's per-SM limits rather than assuming an
-  architecture's. As examples, the CUDA C++ Programming Guide (12.8,
-  technical specifications per compute capability) lists 1536 resident threads
-  per SM for compute capabilities 8.6 (consumer Ampere) and 8.9 (Ada), with 16
-  and 24 resident blocks. A 1024-invocation group then caps theoretical
-  occupancy at two-thirds on both, and 64-invocation groups cap it at
-  two-thirds on 8.6; 128 and 256 invocations hit neither limit. These are CUDA
-  limits, assumed to apply to OpenGL compute, and theoretical occupancy only.
-
-## Euler arithmetic (2026-12)
-
-Same environment as above; Euler only, protocol 1. A rounding-changing
-investigation of `euler.comp` with the model, discretization, timesteps and
-resources unchanged. Adopted: the opposite-pair neighbor-difference Laplacian
-(`24eced6`). Temporary tooling, since removed: variant shaders compiled at
-run time on the production textures, sampler and dispatch; diagnostic builds
-writing L and the RHS to an extra image (bitwise equal to their plain builds);
-`r64`, which evaluates the RHS in FP64 from the FP32 state and rounds the
-update once (the ideal for FP32 storage); and `e64`, FP64 forward Euler on
-the GPU with the GPU-rounded coefficients and weights, within 5e-16 of the CPU
-reference over 200 steps at dt = 0.5. Errors below are against `e64` on the
-identical tick-exact schedule unless marked as against the RK4 references.
-
-### Executed arithmetic (radeonsi)
-
-- `AMD_DEBUG=cs,asm` showed the previous shader summing in source order,
-  ((n + w) + e) + s and ((nw + ne) + sw) + se, then fma(-4, C, sum) and
-  L = fma(0.2, axial, 0.05 diagonal). The driver contracts the whole RHS into
-  FMAs, computes the reaction product (A B) B once for both fields, and fuses
-  the update, fma(dt, rhs, A). The update was therefore already rounded once;
-  explicit `fma` or `precise` on it changed nothing worth keeping
-  (forcing no contraction raised RHS error about 10%).
-- Opposite pairs compile as written without `precise`: 16 subtractions, pair
-  sums, group sums, the same weight FMA. Production marks the two group sums
-  `precise` so another compiler cannot reassociate them; that is bitwise equal
-  here (8 grids, 300 steps) and costs nothing, because additions cannot
-  contract. Marking L `precise` as well blocks the weight FMA and raised L
-  error about 25%. VGPRs rose from 20 to 24; 16 waves per SIMD either way.
-- The stencil weights 0.2f and 0.05f share one relative rounding, +1.49e-8,
-  so they scale the exact Laplacian uniformly and keep the zero center sum.
-- FP32 denormals survived on this driver (B reached 5.9e-39 in decaying
-  seeds); no result depended on them.
-
-### Formulations and single-step error
-
-Variants: the previous sums (control); neighbor differences grouped as
-adjacent pairs (n + w) + (e + s) (the RKC2 grouping), sequentially, and as
-opposite pairs; opposite pair sums before subtracting 4C; opposite pairs with
-one weight, 0.05 (4 axial + diagonal); and `precise`, no-contraction and
-explicit-FMA forms. One step from frozen 4K s = 16 at 1.1875/s^2 (A, RMS):
-
-| | L error | RHS error | stored A error | stored A not correctly rounded |
+| Stencil | A Laplacian RMS error | A RHS RMS error | Stored A RMS error | Stored A values incorrectly rounded |
 | --- | ---: | ---: | ---: | ---: |
-| previous | 1.96e-8 | 5.02e-6 | 2.76e-8 | 33.6% |
-| opposite pair sums, then 4C | 1.68e-8 | 4.31e-6 | 2.48e-8 | 29.2% |
-| neighbor differences, any grouping | 7.1e-13 | 1.14e-9 | 1.49e-8 | 0.008% |
-| `r64` | - | 2e-11 | 1.49e-8 | 0% |
+| Old sums, then center subtraction | 1.96e-8 | 5.02e-6 | 2.76e-8 | 33.6% |
+| Opposite pair sums, then center subtraction | 1.68e-8 | 4.31e-6 | 2.48e-8 | 29.2% |
+| Neighbor differences, any tested grouping | 7.1e-13 | 1.14e-9 | 1.49e-8 | 0.008% |
 
-- The previous arithmetic's A RHS error was 2.0e-8, 3.2e-7, 1.3e-6, 5.0e-6
-  RMS at s = 1, 4, 8, 16 (it scales with D_A = s^2; this reproduces Phase 1B
-  in `rkc2_research.md`), so dt times it is about 2.4e-8 at 1.1875/s^2 at
-  every s, comparable to half an ulp of A. It left about a third of stored A
-  values different from the correctly rounded FP64 update at every s; neighbor
-  differences leave 2.5% at s = 1 and 0.008% at s = 16, from the reaction
-  terms (RHS error about 1.2e-9, a twenty-fifth of an ulp of A).
-- Of the 4,400x RHS improvement at s = 16, the per-step stored error keeps a
-  1.85x reduction: it falls to the storage rounding floor, 1.49e-8 RMS. Below
-  that, RHS arithmetic cannot help, so reaction reformulations were not
-  pursued. At 0.125/s^2 the previous arithmetic was already within 2% of the
-  floor per step.
-- Groupings of the differences agree to a few percent on smooth fields; one
-  weight was no better. Homogeneous fields gave exact zeros with every
-  variant, and dyadic sharp fields (checkerboard, random binary) gave
-  identical results with every FP32 variant. White noise (random uniform
-  preset) still favored differences, 5.0e-9 against 2.3e-8 L error RMS.
+The old RHS error grew as (s^2), so its update error at fixed (dt,s^2) stayed about 2.4e-8,
+near half an A ULP. Opposite pairs matched `r64` trajectory errors to 3–4 digits on these
+runs. At 4K s = 16 they reduced the selected RK4 checkpoint errors from 3.9e-5/4.3e-6 max/RMS
+to 1.5e-5/1.7e-6, though B's individual RMS rose to 8.0e-7 from 9.9e-8. All tiers kept their
+previous selections. At (0.03125/s^2) all variants approached 1.4e-3 max and 3.8–3.9e-4 RMS
+against matched FP64 Euler at t = 16. Correct RHS arithmetic leaves a storage-rounding floor.
+Lost increments below half an ULP in nearly stationary regions explain the trend, although
+stalled cells were not counted in this experiment.
 
-### Symmetry
+Orbit-copied symmetric developed fields, rectangular reflections and a growing square seed
+preserved symmetry bit for bit with opposite pairs on this driver through t = 256–4096
+(depending on scale). Asymmetric runs transformed by flips, rotations or transposition also
+matched bit for bit, and a 39×37 periodic tile on 975×999 confirmed translations. Old-sum
+defects were up to 9.8e-5 by t = 4096 on the developed controls and grew similarly to a
+deliberate perturbation of order 1e-7. Adjacent differences broke symmetry at s = 1 but not on
+the sampled smoother fields at s ≥ 4. These tests establish exactness under their conditions.
+No visible difference was established.
 
-Opposite pairs make each reflection and quarter turn swap only operands of
-commutative additions, so the computed Laplacian, and the whole update, is
-invariant. Adjacent or sequential groupings are not, and opposite pair sums
-before subtracting 4C are invariant but keep the cancellation error.
+### Long-horizon tradeoff and stochastic rounding
 
-- Exactly symmetric states (every cell copied from its orbit's canonical
-  cell, reflections x -> W - 1 - x): D4 on 256^2 and 255^2 at s = 1, 512^2 at
-  s = 4 and 1024^2 at s = 16 (developed crops); reflections on 385x217 at
-  s = 4; a large square seed growing into coral on 512^2. Opposite pairs,
-  their pair-sum form and `r64` kept every symmetry exactly to t = 4096 at
-  s = 1, 1024 at s = 4 and 256 at s = 16. The previous shader broke them at
-  once (1.8-3.0e-7 max at t = 1) and the defects grew to 6.6e-5 and 9.8e-5
-  max by t = 4096 on the developed 256^2 and 255^2 fields, and 4.0e-5 on the
-  growing seed. Adjacent and sequential differences broke them at s = 1 but
-  not on the smoother s >= 4 fields.
-- Equivariance: from nonsymmetric developed states, T(run(u)) and run(T(u))
-  were bitwise equal for flips, quarter and half turns and transposes on
-  256^2 s = 1 to t = 1024, 512^2 s = 16 and 385x217 s = 4. The previous shader
-  differed by 1e-7 at t = 1 and up to 2e-5 at t = 1024.
-- Translation (a 39x37 tile on 975x999) was exact for every variant,
-  confirming exact periodic addressing on awkward sizes.
-- Calibration: on the growing seed and the developed 256^2 field, the previous
-  shader's defects matched those of a deliberate uniform random perturbation
-  of amplitude 1e-7 under exact arithmetic within a factor of two to
-  t = 2048; at t = 4096 on the developed field they lay between the 1e-9 and
-  1e-7 cases (6.6e-5 against 2.9e-5 and 2.8e-4). None of these Gray-Scott
-  regimes amplified defects explosively; all stayed below one 8-bit gray
-  level (1.8e-3). The value is exactness, not a visible change at these
-  horizons.
+On periodic 1024² crops starting at (1000, 500) of the frozen 4K states, (dt=1.1875/s^2), the
+adopted variant's RMS versus `e64` at t = 1024 was 7.0e-6 at s = 4 and 1.9e-5 at s = 16,
+against 5.3e-7 and 4.5e-6 for the old sums. The artificial periodic seams are part of the
+experiment. At 4K s = 16 over the full field and shorter benchmark horizon, the adopted
+variant was instead about 2.5× better. The user accepted the crop regression for exact
+symmetry and correctly rounded updates.
 
-### Trajectories and the round-to-nearest floor
+The old stencil effectively dithered rounding near ties: `r64` tracked the new drift, the
+drift was smooth with a coherent mean (+7.9e-6 versus 1.8e-5 RMS at s = 16, t = 256), and the
+old benefit disappeared below about (0.5/s^2) as its perturbations shrank. Unbiased stochastic
+rounding removed most of the drift, supporting this interpretation. The old dither itself
+broke symmetry, and its benefit depended on the field and step.
 
-Against `e64` at t = 16, the larger of the A and B maxima / of the RMS errors:
+The diagnostic stochastic variant computed `sum = fma(rhs, dt, x)`,
+`residual = fma(rhs, dt, x - sum)` and chose the adjacent float toward the residual with
+probability `abs(residual) / gap`. A hash of the cell's own A/B bits and a step seed
+preserved tested reflections, turns and translations. At 4K s = 8, (0.03125/s^2), t = 16 it
+gave 9.3e-7/1.4e-7 against 3.6e-4/7.9e-5 for nearest rounding. At s = 16 on the long crop it
+gave 6.0e-7/9.0e-8 at t = 1024. It restored the benefit of reducing dt until Euler temporal
+error dominated. It was deliberately left out. The untuned variant cost 22% at 4K s = 16 and
+10% at 256² in quick runs with the seed held constant. Adoption would need a seed and
+deterministic-replay policy covering state replacement and benchmark restoration.
 
-| Workload, dt s^2 | previous | opposite pairs | `r64` |
-| --- | ---: | ---: | ---: |
-| 256^2 s = 1, 1.1875 | 1.7e-7 / 3.8e-8 | 1.0e-7 / 2.4e-8 | 1.0e-7 / 2.4e-8 |
-| 256^2 s = 1, 0.03125 | 5.5e-6 / 1.6e-6 | 5.5e-6 / 1.7e-6 | 5.5e-6 / 1.7e-6 |
-| 4K s = 4, 1.1875 | 1.5e-6 / 6.0e-8 | 7.6e-7 / 8.2e-8 | same |
-| 4K s = 4, 0.03125 | 9.0e-5 / 2.2e-5 | 8.9e-5 / 2.2e-5 | same |
-| 4K s = 8, 1.1875 | 6.6e-6 / 3.0e-7 | 3.3e-6 / 4.9e-7 | same |
-| 4K s = 8, 0.03125 | 3.6e-4 / 7.9e-5 | 3.6e-4 / 7.9e-5 | same |
-| 4K s = 16, 1.1875 | 3.9e-5 / 4.3e-6 | 1.5e-5 / 1.7e-6 | same |
-| 4K s = 16, 0.03125 | 1.4e-3 / 3.9e-4 | 1.4e-3 / 3.8e-4 | - |
+Recorded-length ABBA with unchanged selections measured about +0.4% GPU at 256², −1.2% at
+1024² and −0.9 to −1.3% at 4K for the adopted stencil. Baseline repeats agreed within 0.5%.
+Extra arithmetic is a plausible explanation, without isolation. Recheck lowering,
+equivariance, correctly rounded fractions and cost on NVIDIA.
+[RKC2 symmetry](rkc2_research.md#spatial-symmetry-and-adaptive-reductions) includes the
+distinct reduction and reconstruction limits.
 
-- Opposite pairs matched `r64` to 3-4 digits on every workload and timestep:
-  nothing remains to gain from RHS arithmetic.
-- Below about 0.5/s^2 all three agree, and the error grows about linearly
-  with the step count, with a large coherent mean (for example +2.8e-5 mean A
-  against 7.9e-5 RMS at s = 8, 0.03125/s^2). The FP32 error floor of Euler, and
-  its growth as dt falls, is round-to-nearest storage bias, not stencil
-  cancellation; this answers the open question in `benchmark_research.md`.
-  The interpretation, increments under half an ulp lost the same way every
-  step in nearly stationary regions (the threshold |rhs| < ulp / (2 dt) grows
-  as dt falls), is inferred; stalled cells were not counted.
-- Against the RK4 references every tier selects the same timesteps. Worst
-  selected errors fell from 6.6e-6 / 5.5e-7 to 3.3e-6 / 3.2e-7 at s = 8 and
-  from 3.9e-5 / 4.3e-6 to 1.5e-5 / 1.7e-6 at s = 16; s = 1 and 4 are
-  temporal-error bound and changed by under 1%. B's worst RMS rose at
-  s = 16, from 9.9e-8 to 8.0e-7, still a twelfth of the strict threshold;
-  at s = 8 it fell from 3.7e-7 to 3.1e-7.
-- The GPU tests' single-step maxima fell, for example from 6.7e-8 to 3.5e-8
-  on the periodic-boundary case; tolerances unchanged.
-
-### Long-horizon regression: accidental dithering lost
-
-Developed 1024^2 crops (origin 1000, 500) of the 4K s = 4 and s = 16 frozen
-states, periodic, so the crop seams are part of the problem; 1.1875/s^2, the
-standard selection; against `e64` from the same state. Larger of the A and B
-maxima / RMS errors:
-
-| | t = 16 | t = 64 | t = 256 | t = 1024 |
-| --- | ---: | ---: | ---: | ---: |
-| s = 4 previous | 1.5e-6 / 6.7e-8 | 2.8e-6 / 1.1e-7 | 2.4e-6 / 1.5e-7 | 1.2e-5 / 5.3e-7 |
-| s = 4 opposite pairs | 6.2e-7 / 8.7e-8 | 3.1e-6 / 4.1e-7 | 3.2e-5 / 1.5e-6 | 1.9e-4 / 7.0e-6 |
-| s = 4 stochastic rounding | 1.5e-7 / 3.0e-8 | 2.3e-7 / 3.8e-8 | 8.4e-7 / 6.8e-8 | 3.5e-6 / 1.5e-7 |
-| s = 16 previous | 1.9e-6 / 2.4e-7 | 6.8e-6 / 1.1e-6 | 9.5e-6 / 3.0e-6 | 2.7e-5 / 4.5e-6 |
-| s = 16 opposite pairs | 4.8e-6 / 1.3e-6 | 4.3e-5 / 7.2e-6 | 5.8e-5 / 1.8e-5 | 9.5e-5 / 1.9e-5 |
-| s = 16 stochastic rounding | 1.7e-7 / 3.2e-8 | 2.0e-7 / 4.0e-8 | 3.6e-7 / 6.0e-8 | 6.0e-7 / 9.0e-8 |
-
-The adopted arithmetic drifts further from FP64 Euler over long horizons:
-at t = 1024, 13x the previous RMS at s = 4 and 4x at s = 16 (on the full 4K
-s = 16 field at t = 16 it was instead 2.5x better). Evidence that the
-previous shader's own rounding noise dithered the update:
-
-- `r64`, an exactly rounded update, reproduces the opposite-pair errors, so
-  they belong to correctly rounded FP32 Euler, not to the new arithmetic.
-- The drift is smooth and biased: its energy above a 3x3 box filter was
-  0.000 of the total from t = 64 on, and at s = 16, t = 256 the mean A error
-  was +7.9e-6 against 1.8e-5 RMS.
-- The same RHS with unbiased stochastic rounding (below) stays below 1e-6
-  max with means near 1e-9 to t = 1024, so the drift is rounding bias; the
-  dynamics did not amplify ulp-level perturbations enough to explain it.
-- The previous RHS noise, dt times about 5e-6 at s = 16, is about 2.3e-8 per
-  step at 1.1875/s^2, comparable to half an ulp of A: enough to randomize
-  rounding near ties. It shrinks with dt, and below 0.5/s^2 the previous
-  shader indeed lost its advantage and matched `r64`.
-- The previous shader's dither is itself an injected error, which breaks
-  symmetry like a 1e-7 random perturbation; its benefit is accidental and
-  field dependent.
-
-The user accepted this regression for exact symmetry and an ideal RHS.
-
-### Stochastic rounding (measured, not adopted)
-
-Diagnostic variant: the opposite-pair RHS, then s = fma(rhs, dt, x) and the
-residual r = fma(rhs, dt, x - s); round to the neighbor of s toward r with
-probability r / gap. The pseudo-random key hashes the cell's own A and B bits
-and a per-step seed, so symmetric cells round identically: it preserved every
-symmetry and translation case exactly.
-
-- Against `e64` at t = 16 it stayed at 1.4-9.3e-7 max and 2.8e-8 to 1.4e-7
-  RMS at every workload and timestep tried, growing only slowly as dt fell:
-  for example 9.3e-7 / 1.4e-7 against 3.6e-4 / 7.9e-5 at s = 8,
-  0.03125/s^2, and 2.4e-7 / 3.3e-8 against 1.5e-5 / 1.7e-6 at s = 16,
-  1.1875/s^2. Against RK4 it reached the
-  temporal error of FP64 Euler, so smaller timesteps became more accurate
-  again (s = 4 at 0.125/s^2: 1.2e-6 total, against 2.1e-5 with round to
-  nearest). Its early error is high-frequency (0.6 of its energy above the box
-  filter at t = 16), white noise that diffusion removes.
-- Untuned, it cost 22% at 4K s = 16 and 10% at 256^2 (quick runs, seed left
-  constant). Adoption would need a per-step seed, a decision about
-  deterministic replay after state replacement and benchmark restores, and
-  acceptance of deliberate pseudo-random rounding. Not implemented, by
-  decision; it is the measured lever for Euler's FP32 floor, and for the
-  previously observed loss of accuracy at small timesteps.
-
-### Performance
-
-The changed arithmetic leaves every selection, so the accuracy-qualified and
-fixed-schedule comparisons coincide. Recorded-length scratch runs, ABBA,
-same session, sim time per wall and per GPU second: 256^2 +0.0% / +0.4%;
-1024^2 -1.3% / -1.2%; 4K s = 1, 4, 8, 16 -1.1 to -1.3% / -0.9 to -1.3%.
-Baseline repeats agreed within 0.5%, and quick screening agreed (-1.4% at 4K
-s = 16), so the cost is reproducible: plausibly the 12 extra VALU operations
-per cell, not isolated.
-
-### RKC2 and NVIDIA
-
-- RKC2 subsequently adopted the same opposite pairs with its existing precise
-  weighted sum. See the symmetry investigation in `rkc2_research.md` for
-  adaptive reduction sensitivity and the separate concentration-rounding limit.
-- On NVIDIA: repeat the bitwise symmetry and equivariance checks (they depend
-  on the compiler honoring `precise` and on commutative additions, both
-  required by IEEE and GLSL, but untested there), the single-step
-  correctly-rounded fraction (contraction may differ), and the -1.2% cost.
+The full geometry grid, exact symmetry fixtures, compiler diagnostics and Euler error and
+timing tables are in
+`git show 708e34f1c56bfbfec4626c69993ca803f69f2d1f:.agents/optimization_research.md`.
