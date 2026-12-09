@@ -124,7 +124,7 @@ pattern_preset_settings :: proc(preset: Pattern_Preset) -> Reaction_Diffusion_Se
 			fk = {0.046, 0.0594},
 			init = apply_xi_rectangles,
 			dims = [2]int{458, 458},
-			seed = 42,
+			seed = 6042252296929071427,
 		}
 	case .Kappa_Coral_Maze:
 		return {
