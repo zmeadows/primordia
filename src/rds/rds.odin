@@ -40,6 +40,28 @@ extract_feed_kill_rates :: proc(rates: Feed_Kill_Rates) -> (f, k: f64, ok: bool)
 	return f, k, true
 }
 
+// The lower-A, higher-B branch can itself be unstable.
+blue_equilibrium :: proc(rates: Feed_Kill_Rates) -> (A, B: f64, ok: bool) {
+	return nontrivial_equilibrium(rates, higher_B = true)
+}
+
+// Both branches satisfy A B = f+k. They coincide at the fold.
+nontrivial_equilibrium :: proc(rates: Feed_Kill_Rates, higher_B: bool) -> (A, B: f64, ok: bool) {
+	f, k := extract_feed_kill_rates(rates) or_return
+	if f == 0 do return 0, 0, false
+
+	loss := f + k
+	discriminant := 1 - 4 * loss * loss / f
+	if !(0 <= discriminant && discriminant <= 1) do return 0, 0, false
+
+	root := math.sqrt(discriminant)
+	A = (1 - root) / 2 if higher_B else (1 + root) / 2
+	if A == 0 do return 0, 0, false
+	B = loss / A
+	if !valid_concentration(A) || !valid_concentration(B) do return 0, 0, false
+	return A, B, true
+}
+
 Reaction_Diffusion_Settings :: struct #all_or_none {
 	diffusion: Diffusion_Parameters,
 	fk:        Feed_Kill_Rates,

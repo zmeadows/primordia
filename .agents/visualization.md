@@ -1,5 +1,31 @@
 # Visualization
 
+## Mathematical field
+
+- The visualization owns one viewport-aligned RG32F field. R is the
+  normalized signed signal and G is local mathematical confidence. Exact
+  sample fetches, confidence blending and color resolution happen in the
+  diagnostic draw. The application encodes the resolved linear color for
+  its framebuffer with `GL_FRAMEBUFFER_SRGB` disabled.
+- Rates use the instantaneous lattice operator and the Euler parameters:
+  round f and k individually, then add in FP32. The Phase 2.1 prototype
+  rounded the canonical f+k once. Frozen Kappa differs by one FP32 ulp in
+  that sum, which shows up near hard logarithmic floors and nodal lines.
+  Equilibrium references are canonical FP64, split before the shader
+  reconstructs concentration differences.
+- Native-resolution axes need a scale of exactly one. A division lowered
+  to a reciprocal in the shader could move native centers off their knots.
+  The host rounds the scale before dispatch. Geometry uses cubic B-spline
+  derivatives in cell units and masks invalid samples only within their
+  local support. The storage precision limits weak signals even when their
+  confidence is one, as seen on Eta below the provisional 1e-7 activity floor.
+- The temporary diagnostics in the left sidebar select observable, species,
+  transformation, output view and sample factor. Numeric settings and
+  references live in `visualization.Configuration`. Field storage is eight
+  bytes per sample, so 4×4 at 2560×1440 is 450 MiB. Automatic sampling
+  lowers its factor if needed to fit the GL dimension limit. A rejected size
+  or allocation leaves the viewport blank with an error in the sidebar.
+
 ## Window validation (sway 1.10, GLFW 3.4, Mesa 25.0.7, 2026-12)
 
 Obtain approval before launching or terminating a compositor (see `AGENTS.md`).
@@ -19,9 +45,9 @@ Obtain approval before launching or terminating a compositor (see `AGENTS.md`).
   December 2026, `swaymsg exit` to a socket picked by `ls -t` ended the
   real session.
 - Reading the back buffer with `glReadPixels` before swapping checks layout
-  and color exactly. The grayscale trivial state (A = 1, B = 0) is uniform
-  black, which is hard to tell from the dark letterbox, so layout checks need
-  a non-trivial initial condition.
+  and color exactly. The trivial state's B concentration is uniformly black,
+  so use a nontrivial initial condition to distinguish the field from the
+  dark letterbox.
 - Under sway, GLFW never reports a window as iconified. A hidden window (for
   example, in sway's scratchpad) blocks in `SwapBuffers` with swap interval 1
   until it is shown again.

@@ -14,6 +14,7 @@ import stbi "vendor:stb/image"
 
 import cmn "primordia:common"
 import "primordia:rds"
+import "primordia:visualization"
 
 import "../../vendor/imgui"
 import imgui_glfw "../../vendor/imgui/imgui_impl_glfw"
@@ -56,14 +57,6 @@ PATTERN_PRESET_NAMES := [rds.Pattern_Preset]cstring {
 	.Pi_Localized_Structures   = "π — Localized Structures",
 	.Rho_Negative_Bubbles      = "ρ — Negative Bubbles",
 	.Sigma_Positive_Bubbles    = "σ — Positive Bubbles",
-}
-
-@(rodata)
-VISUALIZATION_NAMES := [Visualization]cstring {
-	.Grayscale        = "Grayscale",
-	.Ink_Contours     = "Ink Contours",
-	.Gruvbox_Contours = "Gruvbox Contours",
-	.Gruvbox_Spectrum = "Gruvbox Spectrum",
 }
 
 // The interface follows the gruvbox dark palette, like the logo.
@@ -223,13 +216,13 @@ gui_sidebar :: proc(
 	gui: ^Gui,
 	preset: ^rds.Pattern_Preset,
 	settings: ^rds.Reaction_Diffusion_Settings,
-	visualization: ^Visualization,
 	phase: ^Phase,
 	simulation_error: cstring,
 	statistics: Runtime_Statistics,
+	visual_config: ^visualization.Configuration,
+	diagnostic: ^visualization.Diagnostic,
+	visualization_error: cstring,
 ) {
-	// Keyboard navigation would make Tab focus the first field, colliding with
-	// the visualization shortcut. Fields are still edited with the mouse.
 	flags := imgui.WindowFlags {
 		.NoTitleBar,
 		.NoResize,
@@ -485,18 +478,6 @@ gui_sidebar :: proc(
 		imgui.TextDisabled("Space resumes, Esc returns.")
 	}
 
-	section("Visualization")
-	imgui.SetNextItemWidth(FILL)
-	if imgui.BeginCombo("##visualization", VISUALIZATION_NAMES[visualization^]) {
-		for name, candidate in VISUALIZATION_NAMES {
-			selected := candidate == visualization^
-			if imgui.Selectable(name, selected) do visualization^ = candidate
-			if selected do imgui.SetItemDefaultFocus()
-		}
-		imgui.EndCombo()
-	}
-	imgui.TextDisabled("Tab and Shift+Tab cycle.")
-
 	section("Statistics")
 	statistic :: proc(label: cstring, description: cstring, value: cstring) {
 		imgui.TextUnformatted(label)
@@ -517,6 +498,60 @@ gui_sidebar :: proc(
 	fps: cstring = INACTIVE
 	if statistics.frames_per_second > 0 do fps = fmt.ctprintf("%.0f", statistics.frames_per_second)
 	statistic("FPS", "Frames drawn per real second", fps)
+
+	imgui.Spacing()
+	if imgui.CollapsingHeader("Visualization diagnostics") {
+		gui_visualization(visual_config, diagnostic)
+	}
+	if visualization_error != nil {
+		imgui.PushStyleColorImVec4(.Text, ERROR_COLOR)
+		imgui.TextWrappedUnformatted(visualization_error)
+		imgui.PopStyleColor()
+	}
+}
+
+// Temporary diagnostics in the existing sidebar. Mathematical ranges and
+// references are available through Configuration.
+gui_visualization :: proc(config: ^visualization.Configuration, diagnostic: ^visualization.Diagnostic) {
+	imgui.SetNextItemWidth(155)
+	observable := i32(config.observable)
+	if imgui.Combo(
+		"Observable",
+		&observable,
+		"Concentration\x00Deviation\x00Species rate\x00Activity\x00Total rate\x00Curvature\x00Shape index\x00",
+	) {
+		config.observable = visualization.Observable(observable)
+		config.normalization = visualization.default_normalization(
+			config.observable,
+			visualization.initial_transform(config.observable),
+		)
+	}
+	if config.observable != .Activity && config.observable != .Total_Rate {
+		imgui.SetNextItemWidth(155)
+		species := i32(config.species)
+		if imgui.Combo("Species", &species, "A\x00B\x00") do config.species = visualization.Species(species)
+	}
+
+	imgui.SetNextItemWidth(155)
+	transform := i32(config.normalization.transform)
+	if imgui.Combo("Transform", &transform, "Linear\x00Log magnitude\x00Signed log\x00Signed asinh\x00") {
+		config.normalization = visualization.default_normalization(
+			config.observable,
+			visualization.Transform(transform),
+		)
+	}
+
+	imgui.SetNextItemWidth(155)
+	sampling := i32(config.sampling)
+	if config.sampling == .X4 do sampling = 3
+	if imgui.Combo("Samples", &sampling, "Automatic\x001 × 1\x002 × 2\x004 × 4\x00") {
+		config.sampling = .X4 if sampling == 3 else visualization.Sampling(sampling)
+	}
+	imgui.SetNextItemWidth(155)
+	view := i32(diagnostic^)
+	if imgui.Combo("Display", &view, "Weighted\x00Magnitude\x00Signed signal\x00Confidence\x00") {
+		diagnostic^ = visualization.Diagnostic(view)
+	}
 }
 
 // An FP64 field showing the shortest decimal that parses back to its value.

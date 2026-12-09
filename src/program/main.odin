@@ -10,32 +10,12 @@ import cmn "primordia:common"
 import "primordia:graphics"
 import "primordia:rds"
 import rds_gpu "primordia:rds/gpu"
+import "primordia:visualization"
 
 import gl "vendor:OpenGL"
 import "vendor:glfw"
 
 import "../../vendor/imgui"
-
-GRID_VERTEX_SOURCE :: #load("shaders/grid.vert", string)
-GRAYSCALE_SOURCE :: #load("shaders/grayscale.frag", string)
-INK_CONTOURS_SOURCE :: #load("shaders/ink_contours.frag", string)
-GRUVBOX_CONTOURS_SOURCE :: #load("shaders/gruvbox_contours.frag", string)
-GRUVBOX_SPECTRUM_SOURCE :: #load("shaders/gruvbox_spectrum.frag", string)
-
-// Tab and Shift+Tab cycle through the visualizations in declaration order.
-Visualization :: enum {
-	Grayscale,
-	Ink_Contours,
-	Gruvbox_Contours,
-	Gruvbox_Spectrum,
-}
-VISUALIZATION_SOURCES :: [Visualization]string {
-	.Grayscale        = GRAYSCALE_SOURCE,
-	.Ink_Contours     = INK_CONTOURS_SOURCE,
-	.Gruvbox_Contours = GRUVBOX_CONTOURS_SOURCE,
-	.Gruvbox_Spectrum = GRUVBOX_SPECTRUM_SOURCE,
-}
-DEFAULT_VISUALIZATION :: Visualization.Gruvbox_Spectrum
 
 // Simulated time advances by 900 units per second of real time, the pace of
 // the earlier CPU application at 30 steps of 0.5 per 60 Hz frame, when the
@@ -61,7 +41,6 @@ MAX_WINDOW_WIDTH :: 16384
 // presses of one key within a frame act once.
 Key_Presses :: struct {
 	space, enter, escape, r: bool,
-	visualization_step:      int, // +1 per Tab, -1 per Shift+Tab
 }
 
 key_callback :: proc "c" (window: glfw.WindowHandle, key, scancode, action, mods: i32) {
@@ -77,8 +56,6 @@ key_callback :: proc "c" (window: glfw.WindowHandle, key, scancode, action, mods
 		presses.escape = true
 	case glfw.KEY_R:
 		presses.r = true
-	case glfw.KEY_TAB:
-		presses.visualization_step += -1 if mods & glfw.MOD_SHIFT != 0 else 1
 	}
 }
 
@@ -123,19 +100,11 @@ run :: proc() -> bool {
 	glfw.SwapInterval(1)
 	fmt.printfln("OpenGL %s; %s", gl.GetString(gl.VERSION), gl.GetString(gl.RENDERER))
 
-	// Link every visualization up front so that switching only selects a program.
-	visualization_programs: [Visualization]u32
-	defer for program in visualization_programs {
-		if program != 0 do gl.DeleteProgram(program)
-	}
-	for source, visualization in VISUALIZATION_SOURCES {
-		visualization_programs[visualization] = graphics.render_program_create(GRID_VERTEX_SOURCE, source)
-		if visualization_programs[visualization] == 0 do return false
-	}
-	visualization := DEFAULT_VISUALIZATION
-
-	renderer := graphics.grid_renderer_create()
-	defer graphics.grid_renderer_destroy(&renderer)
+	visual, visual_ok := visualization.create()
+	if !visual_ok do return false
+	defer visualization.destroy(&visual)
+	diagnostic := visualization.Diagnostic.Appearance
+	visualization_error: cstring
 
 	key_presses: Key_Presses
 	glfw.SetWindowUserPointer(window, &key_presses)
@@ -204,9 +173,6 @@ run :: proc() -> bool {
 			if key_presses.escape do phase = .Configuring
 		}
 
-		// Floored modulo wraps steps in either direction.
-		visualization = Visualization((int(visualization) + key_presses.visualization_step) %% len(Visualization))
-
 		key_presses = {}
 
 		// A minimized window has nothing to show. Sleep until the next event
@@ -226,7 +192,17 @@ run :: proc() -> bool {
 
 		gui_begin_frame()
 		statistics.simulated_time = f64(sim_steps) * f64(dt)
-		gui_sidebar(&gui, &preset, &settings, &visualization, &phase, simulation_error, statistics)
+		gui_sidebar(
+			&gui,
+			&preset,
+			&settings,
+			&phase,
+			simulation_error,
+			statistics,
+			&visual.config,
+			&diagnostic,
+			visualization_error,
+		)
 
 		// Bring the simulation in line with this frame's settings and phase
 		// before integrating or drawing it. Replace it when the settings change,
@@ -234,6 +210,7 @@ run :: proc() -> bool {
 		// returning to configuration. An edit committed by clicking Start thus
 		// applies before the simulation runs.
 		if settings != sim_settings || (phase == .Configuring && sim_steps > 0) {
+			visualization.invalidate(&visual)
 			rds_gpu.sim_destroy(&sim)
 			sim, sim_created = rds_gpu.sim_create(settings)
 			sim_settings = settings
@@ -275,7 +252,9 @@ run :: proc() -> bool {
 		previous_tick = now
 		started := phase == .Running && previous_phase != .Running
 		if phase == .Running && !started {
-			sim_steps += integration_batch_submit(&schedule, &sim, dt, frame_seconds)
+			steps := integration_batch_submit(&schedule, &sim, dt, frame_seconds)
+			sim_steps += steps
+			if steps > 0 do visualization.invalidate(&visual)
 		} else {
 			schedule.owed_steps = 0
 		}
@@ -308,25 +287,20 @@ run :: proc() -> bool {
 		// ImGui lays out the sidebar in window coordinates, which differ from
 		// framebuffer pixels on scaled outputs. The simulation takes the rest of
 		// the framebuffer, whatever size the compositor gave the window.
-		window_width, _ := glfw.GetWindowSize(window)
-		sidebar_pixels := i32(math.round(f64(SIDEBAR_WIDTH) * f64(framebuffer_width) / f64(window_width)))
-		region_width := framebuffer_width - sidebar_pixels
+		sidebar_pixels := i32(math.round(SIDEBAR_WIDTH * f64(imgui.GetIO().DisplayFramebufferScale.x)))
+		viewport: visualization.Viewport
+		if sim_created {
+			region := visualization.Viewport {
+				{sidebar_pixels, 0},
+				{framebuffer_width - sidebar_pixels, framebuffer_height},
+			}
+			viewport = visualization.fit_viewport(region, {sim.width_logical, sim.height_logical})
+		}
+		visualization_error = visualization.update(&visual, &sim, sim_settings.fk, viewport.size)
 
 		gl.ClearColor(0.114, 0.125, 0.129, 1)
 		gl.Clear(gl.COLOR_BUFFER_BIT)
-		if sim_created && region_width > 0 {
-			graphics.grid_renderer_draw(
-				&renderer,
-				visualization_programs[visualization],
-				rds_gpu.sim_current_texture(&sim),
-				sim.width_logical,
-				sim.height_logical,
-				sidebar_pixels,
-				0,
-				region_width,
-				framebuffer_height,
-			)
-		}
+		visualization.draw(&visual, viewport, diagnostic)
 
 		gui_render()
 		glfw.SwapBuffers(window)

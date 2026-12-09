@@ -1,0 +1,378 @@
+package visualization
+
+import "core:fmt"
+import "core:math"
+
+import "primordia:graphics"
+import "primordia:rds"
+import rds_gpu "primordia:rds/gpu"
+
+import gl "vendor:OpenGL"
+
+Observable :: enum i32 {
+	Concentration,
+	Deviation,
+	Rate,
+	Activity,
+	Total_Rate,
+	Curvature,
+	Shape_Index,
+}
+
+Species :: enum i32 {
+	A,
+	B,
+}
+
+Reference :: enum {
+	Explicit,
+	Trivial_Equilibrium,
+	Higher_B_Equilibrium,
+	Lower_B_Equilibrium,
+}
+
+Transform :: enum i32 {
+	Linear,
+	Log_Magnitude,
+	Signed_Log,
+	Signed_Asinh,
+}
+
+Normalization :: struct {
+	transform:    Transform,
+	lower, upper: f32,
+}
+
+Sampling :: enum i32 {
+	Automatic = 0,
+	X1        = 1,
+	X2        = 2,
+	X4        = 4,
+}
+
+Diagnostic :: enum i32 {
+	Appearance,
+	Magnitude,
+	Signed_Signal,
+	Confidence,
+}
+
+// Linear limits describe a window for unsigned observables and ±upper for
+// signed observables. Log limits are a hard magnitude floor and ceiling.
+// Asinh uses lower as its soft knee and upper as its magnitude ceiling.
+Configuration :: struct {
+	observable:          Observable,
+	species:             Species,
+	reference:           Reference,
+	explicit_reference:  f64,
+	normalization:       Normalization,
+	gradient_midpoint:   f32, // concentration/cell
+	curvedness_midpoint: f32, // concentration/cell²
+	sampling:            Sampling,
+}
+
+default_normalization :: proc(observable: Observable, transform: Transform) -> Normalization {
+	upper: f32 = 1
+	floor: f32 = 1e-3
+	knee: f32 = 1e-3
+	switch observable {
+	case .Concentration, .Shape_Index, .Curvature:
+	case .Deviation:
+		upper, floor, knee = .01, 1e-5, 1e-5
+	case .Rate, .Activity, .Total_Rate:
+		upper, floor, knee = .01, 1e-7, 1e-6
+	}
+	switch transform {
+	case .Linear:
+		return {transform, 0, upper}
+	case .Log_Magnitude, .Signed_Log:
+		return {transform, floor, upper}
+	case .Signed_Asinh:
+		return {transform, knee, upper}
+	}
+	return {}
+}
+
+initial_transform :: proc(observable: Observable) -> Transform {
+	switch observable {
+	case .Concentration, .Shape_Index:
+		return .Linear
+	case .Rate, .Total_Rate:
+		return .Signed_Asinh
+	case .Activity, .Curvature, .Deviation:
+		return .Log_Magnitude
+	}
+	return .Linear
+}
+
+default_configuration :: proc() -> Configuration {
+	return {
+		observable = .Concentration,
+		species = .B,
+		reference = .Trivial_Equilibrium,
+		normalization = default_normalization(.Concentration, .Linear),
+		gradient_midpoint = 1e-3,
+		curvedness_midpoint = 3e-4,
+		sampling = .Automatic,
+	}
+}
+
+@(private)
+is_unsigned :: proc(observable: Observable) -> bool {
+	return observable == .Concentration || observable == .Activity
+}
+
+Viewport :: struct {
+	origin, size: [2]i32, // lower-left origin in framebuffer pixels
+}
+
+fit_viewport :: proc(region: Viewport, dims: [2]int) -> Viewport {
+	if region.size.x <= 0 || region.size.y <= 0 do return {}
+	scale := min(f64(region.size.x) / f64(dims.x), f64(region.size.y) / f64(dims.y))
+	size := [2]i32 {
+		clamp(i32(math.round(f64(dims.x) * scale)), 1, region.size.x),
+		clamp(i32(math.round(f64(dims.y) * scale)), 1, region.size.y),
+	}
+	return {region.origin + (region.size - size) / 2, size}
+}
+
+// Owns the sample field and its GL resources. Keep the context current
+// throughout its lifetime. Samples are row-major, with row zero at the top.
+// RG32F stores signal in [-1, 1] and confidence in [0, 1]. Unsigned
+// observables use [0, 1] for signal. Invalid samples store (0, 0).
+Engine :: struct {
+	config:                                     Configuration,
+	compute, diagnostic, vertex_array, sampler: u32,
+	max_texture_size:                           i32,
+	field:                                      u32,
+	field_size:                                 [2]i32,
+	field_valid:                                bool,
+	sample_factor:                              i32,
+	generated_config:                           Configuration,
+}
+
+create :: proc() -> (engine: Engine, ok: bool) {
+	engine.config = default_configuration()
+	engine.compute = graphics.compute_program_create(#load("field.comp", string))
+	defer if !ok do destroy(&engine)
+	if engine.compute == 0 do return engine, false
+
+	engine.diagnostic = graphics.render_program_create(
+		#load("fullscreen.vert", string),
+		#load("diagnostic.frag", string),
+	)
+	if engine.diagnostic == 0 do return engine, false
+
+	gl.impl_CreateVertexArrays(1, &engine.vertex_array)
+	gl.impl_CreateSamplers(1, &engine.sampler)
+	gl.impl_SamplerParameteri(engine.sampler, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+	gl.impl_SamplerParameteri(engine.sampler, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+	gl.impl_SamplerParameteri(engine.sampler, gl.TEXTURE_WRAP_S, gl.REPEAT)
+	gl.impl_SamplerParameteri(engine.sampler, gl.TEXTURE_WRAP_T, gl.REPEAT)
+	gl.impl_GetIntegerv(gl.MAX_TEXTURE_SIZE, &engine.max_texture_size)
+	if err := gl.impl_GetError(); err != gl.NO_ERROR {
+		fmt.eprintfln("OpenGL error %#x while creating visualization resources", err)
+		return engine, false
+	}
+	return engine, true
+}
+
+destroy :: proc(engine: ^Engine) {
+	if engine.field != 0 do gl.DeleteTextures(1, &engine.field)
+	if engine.sampler != 0 do gl.DeleteSamplers(1, &engine.sampler)
+	if engine.vertex_array != 0 do gl.DeleteVertexArrays(1, &engine.vertex_array)
+	if engine.compute != 0 do gl.DeleteProgram(engine.compute)
+	if engine.diagnostic != 0 do gl.DeleteProgram(engine.diagnostic)
+	engine^ = {}
+}
+
+// Call when the simulation is replaced or advanced, including a batch that
+// returns to the same texture name. Viewport and configuration are checked
+// by update. Changing the diagnostic alone needs only another draw.
+invalidate :: proc(engine: ^Engine) {
+	engine.field_valid = false
+}
+
+@(private)
+automatic_factor :: proc(observable: Observable, pixel_size: [2]i32, dims: [2]int) -> i32 {
+	pixels_per_cell := min(f64(pixel_size.x) / f64(dims.x), f64(pixel_size.y) / f64(dims.y))
+	if pixels_per_cell < 0.5 do return 4
+	if pixels_per_cell < 1.25 do return 2
+	if (observable == .Curvature || observable == .Shape_Index) && pixels_per_cell < 2 do return 2
+	return 1
+}
+
+@(private)
+normalization_span :: proc(observable: Observable, n: Normalization) -> (f32, bool) {
+	if math.is_nan(n.lower) || math.is_inf(n.lower) || math.is_nan(n.upper) || math.is_inf(n.upper) do return 0, false
+
+	lower, upper := f64(n.lower), f64(n.upper)
+	span: f32
+	switch n.transform {
+	case .Linear:
+		if is_unsigned(observable) {
+			if upper <= lower || upper - lower > math.F32_MAX do return 0, false
+			span = f32(upper - lower)
+		} else {
+			span = n.upper
+		}
+	case .Log_Magnitude, .Signed_Log:
+		if n.lower < math.F32_MIN || n.upper <= n.lower do return 0, false
+		span = f32(math.log1p((upper - lower) / lower) / math.LN2)
+	case .Signed_Asinh:
+		if n.lower < math.F32_MIN || n.upper < math.F32_MIN do return 0, false
+		// The shader uses the normalized linear limit when the entire range
+		// is close to zero relative to the knee.
+		span = max(math.F32_MIN, f32(math.asinh(upper / lower)))
+	case:
+		return 0, false
+	}
+	return span, span >= math.F32_MIN && span <= math.F32_MAX
+}
+
+// Generate the requested field from the borrowed, current state of sim.
+// A positive viewport requires a live simulation and its canonical rates.
+// The integrator's barrier already exposes the texture to fetches. A zero
+// viewport releases the field and skips dispatch. Errors leave no drawable field.
+update :: proc(
+	engine: ^Engine,
+	sim: ^rds_gpu.Reaction_Diffusion_Sim,
+	rates: rds.Feed_Kill_Rates,
+	pixel_size: [2]i32,
+) -> cstring {
+	if pixel_size.x <= 0 || pixel_size.y <= 0 {
+		if engine.field != 0 do gl.DeleteTextures(1, &engine.field)
+		engine.field, engine.field_size, engine.field_valid = 0, {}, false
+		return nil
+	}
+
+	config := engine.config
+	factor := i32(config.sampling)
+	switch config.sampling {
+	case .Automatic:
+		factor = automatic_factor(config.observable, pixel_size, {sim.width_logical, sim.height_logical})
+		for factor > 1 && max(pixel_size.x, pixel_size.y) > engine.max_texture_size / factor {
+			factor /= 2
+		}
+	case .X1, .X2, .X4:
+	case:
+		engine.field_valid = false
+		return "Invalid visualization sample factor."
+	}
+
+	if max(pixel_size.x, pixel_size.y) > engine.max_texture_size / factor {
+		if engine.field != 0 do gl.DeleteTextures(1, &engine.field)
+		engine.field, engine.field_size, engine.field_valid = 0, {}, false
+		return "Visualization exceeds the OpenGL texture size limit."
+	}
+	size := pixel_size * factor
+	if engine.field_valid &&
+	   engine.field_size == size &&
+	   engine.sample_factor == factor &&
+	   engine.generated_config == config {
+		return nil
+	}
+	engine.field_valid = false
+
+	if config.observable < min(Observable) ||
+	   config.observable > max(Observable) ||
+	   (config.species != .A && config.species != .B) {
+		return "Invalid mathematical observable."
+	}
+	span, valid := normalization_span(config.observable, config.normalization)
+	if !valid do return "Invalid visualization normalization limits."
+
+	midpoint: f32 = 1
+	#partial switch config.observable {
+	case .Curvature:
+		midpoint = config.gradient_midpoint
+	case .Shape_Index:
+		midpoint = config.curvedness_midpoint
+	case:
+	}
+	if !(math.F32_MIN <= midpoint && midpoint <= math.F32_MAX) do return "Invalid geometry confidence midpoint."
+
+	reference: [2]f32
+	if config.observable == .Deviation {
+		value: f64
+		switch config.reference {
+		case .Explicit:
+			value = config.explicit_reference
+		case .Trivial_Equilibrium:
+			value = 1 if config.species == .A else 0
+		case .Higher_B_Equilibrium, .Lower_B_Equilibrium:
+			A, B, exists := rds.nontrivial_equilibrium(rates, config.reference == .Higher_B_Equilibrium)
+			if !exists do return "The selected homogeneous equilibrium is unavailable."
+			value = A if config.species == .A else B
+		case:
+			return "Select a reference concentration or a specific equilibrium."
+		}
+		if !(-math.F32_MAX <= value && value <= math.F32_MAX) do return "Invalid reference concentration."
+		reference = {f32(value), f32(value - f64(f32(value)))}
+	}
+
+	if engine.field_size != size {
+		// Delete before allocating to avoid retaining alternative sample grids.
+		// GL keeps storage alive while already submitted work is using it.
+		if engine.field != 0 do gl.DeleteTextures(1, &engine.field)
+		engine.field, engine.field_size = 0, size
+		gl.impl_CreateTextures(gl.TEXTURE_2D, 1, &engine.field)
+		if engine.field != 0 do gl.impl_TextureStorage2D(engine.field, 1, gl.RG32F, size.x, size.y)
+		if err := gl.impl_GetError(); err != gl.NO_ERROR {
+			fmt.eprintfln("OpenGL error %#x allocating a %dx%d visualization field", err, size.x, size.y)
+			if engine.field != 0 do gl.DeleteTextures(1, &engine.field)
+			engine.field = 0
+		}
+	}
+	// Retry a failed allocation when the requested sample dimensions change.
+	if engine.field == 0 do return "Could not allocate the visualization field."
+
+	program := engine.compute
+	gl.UseProgram(program)
+	gl.Uniform1i(0, i32(config.observable))
+	gl.Uniform1i(1, i32(config.species))
+	gl.Uniform1i(2, i32(config.normalization.transform))
+	gl.Uniform3f(3, config.normalization.lower, config.normalization.upper, span)
+	gl.Uniform1f(4, midpoint)
+	gl.Uniform4f(5, sim.D_A, sim.D_B, sim.f, sim.k)
+	gl.Uniform2f(6, reference.x, reference.y)
+	// Round the coordinate scale once. In particular, a native-resolution
+	// axis must have scale exactly one, independent of shader division.
+	gl.Uniform2f(7, f32(f64(sim.width_logical) / f64(size.x)), f32(f64(sim.height_logical) / f64(size.y)))
+
+	// The image barrier orders earlier diagnostic reads before overwriting
+	// the field. The post-dispatch barrier exposes the field to the draw and
+	// orders the state fetches before the integrator can recycle that texture.
+	gl.MemoryBarrier(gl.SHADER_IMAGE_ACCESS_BARRIER_BIT)
+	gl.BindTextureUnit(0, rds_gpu.sim_current_texture(sim))
+	gl.BindSampler(0, engine.sampler)
+	gl.BindImageTexture(0, engine.field, 0, false, 0, gl.WRITE_ONLY, gl.RG32F)
+	WORKGROUP_SIZE :: 16
+	groups := (size + WORKGROUP_SIZE - 1) / WORKGROUP_SIZE
+	gl.DispatchCompute(u32(groups.x), u32(groups.y), 1)
+	gl.MemoryBarrier(gl.TEXTURE_FETCH_BARRIER_BIT | gl.SHADER_IMAGE_ACCESS_BARRIER_BIT)
+
+	engine.sample_factor = factor
+	engine.generated_config = config
+	engine.field_valid = true
+	return nil
+}
+
+// Draw into the application's framebuffer with GL_FRAMEBUFFER_SRGB disabled.
+// The fragment shader resolves linear-light samples and encodes to sRGB.
+draw :: proc(engine: ^Engine, viewport: Viewport, diagnostic: Diagnostic) {
+	if !engine.field_valid || viewport.size != engine.field_size / engine.sample_factor do return
+	config := engine.generated_config
+	signed_appearance := !is_unsigned(config.observable) && config.normalization.transform != .Log_Magnitude
+
+	gl.Viewport(viewport.origin.x, viewport.origin.y, viewport.size.x, viewport.size.y)
+	gl.UseProgram(engine.diagnostic)
+	gl.Uniform2i(0, viewport.origin.x, viewport.origin.y)
+	gl.Uniform1i(1, engine.sample_factor)
+	gl.Uniform1i(2, i32(diagnostic))
+	gl.Uniform1i(3, i32(signed_appearance))
+	gl.BindVertexArray(engine.vertex_array)
+	gl.BindTextureUnit(0, engine.field)
+	gl.BindSampler(0, engine.sampler)
+	gl.DrawArrays(gl.TRIANGLES, 0, 3)
+}

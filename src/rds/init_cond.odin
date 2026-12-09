@@ -86,21 +86,6 @@ apply_pearson_square :: proc(settings: Reaction_Diffusion_Settings, A, B: []f64)
 	return true
 }
 
-blue_equilibrium :: proc(rates: Feed_Kill_Rates) -> (A, B: f64, ok: bool) {
-	f, k := extract_feed_kill_rates(rates) or_return
-	if f == 0 do return 0, 0, false
-
-	loss := f + k
-	discriminant := 1 - 4 * loss * loss / f
-	if !(0 <= discriminant && discriminant < 1) do return 0, 0, false
-
-	// The lower-A, higher-B branch can itself be unstable.
-	A = (1 - math.sqrt(discriminant)) / 2
-	B = loss / A
-	if A == 0 || !valid_concentration(A) || !valid_concentration(B) do return 0, 0, false
-	return A, B, true
-}
-
 apply_equilibrium_noise :: proc(settings: Reaction_Diffusion_Settings, A, B: []f64) -> (ok: bool) {
 	A_blue, B_blue := blue_equilibrium(settings.fk) or_return
 

@@ -1,0 +1,240 @@
+#version 460 core
+
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(binding = 0) uniform sampler2D state;
+layout(binding = 0, rg32f) uniform writeonly image2D field;
+
+// Enum values and uniform locations match visualization.odin.
+const int CONCENTRATION = 0, DEVIATION = 1, RATE = 2, ACTIVITY = 3,
+          TOTAL_RATE = 4, CURVATURE = 5, SHAPE_INDEX = 6;
+const int LINEAR = 0, SIGNED_ASINH = 3;
+layout(location = 0) uniform int observable;
+layout(location = 1) uniform int species;
+layout(location = 2) uniform int transform;
+layout(location = 3) uniform vec3 limits; // lower, upper, transformed span
+layout(location = 4) uniform float confidenceMidpoint;
+layout(location = 5) uniform vec4 parameters; // D_A, D_B, f, k
+layout(location = 6) uniform vec2 referenceParts;
+layout(location = 7) uniform vec2 cellsPerSample;
+
+bool finite(float x) { return !isnan(x) && !isinf(x); }
+bool finite(vec2 v) { return !any(isnan(v)) && !any(isinf(v)); }
+bool finite(vec3 v) { return !any(isnan(v)) && !any(isinf(v)); }
+
+float norm(vec2 v)
+{
+    float m = max(abs(v.x), abs(v.y));
+    return m == 0.0 ? 0.0 : m * length(v / m);
+}
+
+// The nearest, repeating sampler selects native cells, including the padded
+// footprint across the domain seam. uv is at a native cell's texel center.
+vec2 rhs(vec2 uv)
+{
+    vec2 center = textureLod(state, uv, 0.0).rg;
+    vec2 n = textureLodOffset(state, uv, 0.0, ivec2( 0, -1)).rg;
+    vec2 s = textureLodOffset(state, uv, 0.0, ivec2( 0,  1)).rg;
+    vec2 w = textureLodOffset(state, uv, 0.0, ivec2(-1,  0)).rg;
+    vec2 e = textureLodOffset(state, uv, 0.0, ivec2( 1,  0)).rg;
+    vec2 nw = textureLodOffset(state, uv, 0.0, ivec2(-1, -1)).rg;
+    vec2 se = textureLodOffset(state, uv, 0.0, ivec2( 1,  1)).rg;
+    vec2 ne = textureLodOffset(state, uv, 0.0, ivec2( 1, -1)).rg;
+    vec2 sw = textureLodOffset(state, uv, 0.0, ivec2(-1,  1)).rg;
+
+    // Match the integrator's center-subtracted, opposite-pair stencil.
+    precise vec2 axial = ((n - center) + (s - center)) + ((w - center) + (e - center));
+    precise vec2 diagonal = ((nw - center) + (se - center)) + ((ne - center) + (sw - center));
+    vec2 diffusion = parameters.xy * (0.2 * axial + 0.05 * diagonal);
+    float A = center.x, B = center.y;
+    float feed = parameters.z * (1.0 - A);
+    // As in Euler, add the separately rounded FP32 f and k.
+    float loss = (parameters.z + parameters.w) * B;
+    if (observable == TOTAL_RATE) {
+        return vec2((diffusion.x + diffusion.y) + (feed - loss), 0.0);
+    }
+    float reaction = (A * B) * B;
+    return vec2(diffusion.x - reaction + feed, diffusion.y + reaction - loss);
+}
+
+vec2 nativeValue(vec2 cell, vec2 grid)
+{
+    vec2 uv = (cell + 0.5) / grid;
+    if (observable == CONCENTRATION || observable == DEVIATION) {
+        return vec2(textureLod(state, uv, 0.0)[species] - referenceParts.x, 0.0);
+    }
+    return rhs(uv);
+}
+
+vec2 bilinear(vec2 base, vec2 t, vec2 grid)
+{
+    vec2 top = nativeValue(base, grid);
+    if (t.x != 0.0) {
+        top = mix(top, nativeValue(base + vec2(1, 0), grid), t.x);
+    }
+    if (t.y == 0.0) return top;
+
+    vec2 bottom = nativeValue(base + vec2(0, 1), grid);
+    if (t.x != 0.0) {
+        bottom = mix(bottom, nativeValue(base + vec2(1, 1), grid), t.x);
+    }
+    return mix(top, bottom, t.y);
+}
+
+void cubic(float t, out vec4 w, out vec4 d, out vec4 dd)
+{
+    float u = 1.0 - t;
+    float t2 = t * t, u2 = u * u;
+    w = vec4(u * u2, 4.0 - 6.0 * t2 + 3.0 * t * t2,
+             4.0 - 6.0 * u2 + 3.0 * u * u2, t * t2) / 6.0;
+    d = vec4(-0.5 * u2, -2.0 * t + 1.5 * t2, 2.0 * u - 1.5 * u2, 0.5 * t2);
+    dd = vec4(u, 3.0 * t - 2.0, 1.0 - 3.0 * t, t);
+}
+
+void derivatives(vec2 base, vec2 t, vec2 grid, out vec2 g, out vec3 h)
+{
+    vec4 wx, dx, ddx, wy, dy, ddy;
+    cubic(t.x, wx, dx, ddx);
+    cubic(t.y, wy, dy, ddy);
+
+    // Native samples are coefficients of a separable cubic B-spline.
+    // Center the coefficients before contraction to preserve small differences.
+    // Derivatives use concentration/cell and concentration/cell².
+    float center = textureLod(state, (base + 0.5) / grid, 0.0)[species];
+    vec4 rows, xrows, xxrows;
+    for (int j = 0; j < 4; ++j) {
+        vec2 uv = (base + vec2(0, j - 1) + 0.5) / grid;
+        vec4 v = vec4(textureLodOffset(state, uv, 0.0, ivec2(-1, 0))[species],
+                      textureLod(state, uv, 0.0)[species],
+                      textureLodOffset(state, uv, 0.0, ivec2(1, 0))[species],
+                      textureLodOffset(state, uv, 0.0, ivec2(2, 0))[species]) - center;
+        // At a knot the far tap has zero weight in all three bases.
+        if (t.x == 0.0) v.w = 0.0;
+        if (t.y == 0.0 && j == 3) v = vec4(0.0);
+        rows[j] = dot(v, wx);
+        xrows[j] = dot(v, dx);
+        xxrows[j] = dot(v, ddx);
+    }
+    g = vec2(dot(xrows, wy), dot(rows, dy));
+    h = vec3(dot(xxrows, wy), dot(xrows, dy), dot(rows, ddy));
+}
+
+float hill(float measure)
+{
+    // Square the smaller ratio to avoid overflow of q².
+    if (measure <= confidenceMidpoint) {
+        float q = measure / confidenceMidpoint;
+        return (q * q) / (1.0 + q * q);
+    }
+    float inverse = confidenceMidpoint / measure;
+    return 1.0 / (1.0 + inverse * inverse);
+}
+
+vec2 geometry(vec2 base, vec2 t, vec2 grid)
+{
+    vec2 g;
+    vec3 h;
+    derivatives(base, t, grid, g, h);
+    if (!finite(h)) return vec2(0);
+
+    if (observable == CURVATURE) {
+        if (!finite(g)) return vec2(0);
+        float gradient = norm(g);
+        if (!(gradient > 0.0) || !finite(gradient)) return vec2(0);
+        vec2 n = g / gradient;
+        // div(g/|g|), in inverse cells. Positive on outward-rising circles.
+        float curvature = dot(vec3(n.y * n.y, -2.0 * n.x * n.y, n.x * n.x), h) / gradient;
+        return vec2(curvature, hill(gradient));
+    }
+
+    float scale = max(max(abs(h.x), abs(h.y)), abs(h.z));
+    if (scale == 0.0) return vec2(0);
+    vec3 H = h / scale;
+    float trace = H.x + H.z;
+    float separation = length(vec2(H.x - H.z, 2.0 * H.y));
+    float curvedness = scale * (0.5 * length(vec2(trace, separation)));
+    if (!(curvedness > 0.0) || !finite(curvedness)) return vec2(0);
+    // Dimensionless shape: cup -1, saddle 0, cap +1. Handle the isotropic axis.
+    float shape = separation == 0.0 ? -sign(trace) : atan(-trace, separation) * (2.0 / 3.141592653589793);
+    return vec2(shape, hill(curvedness));
+}
+
+// Compensate the rounding of 1+x near zero. 'precise' prevents
+// reassociation from eliminating the correction.
+float log2OnePlus(float x)
+{
+    precise float sum = 1.0 + x;
+    precise float rounded = sum - 1.0;
+    return rounded == 0.0 ? x * 1.4426950408889634 : log2(sum) * (x / rounded);
+}
+
+float normalizeSignal(float x)
+{
+    bool unsignedSignal = observable == CONCENTRATION || observable == ACTIVITY;
+    float lo = limits.x, hi = limits.y, span = limits.z;
+    if (transform == LINEAR) {
+        return unsignedSignal ? (clamp(x, lo, hi) - lo) / span : clamp(x, -hi, hi) / span;
+    }
+
+    float a = unsignedSignal ? max(x, 0.0) : abs(x);
+    float direction = unsignedSignal ? 1.0 : sign(x);
+    if (a >= hi) return direction;
+    if (transform == SIGNED_ASINH) {
+        // The normalized linear limit errs by less than 2e-7 here and
+        // preserves the ratio even if both asinh values would underflow.
+        if (hi <= 0.001 * lo) return direction * (a / hi);
+
+        // asinh(r) = log1p(r + r²/(1 + hypot(r, 1))). For large r
+        // use log(2r) without forming a potentially overflowing ratio.
+        float mapped;
+        if (a * (1.0 / 4096.0) > lo) {
+            mapped = (1.0 + log2(a) - log2(lo)) * 0.6931471805599453;
+        } else {
+            float r = a / lo;
+            mapped = log2OnePlus(r + r * r / (1.0 + sqrt(1.0 + r * r))) * 0.6931471805599453;
+        }
+        return direction * (mapped / span);
+    }
+
+    // Both hard log modes retain sign, except within the floor where R is zero.
+    if (a <= lo) return 0.0;
+    float delta = a - lo;
+    float mapped = delta < lo ? log2OnePlus(delta / lo) : log2(a) - log2(lo);
+    return direction * (mapped / span);
+}
+
+vec2 observableSample(vec2 base, vec2 t, vec2 grid)
+{
+    if (observable == CURVATURE || observable == SHAPE_INDEX) {
+        return geometry(base, t, grid);
+    }
+    vec2 value = bilinear(base, t, grid);
+    if (observable == ACTIVITY) {
+        if (!finite(value)) return vec2(0);
+        return vec2(norm(value), 1.0);
+    }
+    if (observable == RATE) return vec2(value[species], 1.0);
+
+    // The interpolation weights sum to one. Apply the residual once,
+    // after interpolating the native differences from the high part.
+    return vec2(value.x - referenceParts.y, 1.0);
+}
+
+void main()
+{
+    ivec2 sampleIndex = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(field);
+    if (any(greaterThanEqual(sampleIndex, size))) return;
+
+    vec2 grid = vec2(textureSize(state, 0));
+    vec2 p = fma(vec2(sampleIndex) + 0.5, cellsPerSample, vec2(-0.5));
+    vec2 base = floor(p), t = p - base;
+
+    vec2 result = observableSample(base, t, grid);
+    if (!finite(result)) {
+        result = vec2(0);
+    } else if (result.x != 0.0 || result.y > 0.0) {
+        float signal = normalizeSignal(result.x);
+        result = finite(signal) ? vec2(clamp(signal, -1.0, 1.0), result.y) : vec2(0);
+    }
+    imageStore(field, sampleIndex, vec4(result, 0.0, 0.0));
+}
