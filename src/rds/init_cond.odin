@@ -236,13 +236,21 @@ apply_sparse_positive_spots :: proc(settings: Reaction_Diffusion_Settings, A, B:
 	slice.fill(A, 1.)
 	slice.fill(B, 0.)
 
-	// Munafo's Nu examples favor isolated seeds. A finite disturbance is
-	// needed here because the preset has no blue equilibrium. As for Iota,
-	// round the physical radius to cells with a one-cell minimum.
-	radius := max(1, math.round(10 * (s / MUNAFO_DIFFUSION.s)))
-	centers := [?][2]int{{w / 4, h / 4}, {3 * w / 4, h / 3}, {w / 2, 3 * h / 4}}
-	for center in centers {
-		fill_disk(w, h, A, B, center[0], center[1], radius, 0.5, 0.25)
+	state := rand.create(settings.seed)
+	gen := rand.default_random_generator(&state)
+
+	// Randomly distributed seeds allow both isolated autosolitons and
+	// interacting clusters. Keep radii within the viable initialization
+	// range at the reference diffusion scale.
+	scale := s / MUNAFO_DIFFUSION.s
+	count := 24 + rand.int_max(17, gen)
+
+	for _ in 0 ..< count {
+		x := rand.int_max(w, gen)
+		y := rand.int_max(h, gen)
+		radius := max(1, math.round(f64(5 + rand.int_max(3, gen)) * scale))
+
+		fill_disk(w, h, A, B, x, y, radius, 0.5, 0.25)
 	}
 	return true
 }
