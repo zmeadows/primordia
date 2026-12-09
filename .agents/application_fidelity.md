@@ -63,3 +63,50 @@ Phase 1B can use the sharp-start positivity fixtures, Delta noise growth and
 stall, Nu slow drift, Zeta localized events, and Xi rotation and wave propagation
 as distinct diagnostics. Hold the sampled physical initial-value problem fixed
 when refining space. Preserve exact realized fields for temporal controls.
+
+## Targeted characterization (2026-12, starting at `2d4173c`)
+
+The experiments and report are under
+`~/AgentData/primordia/numerical-fidelity/phase1b-2d4173c/`. The prior bundle
+is now at the sibling `phase1a-608ef1f/`.
+
+- **Test positivity and events separately.** At the application step Zeta
+  had negative A on steps 2–5, reaching −0.04508 in an excursion with 886
+  negative cells. Matched FP64 Euler reproduced it. Quarter-step Euler and
+  two-stage FP64 RKC2 at half the application step gave nonnegative accepted
+  endpoints for all five affected presets through the first 12 application
+  intervals. This is an empirical result. Euler's sufficient A condition
+  depends on the local `B²` term as well as diffusion and feed. Eight
+  coarse Zeta steps before shared RK4 preserved an extra local spot at
+  t ≈ 224–320. Gamma's trajectory changed after one positive coarse step.
+  Fine RK4 and 1 ppm initial perturbations preserved the sampled reference
+  events.
+- **Qualify endpoint resolution separately from truncation error.** On
+  Delta Turing, FP64 Euler and RKC2 with FP32 endpoints froze at one quarter of
+  the application step. The production Euler plateau had a nonzero FP64 RHS up to 1.46e−7.
+  Full FP64 recovered growth. Existing FP32 RKC2 with four stages at 4× the
+  application step recovered onset near the FP64 result for this preset.
+  That schedule is a candidate for developed dynamics and requires separate
+  sharp-start qualification. In developed Nu, FP64 Euler at dt/1024 reached
+  2.2e−10 max error at offset 16. FP32 endpoints gave 4.3e−4 and left
+  A unchanged in 97.4% of cells despite a nonzero FP64 update. At offset 8192 the
+  two production Euler schedules kept all 28 spots and stayed within
+  0.0042 default cells of the FP64 RKC2 centroids. On the RX 6900 XT,
+  matched-step FP64 SSBO Euler cost about 2.8×–4.9× the production texture
+  kernel at 256²–1024². This measures one implementation's cost per step.
+- **Measure spatial phase and hold physical initial data fixed.** A matched
+  Xi-rate radial wave propagated at 0.08553, 0.08811 and 0.08875 default
+  cells per time unit on 256², 512² and 1024² at the same physical domain.
+  At t = 1024 the 256² and 512² fronts lagged 1024² by 3.36 and 0.67 cells. Smooth Nu approached second order. Sharp disc differences
+  also depended on how the interface was sampled. The matched Delta noise
+  gave similar onset on these grids in FP64, while its single-mode growth
+  rate converged toward the continuum. Compare exact lattice equivariance
+  on shared schedules separately from directional anisotropy and periodic
+  interactions at fixed spacing.
+- **Use phenomenon-specific horizons.** Track sharp seeds through t ≈ 512,
+  Delta growth and saturation through t ≈ 8000, Nu drift through offset
+  8192, and Xi wave phase over several passages. In developed Epsilon,
+  perturbations and temporal refinement both caused late divergence.
+  Compare late population and activity across independent starts. A small
+  same-start ensemble showed a possible coarse-Euler population shift,
+  with insufficient evidence to quantify a general tolerance.
