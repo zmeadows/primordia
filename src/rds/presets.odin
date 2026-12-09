@@ -57,7 +57,7 @@ pattern_preset_settings :: proc(preset: Pattern_Preset) -> Reaction_Diffusion_Se
 		return {
 			diffusion = PEARSON_DIFFUSION,
 			fk = {0.014, 0.039},
-			init = apply_pearson_square,
+			init = make_square_apply_fn(1 / 2.),
 			dims = [2]int{256, 256},
 			seed = 42,
 		}
@@ -65,15 +65,15 @@ pattern_preset_settings :: proc(preset: Pattern_Preset) -> Reaction_Diffusion_Se
 		return {
 			diffusion = PEARSON_DIFFUSION,
 			fk = {0.026, 0.055},
-			init = apply_pearson_square,
+			init = apply_xi_rectangles,
 			dims = [2]int{256, 256},
 			seed = 42,
 		}
 	case .Delta_Hexagonal_Lattice:
 		return {
 			diffusion = PEARSON_DIFFUSION,
-			fk = {0.030, 0.055},
-			init = apply_pearson_square,
+			fk = {0.042, 0.059},
+			init = apply_xi_rectangles,
 			dims = [2]int{256, 256},
 			seed = 42,
 		}
@@ -98,9 +98,9 @@ pattern_preset_settings :: proc(preset: Pattern_Preset) -> Reaction_Diffusion_Se
 		return {
 			diffusion = PEARSON_DIFFUSION,
 			fk = {0.022, 0.061},
-			init = apply_pearson_square,
+			init = apply_xi_rectangles,
 			dims = [2]int{256, 256},
-			seed = 42,
+			seed = 3400891764867007593,
 		}
 	case .Eta_Spots_And_Worms:
 		return {
@@ -114,7 +114,7 @@ pattern_preset_settings :: proc(preset: Pattern_Preset) -> Reaction_Diffusion_Se
 		return {
 			diffusion = PEARSON_DIFFUSION,
 			fk = {0.030, 0.057},
-			init = apply_pearson_square,
+			init = apply_sparse_positive_spots,
 			dims = [2]int{256, 256},
 			seed = 42,
 		}
@@ -122,7 +122,7 @@ pattern_preset_settings :: proc(preset: Pattern_Preset) -> Reaction_Diffusion_Se
 		return {
 			diffusion = MUNAFO_DIFFUSION,
 			fk = {0.046, 0.0594},
-			init = apply_negative_spot_clusters,
+			init = apply_xi_rectangles,
 			dims = [2]int{458, 458},
 			seed = 42,
 		}
@@ -130,7 +130,7 @@ pattern_preset_settings :: proc(preset: Pattern_Preset) -> Reaction_Diffusion_Se
 		return {
 			diffusion = PEARSON_DIFFUSION,
 			fk = {0.050, 0.063},
-			init = apply_pearson_square,
+			init = make_square_apply_fn(2 / 3.),
 			dims = [2]int{256, 256},
 			seed = 42,
 		}
@@ -146,7 +146,7 @@ pattern_preset_settings :: proc(preset: Pattern_Preset) -> Reaction_Diffusion_Se
 		return {
 			diffusion = PEARSON_DIFFUSION,
 			fk = {0.046, 0.065},
-			init = apply_pearson_square,
+			init = make_square_apply_fn(2 / 3.),
 			dims = [2]int{256, 256},
 			seed = 42,
 		}
@@ -173,22 +173,22 @@ pattern_preset_settings :: proc(preset: Pattern_Preset) -> Reaction_Diffusion_Se
 			fk = {0.060, 0.0609},
 			init = apply_blue_rectangles,
 			dims = [2]int{256, 256},
-			seed = 42,
+			seed = 5234097631039318997,
 		}
 	case .Rho_Negative_Bubbles:
 		return {
 			diffusion = MUNAFO_DIFFUSION,
 			fk = {0.090, 0.059},
-			init = make_bubble_islands_apply_fn(false),
-			dims = [2]int{458, 458},
+			init = apply_blue_rectangles,
+			dims = [2]int{256, 256},
 			seed = 42,
 		}
 	case .Sigma_Positive_Bubbles:
 		return {
 			diffusion = MUNAFO_DIFFUSION,
 			fk = {0.090, 0.057},
-			init = make_bubble_islands_apply_fn(true),
-			dims = [2]int{458, 458},
+			init = apply_xi_rectangles,
+			dims = [2]int{256, 256},
 			seed = 42,
 		}
 	}
