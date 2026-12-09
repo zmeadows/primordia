@@ -52,6 +52,7 @@ Source code is authoritative for current behavior, not necessarily intended beha
 ## Performance and optimization
 
 - Be performance-conscious by default, especially in hot paths. Consider data layout, locality, allocation frequency, ownership, and unnecessary work; prefer inexpensive improvements compatible with correctness and readability.
+- Balance numerical fidelity, computational performance, and implementation complexity according to demonstrated application requirements. Treat throughput as one measure of suitability.
 - Require a concrete performance problem and empirical justification for complicated optimizations. Profile or benchmark rather than assuming compiler or hardware behavior. Keep experiments focused and comparisons equivalent in workload, initial conditions, compiler options, and execution conditions.
 - Preserve numerical semantics. Document consequential changes to precision, floating-point behavior, operation ordering, or stability assumptions. Obtain explicit approval before sacrificing correctness for performance.
 - Use existing profiling and benchmarking infrastructure; do not add persistent infrastructure speculatively.
@@ -74,7 +75,7 @@ The task list at the top of `notes/rds.md` is maintained by the project owner. A
 - Keep simulation state, numerical integration, visualization, and benchmarking responsibilities distinct.
 - `src/rds/` (`rds`) owns the implementation-independent mathematical model, settings, presets, initial conditions, parameter derivation, and numerical constants. It must not depend on either solver or graphics infrastructure. Use `f64` as the canonical precision for shared floating-point parameters and initial conditions.
 - `src/rds/cpu/` (`rds_cpu`) owns the independent `f64` CPU reference integrator for numerical computation and validation, not production visualization or real-time performance. Preserve its accuracy, straightforward implementation, and existing useful optimizations. Do not maintain a separate FP32 CPU solver merely for comparison.
-- `src/rds/gpu/` (`rds_gpu`) owns the production `f32` GPU integrator and simulation resources. Convert shared parameters and initial conditions to `f32` at this boundary. Keep GPU execution and storage details out of the shared model.
+- `src/rds/gpu/` (`rds_gpu`) owns the production GPU integrator and simulation resources. FP32 integration is the current production baseline. Convert shared parameters and initial conditions to the GPU representation at this boundary. Keep GPU execution and storage details out of the shared model. Research may explore FP64, mixed precision, and compensated arithmetic. Permanent changes to production precision or storage architecture require explicit approval.
 - The application is intended to use the GPU solver directly. Do not introduce common solver interfaces, runtime polymorphism, procedure-pointer dispatch, wrappers, or adapters merely to make the solvers interchangeable. Prefer independent types and similarly named procedures where semantics agree.
 - Preserve explicit allocation, destruction, and resource ownership. Do not conceal expensive work, especially GPU synchronization and readback, behind innocuous-looking interfaces.
 - Keep concentration storage private to its owning implementation. Callers, including tests, must not depend on physical sizes, layouts, strides, or indices. Logical dimensions and scalar parameters may be accessed directly. Use consistent logical cell ordering and bulk state retrieval for comparisons, not a shared physical representation or individual GPU cell readbacks.
@@ -83,13 +84,13 @@ The task list at the top of `notes/rds.md` is maintained by the project owner. A
 
 ## Numerical validation
 
-- Preserve `tests/rds_cpu` (analytical validation of the CPU reference) and `tests/rds_gpu` (FP32 GPU comparisons against the FP64 CPU reference).
+- Preserve analytical validation of the FP64 CPU reference in `tests/rds_cpu` and comparisons of the production GPU integrator (currently FP32) against that reference in `tests/rds_gpu`.
 - Preserve single-step comparisons from equivalent starting states to isolate integration errors, and multi-step comparisons of independently evolved states to measure accumulated differences. Use equivalent model parameters, initial conditions, and timesteps, accounting for precision differences; do not require bitwise equality across precisions or execution architectures.
-- For numerical integration research or changes to integrators, timesteps, accuracy tiers, or benchmark workloads, consult `.agents/benchmark_research.md` for findings on initial states, references, and FP32 accuracy.
+- For numerical integration research or changes to integrators, timesteps, accuracy tiers, or benchmark workloads, consult `.agents/benchmark_research.md` and `.agents/application_fidelity.md`.
 
 ## Benchmarking and operational requirements
 
-- `benchmarks/rds` measures only the production FP32 GPU integrator, at one accuracy-selected configuration per workload and tier. The CPU reference is not a production performance target and is not benchmarked. Define workloads within the benchmark package, independently of application presets and defaults.
+- `benchmarks/rds` measures only the production GPU integrator (currently FP32), at one accuracy-selected configuration per workload and tier. The CPU reference is not a production performance target and is not benchmarked. Define workloads within the benchmark package, independently of application presets and defaults.
 - `benchmarks/history/rds_cpu_history.csv` is an immutable retired archive; do not modify, read, or compare against it. Preserve the schema and column order of `benchmarks/history/rds_gpu_history.csv` unless changes are approved.
 - Increment `PROTOCOL_VERSION` when workload or measurement methodology changes invalidate historical comparisons, not merely for integrator changes. Obtain explicit approval before recording a baseline or publishing results to benchmark history.
 - Measure completed GPU integration work, not asynchronous submission alone. Exclude unrelated initialization, rendering, and state readback from throughput measurements. Record GPU and driver provenance and identify incompatible protocols, hardware, or drivers in comparisons.
