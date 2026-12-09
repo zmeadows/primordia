@@ -110,3 +110,44 @@ is now at the sibling `phase1a-608ef1f/`.
   Compare late population and activity across independent starts. A small
   same-start ensemble showed a possible coarse-Euler population shift,
   with insufficient evidence to quantify a general tolerance.
+
+## Work–precision screening (2026-12, starting at `bd8c2bf`)
+
+Artifacts and replay instructions are in
+`~/AgentData/primordia/numerical-fidelity/phase2a-bd8c2bf/`. The screen used
+the RX 6900 XT. It narrows NVIDIA qualification and leaves production design open.
+
+- Wide accepted storage recovered weak growth across sampled steps. At Delta
+  amplitude 2⁻²⁷, full FP64, FP64 state with FP32 increments, and compensated
+  FP32 RKC2 tracked the linearized mode through 1024 units at h = 0.125, 0.5
+  and 2. FP32 endpoints were about 60% low. Wide storage with the base
+  narrowed before the RHS gave −94% to +219% amplitude error despite reasonable
+  broadband onset. Subtract neighbors in the wide representation before testing
+  lower-precision stencil sums. Retain precision through base reaction cancellation
+  and ensure compensated parts enter later RHS evaluations.
+- Positive, stable steps can still spoil a sharp transient. Natural RK4 at
+  h = 0.5 met the Gamma and Zeta early error targets and was positive on all five
+  tested sharp starts. Mixed RKC2 at (h, m) = (0.125, 2) gave max errors below
+  0.0028 there. Increasing the step at simulated t = 8 preserved the sampled local
+  Zeta event for both methods. Assess attenuation at fixed grid before using a
+  higher RKC2 degree to cover a sharp step. A degree-eight checkerboard test
+  retained 0.952 of a mode that should have fallen to 0.00231 in one step.
+- The FP32 rounding floor can affect a slow, meaningful trajectory. Developed Nu
+  kept all 28 spots at Euler h = 1/128, but worst centroid error was 0.211 default
+  cells at offset 8192. Euler h = 0.5 stayed within 0.001 cell. Mixed and
+  compensated RKC2 (1, 3) were within 1.2e−6 cells.
+- Adaptive whole-field detection and accepted positivity need separate checks.
+  FP32 adaptive Delta stopped at t ≈ 314 with cap h = 0.125. With cap 0.5 it
+  reached 8192 and changed the dominant peak. The negative-endpoint trace found
+  none on the sampled adaptive presets, but a loose-tolerance scale-16 impulse
+  at hD_A = 1.124 was accepted with four negative cells. Shared-schedule
+  equivariance was exact on the test grid. Independently computed adaptive
+  schedules differed under a lattice transform.
+- Keep natural and exact-output policies separate. In Delta, exact outputs
+  every 0.5 units changed the h = 2 trajectory from 600 to 2400 steps through
+  t = 1200. FP32 B standard deviation fell 12% relative to natural stepping,
+  while mixed differed by 6.4e−9 max. At 1024² in paired developed Nu timings
+  with (h, m) = (0.5, 8), mixed and compensated SSBO RKC2 advanced about 1440
+  and 1620 wall units/s versus 652 for full FP64. Mixed and compensated tied
+  at 2048² in the radial pilot. Compare those costs on the target driver at
+  matched fidelity, including isolated step latency and the display conversion.
