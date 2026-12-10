@@ -109,9 +109,6 @@ run :: proc() -> bool {
 	window := graphics.context_create(visible = true, width = initial_width, height = WINDOW_HEIGHT)
 	if window == nil do return false
 	defer graphics.context_destroy(window)
-	// Keep the initial fixed-size window hint that allows tiling compositors
-	// to float the application, then enable interactive resizing.
-	glfw.SetWindowAttrib(window, glfw.RESIZABLE, 1)
 
 	glfw.SwapInterval(1)
 	fmt.printfln("OpenGL %s; %s", gl.GetString(gl.VERSION), gl.GetString(gl.RENDERER))
@@ -312,7 +309,7 @@ run :: proc() -> bool {
 		}
 		accept_navigation := !escape && !focus_lost && glfw.GetWindowAttrib(window, glfw.FOCUSED) != 0
 		gui_navigate_viewport(&navigation, viewport, grid, accept_navigation, keys)
-		gui_top_bar(&navigation.camera, grid, viewport.size.x > 0, displayed_statistics)
+		gui_top_bar(&navigation.camera, grid, viewport.size.x > 0, displayed_statistics, gui.bold_font)
 
 		visualization_error := visualization.update(
 			&visual,

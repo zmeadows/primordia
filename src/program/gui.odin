@@ -28,10 +28,15 @@ INITIAL_BAR_HEIGHT :: FONT_SIZE + 2 * FRAME_PADDING_Y
 // every significant digit of the preset diffusion scales. If none is installed,
 // ImGui's built-in font draws Greek letters as its fallback glyph, and the rest
 // of each name still identifies the preset.
-FONT_PATHS :: [?]cstring {
-	"/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-	"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-	"/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+FONT_PATHS :: [?]struct {
+	regular, bold: cstring,
+} {
+	{"/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf"},
+	{"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"},
+	{
+		"/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+		"/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+	},
 }
 
 // The interface follows the gruvbox dark palette, like the logo.
@@ -60,6 +65,7 @@ LOGO_WIDTH_FRACTION :: 0.75
 // cell count and diffusion scale. A zero cell count denotes no reference.
 Gui :: struct {
 	imgui_context:         ^imgui.Context,
+	bold_font:             ^imgui.Font,
 	logo:                  ^image.Image,
 	logo_texture:          u32,
 	logo_texture_size:     [2]i32,
@@ -80,16 +86,21 @@ gui_create :: proc(window: glfw.WindowHandle) -> (gui: Gui, ok: bool) {
 	io := imgui.GetIO()
 	io.IniFilename = nil
 
-	font: ^imgui.Font
+	font, bold_font: ^imgui.Font
 	for path in FONT_PATHS {
-		if !os.exists(string(path)) do continue
-		font = imgui.FontAtlas_AddFontFromFileTTF(io.Fonts, path, FONT_SIZE)
-		if font != nil do break
+		if !os.exists(string(path.regular)) do continue
+		font = imgui.FontAtlas_AddFontFromFileTTF(io.Fonts, path.regular, FONT_SIZE)
+		if font == nil do continue
+		if os.exists(string(path.bold)) {
+			bold_font = imgui.FontAtlas_AddFontFromFileTTF(io.Fonts, path.bold, FONT_SIZE)
+		}
+		break
 	}
 	if font == nil {
 		fmt.eprintln("No system font with Greek glyphs was found; using the Dear ImGui default font")
-		imgui.FontAtlas_AddFontDefaultVector(io.Fonts)
+		font = imgui.FontAtlas_AddFontDefaultVector(io.Fonts)
 	}
+	if bold_font == nil do bold_font = font
 
 	imgui.StyleColorsDark()
 	style := imgui.GetStyle()
@@ -157,7 +168,7 @@ gui_create :: proc(window: glfw.WindowHandle) -> (gui: Gui, ok: bool) {
 	}
 	assert(logo.channels == 4 && logo.depth == 8)
 
-	return {imgui_context = imgui_context, logo = logo, auto_scale_diffusion = true}, true
+	return {imgui_context = imgui_context, bold_font = bold_font, logo = logo, auto_scale_diffusion = true}, true
 }
 
 gui_destroy :: proc(gui: ^Gui) {

@@ -180,11 +180,21 @@ gui_navigate_viewport :: proc(
 	if !held do navigation.gesture = .None
 }
 
-gui_top_bar :: proc(camera: ^Camera, grid: [2]f64, viewport_available: bool, statistics: Runtime_Statistics) {
+gui_top_bar :: proc(
+	camera: ^Camera,
+	grid: [2]f64,
+	viewport_available: bool,
+	statistics: Runtime_Statistics,
+	bold_font: ^imgui.Font,
+) {
 	if !imgui.BeginMainMenuBar() do return
 	defer imgui.EndMainMenuBar()
 
+	FIT_LABEL :: "Fit to View"
+	regular_font := imgui.GetFont()
+	imgui.PushFontFloat(bold_font, 0)
 	if imgui.BeginMenu("View") {
+		imgui.PushFontFloat(regular_font, 0)
 		if imgui.MenuItem(
 			"Zoom In",
 			"+",
@@ -197,42 +207,84 @@ gui_top_bar :: proc(camera: ^Camera, grid: [2]f64, viewport_available: bool, sta
 		if imgui.MenuItem("Zoom Out", minus, enabled = viewport_available && camera.magnification > 1) {
 			camera_zoom(camera, grid, {0.5, 0.5}, -1)
 		}
-		if imgui.MenuItem("Fit to Simulation", ".") do camera_fit(camera, grid)
+		if imgui.MenuItem(FIT_LABEL, ".") do camera_fit(camera, grid)
+		imgui.PopFont()
 		imgui.EndMenu()
 	}
 
-	rate, mcups, fps: cstring = "Rate —", "MCUPS —", "FPS —"
+	style := imgui.GetStyle()
+	controls_width :=
+		imgui.CalcTextSize(FIT_LABEL).x +
+		2 * style.FramePadding.x +
+		style.ItemSpacing.x +
+		imgui.CalcTextSize("00000×").x
+	imgui.PopFont()
+
+	INACTIVE :: "—"
+	rate, mcups, fps: cstring = INACTIVE, INACTIVE, INACTIVE
+	rate_target := fmt.ctprintf("/%.0f", SIMULATED_TIME_PER_SECOND)
 	if statistics.rates_measured {
-		rate = fmt.ctprintf("Rate %.0f of %.0f per s", statistics.simulated_time_per_second, SIMULATED_TIME_PER_SECOND)
-		mcups = fmt.ctprintf("MCUPS %.0f", statistics.mcups)
+		rate = fmt.ctprintf("%.0f", statistics.simulated_time_per_second)
+		mcups = fmt.ctprintf("%.0f", statistics.mcups)
 	}
-	if statistics.frames_per_second > 0 do fps = fmt.ctprintf("FPS %.0f", statistics.frames_per_second)
-	stats := [?]cstring{fmt.ctprintf("Time %.1f", statistics.simulated_time), rate, mcups, fps}
-	tooltips := [len(stats)]cstring {
-		"Simulated time since the initial state",
-		"Simulated time per real second, and the target",
-		"Millions of completed cell updates per real second",
-		"Frames drawn per real second",
+	if statistics.frames_per_second > 0 do fps = fmt.ctprintf("%.0f", statistics.frames_per_second)
+
+	Statistic :: struct {
+		label, value, width_example, tooltip: cstring,
+		value_x, value_width, width:          f32,
+	}
+	stats := [?]Statistic {
+		{
+			label = "Time",
+			value = fmt.ctprintf("%.1f", statistics.simulated_time),
+			width_example = "0000.0",
+			tooltip = "Simulated time since the initial state",
+		},
+		{
+			label = "Rate",
+			value = rate,
+			width_example = "000",
+			tooltip = "Measured simulated time per real second / target simulated time per real second",
+		},
+		{
+			label = "MCUPS",
+			value = mcups,
+			width_example = "00000",
+			tooltip = "Millions of completed cell updates per real second",
+		},
+		{label = "FPS", value = fps, width_example = "000", tooltip = "Frames drawn per real second"},
+	}
+	RATE_INDEX :: 1
+	target_width := imgui.CalcTextSize(rate_target).x
+	for &stat in stats {
+		stat.value_x = imgui.CalcTextSize(stat.label).x + style.ItemInnerSpacing.x
 	}
 
-	style := imgui.GetStyle()
+	separator_gap := style.ItemSpacing.x
+	separator_width := 2 * separator_gap + 1
+	stats_width := f32(len(stats) - 1) * separator_width
+	imgui.PushFontFloat(bold_font, 0)
+	for &stat, i in stats {
+		stat.value_width = imgui.CalcTextSize(stat.value).x
+		stat.value_x += max(0, imgui.CalcTextSize(stat.width_example).x - stat.value_width)
+		stat.width = stat.value_x + stat.value_width
+		if i == RATE_INDEX do stat.width += target_width
+		stats_width += stat.width
+	}
+	imgui.PopFont()
+
 	gap := 2 * style.ItemSpacing.x
 	left := imgui.GetCursorPosX() + gap
 	width := imgui.GetWindowWidth()
 	right := width - style.WindowPadding.x
-	controls_width :=
-		imgui.CalcTextSize("Fit").x + 2 * style.FramePadding.x + style.ItemSpacing.x + imgui.CalcTextSize("00000×").x
-	stats_width: f32
-	for stat in stats do stats_width += imgui.CalcTextSize(stat).x + style.ItemSpacing.x
-	stats_width -= style.ItemSpacing.x
-
-	// Let the center controls shift left before dropping statistics that no
-	// longer fit. With almost no room, the View menu alone still provides Fit.
+	// Shift the center controls left when space is tight, then omit the
+	// leftmost statistics as needed. The View menu always provides Fit.
 	controls_x := max(left, min((width - controls_width) / 2, right - stats_width - gap - controls_width))
 	if controls_x + controls_width <= right {
 		imgui.SetCursorPosX(controls_x)
-		if imgui.Button("Fit") do camera_fit(camera, grid)
-		imgui.SetItemTooltip("Fit to Simulation (.)")
+		imgui.PushFontFloat(bold_font, 0)
+		if imgui.Button(FIT_LABEL) do camera_fit(camera, grid)
+		imgui.SetItemTooltip("Fit to View (.)")
 		magnification := camera.magnification
 		label: cstring = "1×"
 		if magnification > 1 {
@@ -240,23 +292,46 @@ gui_top_bar :: proc(camera: ^Camera, grid: [2]f64, viewport_available: bool, sta
 		}
 		imgui.AlignTextToFramePadding()
 		imgui.TextUnformatted(label)
+		imgui.PopFont()
 		left = controls_x + controls_width + gap
 	}
 
 	first := len(stats)
 	stats_x := right
 	for i := len(stats) - 1; i >= 0; i -= 1 {
-		x := stats_x - imgui.CalcTextSize(stats[i]).x
-		if first < len(stats) do x -= style.ItemSpacing.x
+		x := stats_x - stats[i].width
+		if first < len(stats) do x -= separator_width
 		if x < left do break
 		stats_x, first = x, i
 	}
-	if first < len(stats) {
+
+	draw_list := imgui.GetWindowDrawList()
+	muted := imgui.GetColorU32ImVec4(SECTION_COLOR)
+	emphasis := imgui.GetColorU32(.Text)
+	font_size := imgui.GetFontSize()
+	for i := first; i < len(stats); i += 1 {
+		stat := stats[i]
 		imgui.SetCursorPosX(stats_x)
-		for i := first; i < len(stats); i += 1 {
-			imgui.AlignTextToFramePadding()
-			imgui.TextUnformatted(stats[i])
-			imgui.SetItemTooltip("%s", tooltips[i])
+		p := imgui.GetCursorScreenPos()
+		imgui.Dummy({stat.width, imgui.GetFrameHeight()})
+		imgui.SetItemTooltip("%s", stat.tooltip)
+
+		p.y += style.FramePadding.y
+		imgui.DrawList_AddText(draw_list, p, muted, stat.label)
+		value_pos := p + imgui.Vec2{stat.value_x, 0}
+		if stat.value == INACTIVE {
+			imgui.DrawList_AddText(draw_list, value_pos, muted, stat.value)
+		} else {
+			imgui.DrawList_AddTextImFontPtr(draw_list, bold_font, font_size, value_pos, emphasis, stat.value)
+			if i == RATE_INDEX {
+				imgui.DrawList_AddText(draw_list, value_pos + imgui.Vec2{stat.value_width, 0}, muted, rate_target)
+			}
+		}
+		stats_x += stat.width
+		if i + 1 < len(stats) {
+			x := p.x + stat.width + separator_gap
+			imgui.DrawList_AddLineV(draw_list, x, p.y + 2, p.y + font_size - 2, imgui.GetColorU32(.Separator))
+			stats_x += separator_width
 		}
 	}
 }
