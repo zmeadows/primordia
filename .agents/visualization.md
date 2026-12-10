@@ -3,10 +3,10 @@
 ## Mathematical field
 
 - The visualization owns one viewport-aligned RG32F field. R is the
-  normalized signed signal and G is local mathematical confidence. Exact
-  sample fetches, confidence blending and color resolution happen in the
-  diagnostic draw. The application encodes the resolved linear color for
-  its framebuffer with `GL_FRAMEBUFFER_SRGB` disabled.
+  normalized signal (signed or unsigned) and G is local mathematical
+  confidence. Artistic shading fetches each sample separately and resolves
+  the colors in linear light. The draw encodes the result for a framebuffer
+  with `GL_FRAMEBUFFER_SRGB` disabled.
 - Rates use the instantaneous lattice operator and the Euler parameters:
   round f and k individually, then add in FP32. The Phase 2.1 prototype
   rounded the canonical f+k once. Frozen Kappa differs by one FP32 ulp in
@@ -20,23 +20,40 @@
   local support. The storage precision limits weak signals even when their
   confidence is one, as seen on Eta below the provisional 1e-7 activity floor.
 - Linear, logarithmic and asinh normalization preserve sign for signed
-  observables. The weighted view can use sign or magnitude through
-  `visualization.Appearance`, which only affects the draw. Numeric settings
-  and references live in `visualization.Configuration`. Field storage is
+  observables. `visualization.update` receives mathematical configuration
+  and sampling. Shader selection and settings reach only `visualization.draw`.
+  Field storage is
   eight bytes per sample, so 4×4 at 2560×1440 is 450 MiB. Automatic sampling
   lowers its factor if needed to fit the GL dimension limit. A rejected size
   or allocation leaves the viewport blank with an error in the sidebar.
 
+## Scientific Visualization
+
+- Palette stops and picker colors are sRGB. The renderer stores decoded stops
+  and interpolates them in FP32. Hardware linear filtering on Radeon with Mesa
+  introduces interpolation quantization, most noticeable with widely
+  spaced stops such as Pearson. The preview uses the same stops and interpolation. Palette
+  lookup, contours, and confidence blending precede sample resolution.
+- Contours use a bounded local search in the viewport-aligned samples. The
+  renderer brackets the nearest interior level along an axis, interpolates
+  between adjacent samples, and projects the distance onto an estimated
+  normal. An exact-level plateau contributes along its boundary with a
+  different value. A wide centered gradient alone missed steep clipped
+  ramps and overpainted plateau edges. The finite search is approximate
+  where nearby crossings compete or the local contour bends sharply.
+
 ## Visualization sidebar
 
-- The right sidebar edits `Configuration` and `Appearance` only. The
-  visualization package remains the authority for observable classification
+- The sidebar edits preset values spanning the mathematical and artistic
+  stages. Sampling stays separate from preset comparison and restoration.
+  The visualization package remains the authority for observable classification
   and for accepting limits, midpoints and references; the sidebar adds only
   text parsing and the policy that crossing ordered limits moves the other
   limit, keeping a linear window's width or a logarithmic range's ratio.
-- The sidebar is drawn after `update`, so its error and effective sample
-  factor describe the field drawn that frame; configuration edits reach the
-  next update. Rates for equilibria are those of the live simulation.
+- Field update and rendering take place before sidebar edits so a preset's
+  two stages first appear together on the next frame. The sidebar reports
+  errors and effective sampling from the completed update. Equilibrium
+  rates come from the live simulation.
 - Numeric fields use `InputText` with `LiveEditOnInputText` off, which applies
   text only on Enter or loss of focus. `InputScalar` was unsuitable: its
   `sscanf` parse silently takes a numeric prefix (`1.2.3` as 1.2, `1e` as 1)

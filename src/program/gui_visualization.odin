@@ -68,22 +68,6 @@ TRANSFORM_DESCRIPTIONS := [visualization.Transform]cstring {
 	.Asinh       = "asinh(x / knee): nearly linear well below the soft knee and logarithmic above it, without a hard floor.",
 }
 
-@(rodata)
-DIAGNOSTIC_NAMES := [visualization.Diagnostic]cstring {
-	.Weighted      = "Weighted",
-	.Magnitude     = "Magnitude",
-	.Signed_Signal = "Signed signal",
-	.Confidence    = "Confidence",
-}
-
-@(rodata)
-DIAGNOSTIC_DESCRIPTIONS := [visualization.Diagnostic]cstring {
-	.Weighted      = "The normalized signal, fading to a neutral color as confidence falls.",
-	.Magnitude     = "The magnitude of the normalized signal, ignoring confidence.",
-	.Signed_Signal = "The normalized signal, negative in blue and positive in orange, ignoring confidence.",
-	.Confidence    = "Confidence alone. It is one for observables other than curvature and shape index, and zero for invalid samples.",
-}
-
 Sampling_Choice :: struct {
 	sampling:    visualization.Sampling,
 	name:        cstring,
@@ -120,16 +104,13 @@ Visualization_Sidebar :: struct {
 	rejected:       bool,
 }
 
-// Draws the visualization sidebar along the right edge of the window. It edits
-// the mathematical configuration, which the next field update applies, and
-// the appearance of this frame's draw, but never the simulation. field_error
-// and sample_factor describe the field updated this frame. sample_factor is
-// zero without a field. Equilibrium references are resolved from the rates of
-// that field's simulation.
+// Field status describes the update and draw just completed. Configuration
+// edits reach both stages together on the next frame.
 gui_visualization_sidebar :: proc(
 	sidebar: ^Visualization_Sidebar,
-	config: ^visualization.Configuration,
-	appearance: ^visualization.Appearance,
+	preset: ^visualization.Preset,
+	settings: ^visualization.Settings,
+	sampling: ^visualization.Sampling,
 	rates: rds.Feed_Kill_Rates,
 	field_error: cstring,
 	sample_factor: i32,
@@ -145,21 +126,76 @@ gui_visualization_sidebar :: proc(
 	imgui.SetCursorPosX((imgui.GetWindowWidth() - imgui.CalcTextSize(heading).x) / 2)
 	imgui.TextUnformatted(heading)
 	imgui.PopFont()
-	if field_error != nil do error_text(field_error)
 
+	imgui.SetNextItemWidth(FILL)
+	if imgui.BeginCombo("##visualization_preset", visualization.PRESET_NAMES[preset^], {.HeightLargest}) {
+		for name, candidate in visualization.PRESET_NAMES {
+			selected := candidate == preset^
+			if imgui.Selectable(name, selected) {
+				preset^ = candidate
+				settings^ = visualization.preset_settings(candidate)
+				sidebar^ = {}
+			}
+			if selected do imgui.SetItemDefaultFocus()
+		}
+		imgui.EndCombo()
+	}
+	preset_settings := visualization.preset_settings(preset^)
+	modified := settings^ != preset_settings
+	imgui.BeginDisabled(!modified)
+	restored := imgui.Button("Restore Preset")
+	imgui.EndDisabled()
+	if restored {
+		settings^ = preset_settings
+		sidebar^ = {}
+	} else if modified {
+		imgui.SameLine()
+		imgui.TextColored(MODIFIED_COLOR, "Modified")
+	}
+
+	gui_mathematical_field(sidebar, &settings.field, rates, field_error)
+	gui_shader(&settings.artistic, settings.field.observable)
+
+	section("Sampling")
+	row_label("Samples", "Field samples per viewport pixel, averaged in linear light.")
+	selected_sampling: Sampling_Choice
+	for choice in SAMPLING_CHOICES {
+		if choice.sampling == sampling^ do selected_sampling = choice
+	}
+	if imgui.BeginCombo("##sampling", selected_sampling.name, {.HeightLargest}) {
+		for choice in SAMPLING_CHOICES {
+			selected := choice.sampling == sampling^
+			if imgui.Selectable(choice.name, selected) do sampling^ = choice.sampling
+			tooltip(choice.description)
+			if selected do imgui.SetItemDefaultFocus()
+		}
+		imgui.EndCombo()
+	} else {
+		tooltip(selected_sampling.description)
+	}
+	if sampling^ == .Automatic && sample_factor > 0 {
+		imgui.TextDisabledUnformatted(fmt.ctprintf("Using %d × %d samples per pixel", sample_factor, sample_factor))
+	}
+}
+
+gui_mathematical_field :: proc(
+	sidebar: ^Visualization_Sidebar,
+	config: ^visualization.Configuration,
+	rates: rds.Feed_Kill_Rates,
+	field_error: cstring,
+) {
 	before := config^
 	edited := false
 
-	section("Observable")
+	section("Mathematical Field")
+	if field_error != nil do error_text(field_error)
+	imgui.TextUnformatted("Observable")
 	imgui.SetNextItemWidth(FILL)
 	if choice_combo("##observable", &config.observable, OBSERVABLE_NAMES, OBSERVABLE_DESCRIPTIONS) {
 		config.normalization = visualization.default_normalization(
 			config.observable,
 			visualization.initial_transform(config.observable),
 		)
-		// Each observable's default weighted view.
-		appearance.signed_signal =
-			config.observable == .Rate || config.observable == .Total_Rate || config.observable == .Shape_Index
 	}
 	if visualization.uses_species(config.observable) {
 		row_label("Species", "The species whose concentration the observable describes.")
@@ -261,35 +297,6 @@ gui_visualization_sidebar :: proc(
 		imgui.TextDisabledUnformatted("Curvedness, concentration/cell²")
 	}
 
-	section("Sampling")
-	row_label("Samples", "Field samples per viewport pixel, averaged in linear light.")
-	selected_sampling: Sampling_Choice
-	for choice in SAMPLING_CHOICES {
-		if choice.sampling == config.sampling do selected_sampling = choice
-	}
-	if imgui.BeginCombo("##sampling", selected_sampling.name, {.HeightLargest}) {
-		for choice in SAMPLING_CHOICES {
-			selected := choice.sampling == config.sampling
-			if imgui.Selectable(choice.name, selected) do config.sampling = choice.sampling
-			tooltip(choice.description)
-			if selected do imgui.SetItemDefaultFocus()
-		}
-		imgui.EndCombo()
-	} else {
-		tooltip(selected_sampling.description)
-	}
-	if config.sampling == .Automatic && sample_factor > 0 {
-		imgui.TextDisabledUnformatted(fmt.ctprintf("Using %d × %d samples per pixel", sample_factor, sample_factor))
-	}
-
-	section("Appearance")
-	row_label("Display", "How the field is drawn. Changing it reuses the field.")
-	choice_combo("##display", &appearance.diagnostic, DIAGNOSTIC_NAMES, DIAGNOSTIC_DESCRIPTIONS)
-	if appearance.diagnostic == .Weighted && !unsigned {
-		imgui.Checkbox("Signed appearance", &appearance.signed_signal)
-		tooltip("Color negative values blue and positive values orange instead of showing magnitude.")
-	}
-
 	// Feedback describes the latest edit and becomes stale once anything else
 	// changes the configuration.
 	if config^ != before && !edited do sidebar^ = {}
@@ -325,11 +332,11 @@ choice_combo :: proc(label: cstring, value: ^$E, names, descriptions: [E]cstring
 				value^ = choice
 				changed = true
 			}
-			tooltip(descriptions[choice])
+			if descriptions[choice] != nil do tooltip(descriptions[choice])
 			if selected do imgui.SetItemDefaultFocus()
 		}
 		imgui.EndCombo()
-	} else {
+	} else if descriptions[value^] != nil {
 		tooltip(descriptions[value^])
 	}
 	return changed

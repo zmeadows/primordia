@@ -103,7 +103,9 @@ run :: proc() -> bool {
 	visual, visual_ok := visualization.create()
 	if !visual_ok do return false
 	defer visualization.destroy(&visual)
-	appearance: visualization.Appearance
+	visualization_preset := visualization.STARTUP_PRESET
+	visualization_settings := visualization.preset_settings(visualization_preset)
+	sampling := visualization.Sampling.Automatic
 	visualization_sidebar: Visualization_Sidebar
 
 	key_presses: Key_Presses
@@ -289,23 +291,28 @@ run :: proc() -> bool {
 			}
 			viewport = visualization.fit_viewport(region, {sim.width_logical, sim.height_logical})
 		}
-		visualization_error := visualization.update(&visual, &sim, sim_settings.fk, viewport.size)
+		visualization_error := visualization.update(
+			&visual,
+			&sim,
+			sim_settings.fk,
+			viewport.size,
+			visualization_settings.field,
+			sampling,
+		)
+		gl.ClearColor(0.114, 0.125, 0.129, 1)
+		gl.Clear(gl.COLOR_BUFFER_BIT)
+		visualization.draw(&visual, viewport, visualization_settings.artistic)
 
-		// The sidebar reports the field just updated, which mathematical edits
-		// change at the next update. Appearance edits apply to this draw.
 		sample_factor := visual.sample_factor if visual.field_valid else 0
 		gui_visualization_sidebar(
 			&visualization_sidebar,
-			&visual.config,
-			&appearance,
+			&visualization_preset,
+			&visualization_settings,
+			&sampling,
 			sim_settings.fk,
 			visualization_error,
 			sample_factor,
 		)
-
-		gl.ClearColor(0.114, 0.125, 0.129, 1)
-		gl.Clear(gl.COLOR_BUFFER_BIT)
-		visualization.draw(&visual, viewport, appearance)
 
 		gui_render()
 		glfw.SwapBuffers(window)

@@ -49,18 +49,6 @@ Sampling :: enum i32 {
 	X4        = 4,
 }
 
-Diagnostic :: enum i32 {
-	Weighted,
-	Magnitude,
-	Signed_Signal,
-	Confidence,
-}
-
-Appearance :: struct {
-	diagnostic:    Diagnostic,
-	signed_signal: bool, // use sign in the confidence-weighted view
-}
-
 // Linear limits describe a window for unsigned observables and ±upper for
 // signed observables. Log limits are a hard magnitude floor and ceiling.
 // Asinh uses lower as its soft knee and upper as its magnitude ceiling.
@@ -72,7 +60,6 @@ Configuration :: struct {
 	normalization:       Normalization,
 	gradient_midpoint:   f32, // concentration/cell
 	curvedness_midpoint: f32, // concentration/cell²
-	sampling:            Sampling,
 }
 
 default_normalization :: proc(observable: Observable, transform: Transform) -> Normalization {
@@ -107,18 +94,6 @@ initial_transform :: proc(observable: Observable) -> Transform {
 		return .Logarithmic
 	}
 	return .Linear
-}
-
-default_configuration :: proc() -> Configuration {
-	return {
-		observable = .Concentration,
-		species = .B,
-		reference = .Trivial_Equilibrium,
-		normalization = default_normalization(.Concentration, .Linear),
-		gradient_midpoint = 1e-3,
-		curvedness_midpoint = 3e-4,
-		sampling = .Automatic,
-	}
 }
 
 // Naturally unsigned observables normalize a window of values. Signed
@@ -183,27 +158,21 @@ fit_viewport :: proc(region: Viewport, dims: [2]int) -> Viewport {
 // RG32F stores signal in [-1, 1] and confidence in [0, 1]. Unsigned
 // observables use [0, 1] for signal. Invalid samples store (0, 0).
 Engine :: struct {
-	config:                                     Configuration,
-	compute, diagnostic, vertex_array, sampler: u32,
-	max_texture_size:                           i32,
-	field:                                      u32,
-	field_size:                                 [2]i32,
-	field_valid:                                bool,
-	sample_factor:                              i32,
-	generated_config:                           Configuration,
+	compute, vertex_array, sampler: u32,
+	scientific:                     Scientific_Renderer,
+	max_texture_size:               i32,
+	field:                          u32,
+	field_size:                     [2]i32,
+	field_valid:                    bool,
+	sample_factor:                  i32,
+	generated_config:               Configuration,
+	generated_sampling:             Sampling,
 }
 
 create :: proc() -> (engine: Engine, ok: bool) {
-	engine.config = default_configuration()
 	engine.compute = graphics.compute_program_create(#load("field.comp", string))
 	defer if !ok do destroy(&engine)
 	if engine.compute == 0 do return engine, false
-
-	engine.diagnostic = graphics.render_program_create(
-		#load("fullscreen.vert", string),
-		#load("diagnostic.frag", string),
-	)
-	if engine.diagnostic == 0 do return engine, false
 
 	gl.impl_CreateVertexArrays(1, &engine.vertex_array)
 	gl.impl_CreateSamplers(1, &engine.sampler)
@@ -216,6 +185,7 @@ create :: proc() -> (engine: Engine, ok: bool) {
 		fmt.eprintfln("OpenGL error %#x while creating visualization resources", err)
 		return engine, false
 	}
+	if !scientific_create(&engine.scientific) do return engine, false
 	return engine, true
 }
 
@@ -224,13 +194,13 @@ destroy :: proc(engine: ^Engine) {
 	if engine.sampler != 0 do gl.DeleteSamplers(1, &engine.sampler)
 	if engine.vertex_array != 0 do gl.DeleteVertexArrays(1, &engine.vertex_array)
 	if engine.compute != 0 do gl.DeleteProgram(engine.compute)
-	if engine.diagnostic != 0 do gl.DeleteProgram(engine.diagnostic)
+	scientific_destroy(&engine.scientific)
 	engine^ = {}
 }
 
 // Call when the simulation is replaced or advanced, including a batch that
 // returns to the same texture name. Viewport and configuration are checked
-// by update. Appearance is independent of the field configuration.
+// by update.
 invalidate :: proc(engine: ^Engine) {
 	engine.field_valid = false
 }
@@ -292,6 +262,8 @@ update :: proc(
 	sim: ^rds_gpu.Reaction_Diffusion_Sim,
 	rates: rds.Feed_Kill_Rates,
 	pixel_size: [2]i32,
+	config: Configuration,
+	sampling: Sampling,
 ) -> cstring {
 	if pixel_size.x <= 0 || pixel_size.y <= 0 {
 		if engine.field != 0 do gl.DeleteTextures(1, &engine.field)
@@ -299,9 +271,8 @@ update :: proc(
 		return nil
 	}
 
-	config := engine.config
-	factor := i32(config.sampling)
-	switch config.sampling {
+	factor := i32(sampling)
+	switch sampling {
 	case .Automatic:
 		factor = automatic_factor(config.observable, pixel_size, {sim.width_logical, sim.height_logical})
 		for factor > 1 && max(pixel_size.x, pixel_size.y) > engine.max_texture_size / factor {
@@ -322,7 +293,8 @@ update :: proc(
 	if engine.field_valid &&
 	   engine.field_size == size &&
 	   engine.sample_factor == factor &&
-	   engine.generated_config == config {
+	   engine.generated_config == config &&
+	   engine.generated_sampling == sampling {
 		return nil
 	}
 	engine.field_valid = false
@@ -383,7 +355,7 @@ update :: proc(
 	// axis must have scale exactly one, independent of shader division.
 	gl.Uniform2f(7, f32(f64(sim.width_logical) / f64(size.x)), f32(f64(sim.height_logical) / f64(size.y)))
 
-	// The image barrier orders earlier diagnostic reads before overwriting
+	// The image barrier orders earlier rendering reads before overwriting
 	// the field. The post-dispatch barrier exposes the field to the draw and
 	// orders the state fetches before the integrator can recycle that texture.
 	gl.MemoryBarrier(gl.SHADER_IMAGE_ACCESS_BARRIER_BIT)
@@ -397,24 +369,28 @@ update :: proc(
 
 	engine.sample_factor = factor
 	engine.generated_config = config
+	engine.generated_sampling = sampling
 	engine.field_valid = true
 	return nil
 }
 
 // Draw into the application's framebuffer with GL_FRAMEBUFFER_SRGB disabled.
 // The fragment shader resolves linear-light samples and encodes to sRGB.
-draw :: proc(engine: ^Engine, viewport: Viewport, appearance: Appearance) {
+draw :: proc(engine: ^Engine, viewport: Viewport, artistic: Artistic_Settings) {
 	if !engine.field_valid || viewport.size != engine.field_size / engine.sample_factor do return
-	signed_appearance := appearance.signed_signal && !is_unsigned(engine.generated_config.observable)
 
 	gl.Viewport(viewport.origin.x, viewport.origin.y, viewport.size.x, viewport.size.y)
-	gl.UseProgram(engine.diagnostic)
-	gl.Uniform2i(0, viewport.origin.x, viewport.origin.y)
-	gl.Uniform1i(1, engine.sample_factor)
-	gl.Uniform1i(2, i32(appearance.diagnostic))
-	gl.Uniform1i(3, i32(signed_appearance))
 	gl.BindVertexArray(engine.vertex_array)
 	gl.BindTextureUnit(0, engine.field)
 	gl.BindSampler(0, engine.sampler)
-	gl.DrawArrays(gl.TRIANGLES, 0, 3)
+	switch artistic.shader {
+	case .Scientific:
+		scientific_draw(
+			&engine.scientific,
+			artistic.scientific,
+			engine.generated_config.observable,
+			viewport.origin,
+			engine.sample_factor,
+		)
+	}
 }
