@@ -38,14 +38,14 @@ PATTERN_PRESET_NAMES := [rds.Pattern_Preset]cstring {
 // A simulation error disables starting.
 gui_simulation_sidebar :: proc(
 	gui: ^Gui,
+	layout: Gui_Layout,
 	preset: ^rds.Pattern_Preset,
 	settings: ^rds.Reaction_Diffusion_Settings,
 	phase: ^Phase,
 	simulation_error: cstring,
-	statistics: Runtime_Statistics,
 ) {
 	defer imgui.End()
-	if !sidebar_begin("Simulation", 0) do return
+	if !sidebar_begin("Simulation", layout, 0) do return
 
 	style := imgui.GetStyle()
 
@@ -102,9 +102,9 @@ gui_simulation_sidebar :: proc(
 		gl.TextureParameteri(gui.logo_texture, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
 		gui.logo_texture_size = logo_pixels
 	}
-	// The sidebar window sits at the origin, so its coordinates are screen coordinates.
 	logo_x := math.round((imgui.GetWindowWidth() * scale - f32(logo_pixels.x)) / 2) / scale
-	logo_y := math.round(imgui.GetCursorPosY() * scale) / scale
+	screen_y := imgui.GetCursorScreenPos().y
+	logo_y := imgui.GetCursorPosY() + (math.round(screen_y * scale) / scale - screen_y)
 	imgui.SetCursorPos({logo_x, logo_y})
 	imgui.Image({_TexID = imgui.TextureID(gui.logo_texture)}, {f32(logo_pixels.x), f32(logo_pixels.y)} / scale)
 
@@ -244,27 +244,6 @@ gui_simulation_sidebar :: proc(
 		if imgui.Button("Return to Configuration", {FILL, 0}) do phase^ = .Configuring
 		imgui.TextDisabled("Space resumes, Esc returns.")
 	}
-
-	section("Statistics")
-	statistic :: proc(label: cstring, description: cstring, value: cstring) {
-		imgui.TextUnformatted(label)
-		imgui.SetItemTooltip("%s", description)
-		imgui.SameLine(imgui.GetStyle().WindowPadding.x + 4 * imgui.GetFontSize())
-		imgui.TextUnformatted(value)
-	}
-	INACTIVE :: "—"
-	statistic("Time", "Simulated time since the initial state", fmt.ctprintf("%.1f", statistics.simulated_time))
-	rate: cstring = INACTIVE
-	mcups: cstring = INACTIVE
-	if statistics.rates_measured {
-		rate = fmt.ctprintf("%.0f of %.0f per s", statistics.simulated_time_per_second, SIMULATED_TIME_PER_SECOND)
-		mcups = fmt.ctprintf("%.0f", statistics.mcups)
-	}
-	statistic("Rate", "Simulated time per real second, and the target", rate)
-	statistic("MCUPS", "Millions of completed cell updates per real second", mcups)
-	fps: cstring = INACTIVE
-	if statistics.frames_per_second > 0 do fps = fmt.ctprintf("%.0f", statistics.frames_per_second)
-	statistic("FPS", "Frames drawn per real second", fps)
 }
 
 // An FP64 field showing the shortest decimal that parses back to its value.

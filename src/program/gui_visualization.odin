@@ -108,6 +108,7 @@ Visualization_Sidebar :: struct {
 // edits reach both stages together on the next frame.
 gui_visualization_sidebar :: proc(
 	sidebar: ^Visualization_Sidebar,
+	layout: Gui_Layout,
 	preset: ^visualization.Preset,
 	settings: ^visualization.Settings,
 	sampling: ^visualization.Sampling,
@@ -115,11 +116,8 @@ gui_visualization_sidebar :: proc(
 	field_error: cstring,
 	sample_factor: i32,
 ) {
-	// A window too narrow for both sidebars clips this one at its edge rather
-	// than overlapping the simulation sidebar.
-	x := max(imgui.GetIO().DisplaySize.x - SIDEBAR_WIDTH, SIDEBAR_WIDTH)
 	defer imgui.End()
-	if !sidebar_begin("Visualization", x) do return
+	if !sidebar_begin("Visualization", layout, layout.right_sidebar_x) do return
 
 	heading: cstring = "Visualization"
 	imgui.PushFontFloat(nil, HEADING_FONT_SIZE)

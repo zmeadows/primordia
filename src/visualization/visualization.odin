@@ -153,6 +153,12 @@ fit_viewport :: proc(region: Viewport, dims: [2]int) -> Viewport {
 	return {region.origin + (region.size - size) / 2, size}
 }
 
+// Simulation coordinates in cell units, with (0, 0) at the upper-left
+// domain edge and the first native cell centered at (0.5, 0.5).
+Visible_Region :: struct {
+	origin, size: [2]f64,
+}
+
 // Owns the sample field and its GL resources. Keep the context current
 // throughout its lifetime. Samples are row-major, with row zero at the top.
 // RG32F stores signal in [-1, 1] and confidence in [0, 1]. Unsigned
@@ -167,6 +173,7 @@ Engine :: struct {
 	sample_factor:                  i32,
 	generated_config:               Configuration,
 	generated_sampling:             Sampling,
+	generated_region:               Visible_Region,
 }
 
 create :: proc() -> (engine: Engine, ok: bool) {
@@ -199,15 +206,15 @@ destroy :: proc(engine: ^Engine) {
 }
 
 // Call when the simulation is replaced or advanced, including a batch that
-// returns to the same texture name. Viewport and configuration are checked
+// returns to the same texture name. The view and configuration are checked
 // by update.
 invalidate :: proc(engine: ^Engine) {
 	engine.field_valid = false
 }
 
 @(private)
-automatic_factor :: proc(observable: Observable, pixel_size: [2]i32, dims: [2]int) -> i32 {
-	pixels_per_cell := min(f64(pixel_size.x) / f64(dims.x), f64(pixel_size.y) / f64(dims.y))
+automatic_factor :: proc(observable: Observable, pixel_size: [2]i32, visible_size: [2]f64) -> i32 {
+	pixels_per_cell := min(f64(pixel_size.x) / visible_size.x, f64(pixel_size.y) / visible_size.y)
 	if pixels_per_cell < 0.5 do return 4
 	if pixels_per_cell < 1.25 do return 2
 	if (observable == .Curvature || observable == .Shape_Index) && pixels_per_cell < 2 do return 2
@@ -254,7 +261,8 @@ normalization_span :: proc(observable: Observable, n: Normalization) -> (span: f
 }
 
 // Generate the requested field from the borrowed, current state of sim.
-// A positive viewport requires a live simulation and its canonical rates.
+// A positive viewport requires a live simulation, its canonical rates and
+// a positive region within the simulation domain.
 // The integrator's barrier already exposes the texture to fetches. A zero
 // viewport releases the field and skips dispatch. Errors leave no drawable field.
 update :: proc(
@@ -262,6 +270,7 @@ update :: proc(
 	sim: ^rds_gpu.Reaction_Diffusion_Sim,
 	rates: rds.Feed_Kill_Rates,
 	pixel_size: [2]i32,
+	region: Visible_Region,
 	config: Configuration,
 	sampling: Sampling,
 ) -> cstring {
@@ -274,7 +283,7 @@ update :: proc(
 	factor := i32(sampling)
 	switch sampling {
 	case .Automatic:
-		factor = automatic_factor(config.observable, pixel_size, {sim.width_logical, sim.height_logical})
+		factor = automatic_factor(config.observable, pixel_size, region.size)
 		for factor > 1 && max(pixel_size.x, pixel_size.y) > engine.max_texture_size / factor {
 			factor /= 2
 		}
@@ -294,7 +303,8 @@ update :: proc(
 	   engine.field_size == size &&
 	   engine.sample_factor == factor &&
 	   engine.generated_config == config &&
-	   engine.generated_sampling == sampling {
+	   engine.generated_sampling == sampling &&
+	   engine.generated_region == region {
 		return nil
 	}
 	engine.field_valid = false
@@ -353,7 +363,14 @@ update :: proc(
 	gl.Uniform2f(6, reference.x, reference.y)
 	// Round the coordinate scale once. In particular, a native-resolution
 	// axis must have scale exactly one, independent of shader division.
-	gl.Uniform2f(7, f32(f64(sim.width_logical) / f64(size.x)), f32(f64(sim.height_logical) / f64(size.y)))
+	gl.Uniform2f(7, f32(region.size.x / f64(size.x)), f32(region.size.y / f64(size.y)))
+	// Keep the integer translation out of the interpolation fraction. Near
+	// the far edge of a large grid, FP32 absolute coordinates would quantize
+	// sub-cell views. The full-domain mapping still uses zero and -0.5.
+	origin_cell := [2]i32{i32(region.origin.x), i32(region.origin.y)}
+	offset := region.origin - [2]f64{f64(origin_cell.x), f64(origin_cell.y)} - 0.5
+	gl.Uniform2i(8, origin_cell.x, origin_cell.y)
+	gl.Uniform2f(9, f32(offset.x), f32(offset.y))
 
 	// The image barrier orders earlier rendering reads before overwriting
 	// the field. The post-dispatch barrier exposes the field to the draw and
@@ -370,6 +387,7 @@ update :: proc(
 	engine.sample_factor = factor
 	engine.generated_config = config
 	engine.generated_sampling = sampling
+	engine.generated_region = region
 	engine.field_valid = true
 	return nil
 }

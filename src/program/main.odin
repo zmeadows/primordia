@@ -14,8 +14,6 @@ import "primordia:visualization"
 import gl "vendor:OpenGL"
 import "vendor:glfw"
 
-import "../../vendor/imgui"
-
 // Simulated time advances by 900 units per second of real time, the pace of
 // the earlier CPU application at 30 steps of 0.5 per 60 Hz frame, when the
 // integration schedule allows. Smaller timesteps take proportionally more steps.
@@ -36,16 +34,19 @@ STARTUP_PRESET :: rds.Pattern_Preset.Kappa_Coral_Maze
 // viewport limits, for when no monitor work area bounds it more tightly.
 MAX_WINDOW_WIDTH :: 16384
 
-// Key presses received since the last frame. Key repeats are ignored, and
+// Input received since the last frame. Key repeats are ignored, and
 // presses of one key within a frame act once.
 Key_Presses :: struct {
 	space, enter, escape, r: bool,
+	zoom_in, zoom_out, fit:  bool,
+	focus_lost:              bool,
 }
 
 key_callback :: proc "c" (window: glfw.WindowHandle, key, scancode, action, mods: i32) {
 	if action != glfw.PRESS do return
 
 	presses := (^Key_Presses)(glfw.GetWindowUserPointer(window))
+	navigation_mods_allowed := mods & (glfw.MOD_CONTROL | glfw.MOD_ALT | glfw.MOD_SUPER) == 0
 	switch key {
 	case glfw.KEY_SPACE:
 		presses.space = true
@@ -55,10 +56,23 @@ key_callback :: proc "c" (window: glfw.WindowHandle, key, scancode, action, mods
 		presses.escape = true
 	case glfw.KEY_R:
 		presses.r = true
+	case glfw.KEY_EQUAL, glfw.KEY_KP_ADD:
+		if navigation_mods_allowed do presses.zoom_in = true
+	case glfw.KEY_MINUS, glfw.KEY_KP_SUBTRACT:
+		if navigation_mods_allowed do presses.zoom_out = true
+	case glfw.KEY_PERIOD:
+		if navigation_mods_allowed && mods & glfw.MOD_SHIFT == 0 do presses.fit = true
 	}
 }
 
-// Statistics shown in the sidebar. The rates cover the latest complete
+focus_callback :: proc "c" (window: glfw.WindowHandle, focused: i32) {
+	if focused == 0 {
+		presses := (^Key_Presses)(glfw.GetWindowUserPointer(window))
+		presses.focus_lost = true
+	}
+}
+
+// Statistics shown in the top bar. The rates cover the latest complete
 // measurement interval, and are measured only when the simulation ran
 // throughout it.
 Runtime_Statistics :: struct {
@@ -72,10 +86,10 @@ Runtime_Statistics :: struct {
 STATISTICS_INTERVAL_SECONDS :: 0.5
 
 // The width giving the viewport between the sidebars the grid's aspect ratio at
-// the window height, bounded by the primary monitor's work area when GLFW
-// reports one. Within a narrower window, the renderer letterboxes the grid.
-window_width_for_grid :: proc(dims: [2]int) -> i32 {
-	viewport_width := max(1, math.round(WINDOW_HEIGHT * f64(dims[0]) / f64(dims[1])))
+// the height below the top bar, bounded by the primary monitor's work area
+// when GLFW reports one. A narrower window letterboxes the grid.
+window_width_for_grid :: proc(dims: [2]int, content_height: f64) -> i32 {
+	viewport_width := max(1, math.round(content_height * f64(dims[0]) / f64(dims[1])))
 	width := min(2 * SIDEBAR_WIDTH + viewport_width, MAX_WINDOW_WIDTH)
 	if monitor := glfw.GetPrimaryMonitor(); monitor != nil {
 		_, _, work_width, _ := glfw.GetMonitorWorkarea(monitor)
@@ -91,10 +105,13 @@ main :: proc() {
 run :: proc() -> bool {
 	// The window starts at the width of a square grid. The first preview
 	// requests the width of the startup grid if it differs.
-	requested_window_width: i32 = 2 * SIDEBAR_WIDTH + WINDOW_HEIGHT
-	window := graphics.context_create(visible = true, width = requested_window_width, height = WINDOW_HEIGHT)
+	initial_width :: 2 * SIDEBAR_WIDTH + WINDOW_HEIGHT - INITIAL_BAR_HEIGHT
+	window := graphics.context_create(visible = true, width = initial_width, height = WINDOW_HEIGHT)
 	if window == nil do return false
 	defer graphics.context_destroy(window)
+	// Keep the initial fixed-size window hint that allows tiling compositors
+	// to float the application, then enable interactive resizing.
+	glfw.SetWindowAttrib(window, glfw.RESIZABLE, 1)
 
 	glfw.SwapInterval(1)
 	fmt.printfln("OpenGL %s; %s", gl.GetString(gl.VERSION), gl.GetString(gl.RENDERER))
@@ -110,6 +127,7 @@ run :: proc() -> bool {
 	key_presses: Key_Presses
 	glfw.SetWindowUserPointer(window, &key_presses)
 	glfw.SetKeyCallback(window, key_callback)
+	glfw.SetWindowFocusCallback(window, focus_callback)
 
 	gui, gui_ok := gui_create(window)
 	if !gui_ok do return false
@@ -119,6 +137,7 @@ run :: proc() -> bool {
 	settings := rds.pattern_preset_settings(preset)
 	phase := Phase.Configuring
 	previous_phase := phase
+	navigation: Viewport_Navigation
 
 	// The simulation, if any, was created from sim_settings. It is zero, with
 	// an error to report, when creation failed. The zero settings never match
@@ -131,7 +150,7 @@ run :: proc() -> bool {
 
 	// Steps submitted to the simulation since its creation. Each frame waits
 	// for the previous frame's steps, so all of them have completed when the
-	// sidebar shows the simulated time.
+	// top bar shows the simulated time.
 	dt: f32
 	sim_steps := 0
 	schedule := integration_schedule_create() or_return
@@ -149,38 +168,43 @@ run :: proc() -> bool {
 		free_all(context.temp_allocator)
 		glfw.PollEvents()
 
+		focus_lost := key_presses.focus_lost
+		escape := key_presses.escape
+		if navigation.gesture != .None && (escape || focus_lost) {
+			cancel_viewport_gesture(&navigation)
+			key_presses.escape = false
+		}
+
 		// Use ImGui's capture state before NewFrame updates it. A widget can
 		// become active after the capture flag is computed. Keys are also ignored
 		// while a dropdown is open, so that an Escape meant to close it cannot
 		// discard the simulation. Without keyboard navigation, ImGui closes
 		// dropdowns only by clicking.
-		any_popup := imgui.PopupFlags_AnyPopupId | imgui.PopupFlags_AnyPopupLevel
-		if imgui.GetIO().WantCaptureKeyboard || imgui.IsAnyItemActive() || imgui.IsPopupOpen("", any_popup) {
-			key_presses = {}
-		}
+		keys := Key_Presses{}
+		if !gui_captures_keyboard() do keys = key_presses
+		key_presses = {}
 
 		// Space starts, pauses and resumes. Enter only starts, and only
 		// Escape discards an evolved simulation. The preview exists only if
 		// the settings are valid.
 		switch phase {
 		case .Configuring:
-			if (key_presses.space || key_presses.enter) && sim_created do phase = .Running
-			if key_presses.r do settings.seed = rand.uint64()
+			if (keys.space || keys.enter) && sim_created do phase = .Running
+			if keys.r do settings.seed = rand.uint64()
 		case .Running:
-			if key_presses.space do phase = .Paused
-			if key_presses.escape do phase = .Configuring
+			if keys.space do phase = .Paused
+			if keys.escape do phase = .Configuring
 		case .Paused:
-			if key_presses.space do phase = .Running
-			if key_presses.escape do phase = .Configuring
+			if keys.space do phase = .Running
+			if keys.escape do phase = .Configuring
 		}
-
-		key_presses = {}
 
 		// A minimized window has nothing to show. Sleep until the next event
 		// and pause the simulation rather than spinning.
 		framebuffer_width, framebuffer_height := glfw.GetFramebufferSize(window)
 		minimized := glfw.GetWindowAttrib(window, glfw.ICONIFIED) != 0
 		if minimized || framebuffer_width == 0 || framebuffer_height == 0 {
+			cancel_viewport_gesture(&navigation)
 			glfw.WaitEvents()
 			previous_tick = time.tick_now()
 			continue
@@ -192,8 +216,25 @@ run :: proc() -> bool {
 		completed_steps := integration_batch_complete(&schedule)
 
 		gui_begin_frame()
+		layout := gui_layout({framebuffer_width, framebuffer_height})
 		statistics.simulated_time = f64(sim_steps) * f64(dt)
-		gui_simulation_sidebar(&gui, &preset, &settings, &phase, simulation_error, statistics)
+		displayed_statistics := statistics
+		if layout.sidebar_height > 0 {
+			gui_simulation_sidebar(&gui, layout, &preset, &settings, &phase, simulation_error)
+		}
+
+		previous_dims := sim_settings.dims
+		grid := [2]f64{f64(settings.dims.x), f64(settings.dims.y)}
+		requested_width: i32
+		if settings.dims != previous_dims {
+			cancel_viewport_gesture(&navigation)
+			camera_fit(&navigation.camera, grid)
+			if rds.valid_grid_dimensions(settings.dims) &&
+			   (!rds.valid_grid_dimensions(previous_dims) ||
+					   grid.x / grid.y != f64(previous_dims.x) / f64(previous_dims.y)) {
+				requested_width = window_width_for_grid(settings.dims, f64(layout.sidebar_height))
+			}
+		}
 
 		// Bring the simulation in line with this frame's settings and phase
 		// before integrating or drawing it. Replace it when the settings change,
@@ -220,16 +261,6 @@ run :: proc() -> bool {
 				schedule.step_seconds = 0 // A new grid has a new cost.
 			} else {
 				simulation_error = explain_simulation_failure(settings)
-			}
-
-			// Only an aspect ratio change alters the width, and the window is
-			// never asked again for a size it was already asked for.
-			if rds.valid_grid_dimensions(settings.dims) {
-				width := window_width_for_grid(settings.dims)
-				if width != requested_window_width {
-					glfw.SetWindowSize(window, width, WINDOW_HEIGHT)
-					requested_window_width = width
-				}
 			}
 		}
 		// Clicking Start can commit an invalid edit in the same frame.
@@ -275,46 +306,48 @@ run :: proc() -> bool {
 			interval_completed_steps = 0
 		}
 
-		// ImGui lays out the sidebars in window coordinates, which differ from
-		// framebuffer pixels on scaled outputs. The simulation takes the region
-		// of the framebuffer between them, whatever size the compositor gave
-		// the window. Rounding gives the first pixel whose center either
-		// sidebar leaves uncovered. A window too narrow for the sidebars leaves
-		// no viewport, which releases the field.
-		sidebar_pixels := i32(math.round(SIDEBAR_WIDTH * f64(imgui.GetIO().DisplayFramebufferScale.x)))
-		viewport: visualization.Viewport
+		viewport: Simulation_Viewport
 		if sim_created {
-			region := visualization.Viewport {
-				{sidebar_pixels, 0},
-				{framebuffer_width - 2 * sidebar_pixels, framebuffer_height},
-			}
-			viewport = visualization.fit_viewport(region, {sim.width_logical, sim.height_logical})
+			viewport = simulation_viewport(layout, settings.dims)
 		}
+		accept_navigation := !escape && !focus_lost && glfw.GetWindowAttrib(window, glfw.FOCUSED) != 0
+		gui_navigate_viewport(&navigation, viewport, grid, accept_navigation, keys)
+		gui_top_bar(&navigation.camera, grid, viewport.size.x > 0, displayed_statistics)
+
 		visualization_error := visualization.update(
 			&visual,
 			&sim,
 			sim_settings.fk,
-			viewport.size,
+			viewport.framebuffer.size,
+			camera_region(navigation.camera, grid),
 			visualization_settings.field,
 			sampling,
 		)
 		gl.ClearColor(0.114, 0.125, 0.129, 1)
 		gl.Clear(gl.COLOR_BUFFER_BIT)
-		visualization.draw(&visual, viewport, visualization_settings.artistic)
+		visualization.draw(&visual, viewport.framebuffer, visualization_settings.artistic)
 
 		sample_factor := visual.sample_factor if visual.field_valid else 0
-		gui_visualization_sidebar(
-			&visualization_sidebar,
-			&visualization_preset,
-			&visualization_settings,
-			&sampling,
-			sim_settings.fk,
-			visualization_error,
-			sample_factor,
-		)
+		if layout.sidebar_height > 0 {
+			gui_visualization_sidebar(
+				&visualization_sidebar,
+				layout,
+				&visualization_preset,
+				&visualization_settings,
+				&sampling,
+				sim_settings.fk,
+				visualization_error,
+				sample_factor,
+			)
+		}
 
 		gui_render()
 		glfw.SwapBuffers(window)
+		// Keep this frame's GUI and GL geometry on the same window size.
+		if requested_width > 0 {
+			width, height := glfw.GetWindowSize(window)
+			if width != requested_width do glfw.SetWindowSize(window, requested_width, height)
+		}
 	}
 
 	return true

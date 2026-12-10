@@ -1,0 +1,262 @@
+package program
+
+import "core:fmt"
+import "core:math"
+import "core:math/linalg"
+import "primordia:visualization"
+
+import "../../vendor/imgui"
+
+ZOOM_INCREMENT :: 1.2
+BOX_DRAG_THRESHOLD :: 6 // window coordinates
+
+// The center is in cells from the upper-left domain edge. Magnification
+// scales both axes relative to the fitted, full-domain view.
+Camera :: struct {
+	center:        [2]f64,
+	magnification: f64,
+}
+
+Viewport_Gesture :: enum {
+	None,
+	Pan,
+	Box,
+}
+
+Viewport_Navigation :: struct {
+	camera:     Camera,
+	gesture:    Viewport_Gesture,
+	pan_start:  [2]f64,
+	pointer:    [2]f64, // window coordinates, including outside the viewport
+	box_anchor: [2]f64, // fractions of the viewport from its upper-left corner
+}
+
+camera_fit :: proc(camera: ^Camera, grid: [2]f64) {
+	camera^ = {grid / 2, 1}
+}
+
+camera_max_magnification :: proc(grid: [2]f64) -> f64 {
+	// Show at least half a cell on the shorter axis. The field shader keeps
+	// the large integer translation separate from local FP32 fractions.
+	return 2 * min(grid.x, grid.y)
+}
+
+camera_region :: proc(camera: Camera, grid: [2]f64) -> visualization.Visible_Region {
+	size := grid / camera.magnification
+	return {camera.center - size / 2, size}
+}
+
+camera_move :: proc(camera: ^Camera, grid, center: [2]f64) {
+	half := grid / (2 * camera.magnification)
+	camera.center = linalg.clamp(center, half, grid - half)
+}
+
+camera_zoom :: proc(camera: ^Camera, grid: [2]f64, anchor: [2]f64, increments: f64) {
+	magnification := clamp(
+		camera.magnification * math.pow(ZOOM_INCREMENT, increments),
+		1,
+		camera_max_magnification(grid),
+	)
+	if magnification == camera.magnification do return
+
+	size := grid / magnification
+	shift := (anchor - 0.5) * (grid / camera.magnification - size)
+	camera.magnification = magnification
+	camera_move(camera, grid, camera.center + shift)
+}
+
+cancel_viewport_gesture :: proc(navigation: ^Viewport_Navigation) {
+	if navigation.gesture == .Pan do navigation.camera.center = navigation.pan_start
+	navigation.gesture = .None
+}
+
+gui_popup_open :: proc() -> bool {
+	return imgui.IsPopupOpen("", imgui.PopupFlags_AnyPopupId | imgui.PopupFlags_AnyPopupLevel)
+}
+
+gui_captures_keyboard :: proc() -> bool {
+	return imgui.GetIO().WantCaptureKeyboard || imgui.IsAnyItemActive() || gui_popup_open()
+}
+
+gui_navigate_viewport :: proc(
+	navigation: ^Viewport_Navigation,
+	viewport: Simulation_Viewport,
+	grid: [2]f64,
+	accept_input: bool,
+	keys: Key_Presses,
+) {
+	if !accept_input || imgui.IsAnyItemActive() || gui_popup_open() {
+		cancel_viewport_gesture(navigation)
+		return
+	}
+
+	io := imgui.GetIO()
+	camera := &navigation.camera
+	mouse := [2]f64{f64(io.MousePos.x), f64(io.MousePos.y)}
+	mouse_valid := imgui.IsMousePosValid()
+	// A click may activate an input field when a sidebar is drawn later in
+	// this frame, before WantCaptureKeyboard reflects that widget's focus.
+	gui_click := io.WantCaptureMouse && imgui.IsMouseClicked(.Left)
+	if navigation.gesture == .None && !io.WantCaptureKeyboard && !gui_click {
+		if keys.fit do camera_fit(camera, grid)
+		increments := int(keys.zoom_in) - int(keys.zoom_out)
+		if increments != 0 && viewport.size.x > 0 do camera_zoom(camera, grid, {0.5, 0.5}, f64(increments))
+	}
+	if viewport.size.x <= 0 {
+		cancel_viewport_gesture(navigation)
+		return
+	}
+
+	if navigation.gesture == .None {
+		if !mouse_valid || io.WantCaptureMouse || io.KeyCtrl || io.KeyAlt || io.KeySuper do return
+
+		anchor := (mouse - viewport.origin) / viewport.size
+		if anchor.x < 0 || anchor.y < 0 || anchor.x >= 1 || anchor.y >= 1 do return
+		if io.MouseWheel != 0 do camera_zoom(camera, grid, anchor, f64(io.MouseWheel))
+
+		button := imgui.MouseButton.Middle
+		gesture := Viewport_Gesture.Pan
+		if !imgui.IsMouseClicked(button) {
+			if !io.KeyShift do return
+			imgui.SetMouseCursor(.ResizeNWSE)
+			button, gesture = .Left, .Box
+			if !imgui.IsMouseClicked(button) do return
+		}
+		click := io.MouseClickedPos[button]
+		pointer := [2]f64{f64(click.x), f64(click.y)}
+		start := (pointer - viewport.origin) / viewport.size
+		if start.x < 0 || start.y < 0 || start.x >= 1 || start.y >= 1 do return
+
+		navigation.gesture = gesture
+		navigation.pointer = pointer
+		navigation.pan_start = camera.center
+		navigation.box_anchor = start
+	}
+
+	// An owned drag can cross letterboxing and panels. A missing pointer
+	// position leaves the last endpoint intact, including on button release.
+	button := imgui.MouseButton.Middle if navigation.gesture == .Pan else imgui.MouseButton.Left
+	held := imgui.IsMouseDown(button)
+	if navigation.gesture == .Pan {
+		if mouse_valid {
+			size := grid / camera.magnification
+			delta := (mouse - navigation.pointer) * (size / viewport.size)
+			camera_move(camera, grid, camera.center - delta)
+		}
+		if held do imgui.SetMouseCursor(.ResizeAll)
+	} else {
+		endpoint := mouse if mouse_valid else navigation.pointer
+		end := linalg.clamp((endpoint - viewport.origin) / viewport.size, [2]f64{0, 0}, [2]f64{1, 1})
+		start := navigation.box_anchor
+		fraction := linalg.abs(end - start)
+		drag_size := fraction * viewport.size
+		if max(drag_size.x, drag_size.y) >= BOX_DRAG_THRESHOLD {
+			// Fit both endpoints and keep the result inside the current view,
+			// so the overlay can show the entire region that release will reveal.
+			zoom := min(camera_max_magnification(grid), camera.magnification / max(fraction.x, fraction.y))
+			half := 0.5 * camera.magnification / zoom
+			midpoint := linalg.clamp((start + end) / 2, [2]f64{half, half}, [2]f64{1 - half, 1 - half})
+			if held {
+				lo := viewport.origin + (midpoint - half) * viewport.size
+				hi := viewport.origin + (midpoint + half) * viewport.size
+				p0 := imgui.Vec2{f32(lo.x), f32(lo.y)}
+				p1 := imgui.Vec2{f32(hi.x), f32(hi.y)}
+				draw_list := imgui.GetForegroundDrawList()
+				view_min := imgui.Vec2{f32(viewport.origin.x), f32(viewport.origin.y)}
+				view_max := view_min + imgui.Vec2{f32(viewport.size.x), f32(viewport.size.y)}
+				imgui.DrawList_PushClipRect(draw_list, view_min, view_max, true)
+				imgui.DrawList_AddRectFilled(draw_list, p0, p1, imgui.GetColorU32(.NavCursor, 0.18))
+				imgui.DrawList_AddRect(draw_list, p0, p1, imgui.GetColorU32(.NavCursor, 0.85))
+				imgui.DrawList_PopClipRect(draw_list)
+			} else {
+				center := camera.center + (midpoint - 0.5) * (grid / camera.magnification)
+				camera.magnification = zoom
+				camera_move(camera, grid, center)
+			}
+		}
+		if held do imgui.SetMouseCursor(.ResizeNWSE)
+	}
+	if mouse_valid do navigation.pointer = mouse
+	if !held do navigation.gesture = .None
+}
+
+gui_top_bar :: proc(camera: ^Camera, grid: [2]f64, viewport_available: bool, statistics: Runtime_Statistics) {
+	if !imgui.BeginMainMenuBar() do return
+	defer imgui.EndMainMenuBar()
+
+	if imgui.BeginMenu("View") {
+		if imgui.MenuItem(
+			"Zoom In",
+			"+",
+			enabled = viewport_available && camera.magnification < camera_max_magnification(grid),
+		) {
+			camera_zoom(camera, grid, {0.5, 0.5}, 1)
+		}
+		minus: cstring = "−"
+		if imgui.FontBaked_FindGlyphNoFallback(imgui.GetFontBaked(), '−') == nil do minus = "-"
+		if imgui.MenuItem("Zoom Out", minus, enabled = viewport_available && camera.magnification > 1) {
+			camera_zoom(camera, grid, {0.5, 0.5}, -1)
+		}
+		if imgui.MenuItem("Fit to Simulation", ".") do camera_fit(camera, grid)
+		imgui.EndMenu()
+	}
+
+	rate, mcups, fps: cstring = "Rate —", "MCUPS —", "FPS —"
+	if statistics.rates_measured {
+		rate = fmt.ctprintf("Rate %.0f of %.0f per s", statistics.simulated_time_per_second, SIMULATED_TIME_PER_SECOND)
+		mcups = fmt.ctprintf("MCUPS %.0f", statistics.mcups)
+	}
+	if statistics.frames_per_second > 0 do fps = fmt.ctprintf("FPS %.0f", statistics.frames_per_second)
+	stats := [?]cstring{fmt.ctprintf("Time %.1f", statistics.simulated_time), rate, mcups, fps}
+	tooltips := [len(stats)]cstring {
+		"Simulated time since the initial state",
+		"Simulated time per real second, and the target",
+		"Millions of completed cell updates per real second",
+		"Frames drawn per real second",
+	}
+
+	style := imgui.GetStyle()
+	gap := 2 * style.ItemSpacing.x
+	left := imgui.GetCursorPosX() + gap
+	width := imgui.GetWindowWidth()
+	right := width - style.WindowPadding.x
+	controls_width :=
+		imgui.CalcTextSize("Fit").x + 2 * style.FramePadding.x + style.ItemSpacing.x + imgui.CalcTextSize("00000×").x
+	stats_width: f32
+	for stat in stats do stats_width += imgui.CalcTextSize(stat).x + style.ItemSpacing.x
+	stats_width -= style.ItemSpacing.x
+
+	// Let the center controls shift left before dropping statistics that no
+	// longer fit. With almost no room, the View menu alone still provides Fit.
+	controls_x := max(left, min((width - controls_width) / 2, right - stats_width - gap - controls_width))
+	if controls_x + controls_width <= right {
+		imgui.SetCursorPosX(controls_x)
+		if imgui.Button("Fit") do camera_fit(camera, grid)
+		imgui.SetItemTooltip("Fit to Simulation (.)")
+		magnification := camera.magnification
+		label: cstring = "1×"
+		if magnification > 1 {
+			label = fmt.ctprintf("%.1f×" if magnification < 10 else "%.0f×", magnification)
+		}
+		imgui.AlignTextToFramePadding()
+		imgui.TextUnformatted(label)
+		left = controls_x + controls_width + gap
+	}
+
+	first := len(stats)
+	stats_x := right
+	for i := len(stats) - 1; i >= 0; i -= 1 {
+		x := stats_x - imgui.CalcTextSize(stats[i]).x
+		if first < len(stats) do x -= style.ItemSpacing.x
+		if x < left do break
+		stats_x, first = x, i
+	}
+	if first < len(stats) {
+		imgui.SetCursorPosX(stats_x)
+		for i := first; i < len(stats); i += 1 {
+			imgui.AlignTextToFramePadding()
+			imgui.TextUnformatted(stats[i])
+			imgui.SetItemTooltip("%s", tooltips[i])
+		}
+	}
+}

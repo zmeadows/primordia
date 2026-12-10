@@ -5,6 +5,7 @@ import "core:image"
 import "core:image/png"
 import "core:math"
 import "core:os"
+import "primordia:visualization"
 import gl "vendor:OpenGL"
 import "vendor:glfw"
 
@@ -19,6 +20,8 @@ import imgui_opengl3 "../../vendor/imgui/imgui_impl_opengl3"
 WINDOW_HEIGHT :: 1200
 SIDEBAR_WIDTH :: 320
 FONT_SIZE :: 18
+FRAME_PADDING_Y :: 5
+INITIAL_BAR_HEIGHT :: FONT_SIZE + 2 * FRAME_PADDING_Y
 
 // System fonts with Greek glyphs for the preset names, in order of preference.
 // Noto Sans has narrower digits than DejaVu Sans, which lets the sidebar show
@@ -94,7 +97,7 @@ gui_create :: proc(window: glfw.WindowHandle) -> (gui: Gui, ok: bool) {
 	style.WindowPadding = {12, 14}
 	style.WindowRounding = 0
 	style.WindowBorderSize = 0
-	style.FramePadding = {8, 5}
+	style.FramePadding = {8, FRAME_PADDING_Y}
 	style.FrameRounding = 4
 	style.PopupRounding = 4
 	style.GrabRounding = 4
@@ -108,6 +111,7 @@ gui_create :: proc(window: glfw.WindowHandle) -> (gui: Gui, ok: bool) {
 	colors[imgui.Col.Text] = {0.922, 0.859, 0.698, 1}
 	colors[imgui.Col.TextDisabled] = {0.573, 0.514, 0.455, 1}
 	colors[imgui.Col.WindowBg] = {0.157, 0.157, 0.157, 1}
+	colors[imgui.Col.MenuBarBg] = {0.196, 0.188, 0.184, 1}
 	colors[imgui.Col.PopupBg] = {0.196, 0.188, 0.184, 0.98}
 	colors[imgui.Col.Border] = {0.235, 0.220, 0.212, 1}
 	colors[imgui.Col.FrameBg] = {0.235, 0.220, 0.212, 1}
@@ -175,10 +179,53 @@ gui_render :: proc() {
 	imgui_opengl3.RenderDrawData(imgui.GetDrawData())
 }
 
-// Begins a fixed sidebar spanning the window height at x, in window
-// coordinates, which scrolls independently when its content is taller. Always
-// call imgui.End afterwards; draw the content only if this returns true.
-sidebar_begin :: proc(name: cstring, x: f32) -> bool {
+Gui_Layout :: struct {
+	bar_height, sidebar_height, right_sidebar_x: f32,
+	framebuffer_size:                            [2]i32,
+	framebuffer_scale:                           [2]f64,
+}
+
+gui_layout :: proc(framebuffer_size: [2]i32) -> Gui_Layout {
+	io := imgui.GetIO()
+	bar_height := imgui.GetFrameHeight()
+	return {
+		bar_height = bar_height,
+		sidebar_height = max(0, io.DisplaySize.y - bar_height),
+		right_sidebar_x = max(SIDEBAR_WIDTH, io.DisplaySize.x - SIDEBAR_WIDTH),
+		framebuffer_size = framebuffer_size,
+		framebuffer_scale = {f64(io.DisplayFramebufferScale.x), f64(io.DisplayFramebufferScale.y)},
+	}
+}
+
+Simulation_Viewport :: struct {
+	framebuffer:  visualization.Viewport,
+	origin, size: [2]f64, // upper-left origin in GLFW/ImGui window coordinates
+}
+
+simulation_viewport :: proc(layout: Gui_Layout, dims: [2]int) -> Simulation_Viewport {
+	if layout.sidebar_height <= 0 || layout.right_sidebar_x <= SIDEBAR_WIDTH do return {}
+	scale := layout.framebuffer_scale
+	if scale.x <= 0 || scale.y <= 0 do return {}
+
+	// Round the GUI edges to pixel boundaries, then fit in framebuffer
+	// pixels. Input and the selection overlay use that same fitted rectangle.
+	left := i32(math.round(SIDEBAR_WIDTH * scale.x))
+	right := i32(math.round(f64(layout.right_sidebar_x) * scale.x))
+	top := i32(math.round(f64(layout.bar_height) * scale.y))
+	height := layout.framebuffer_size.y - top
+	viewport := visualization.fit_viewport({{left, 0}, {right - left, height}}, dims)
+	if viewport.size.x == 0 do return {}
+
+	framebuffer_top := layout.framebuffer_size.y - viewport.origin.y - viewport.size.y
+	return {
+		viewport,
+		[2]f64{f64(viewport.origin.x), f64(framebuffer_top)} / scale,
+		[2]f64{f64(viewport.size.x), f64(viewport.size.y)} / scale,
+	}
+}
+
+// Each sidebar scrolls independently. Always call imgui.End afterwards.
+sidebar_begin :: proc(name: cstring, layout: Gui_Layout, x: f32) -> bool {
 	flags := imgui.WindowFlags {
 		.NoTitleBar,
 		.NoResize,
@@ -188,8 +235,8 @@ sidebar_begin :: proc(name: cstring, x: f32) -> bool {
 		.NoDocking,
 		.NoNavInputs,
 	}
-	imgui.SetNextWindowPos({x, 0})
-	imgui.SetNextWindowSize({SIDEBAR_WIDTH, imgui.GetIO().DisplaySize.y})
+	imgui.SetNextWindowPos({x, layout.bar_height})
+	imgui.SetNextWindowSize({SIDEBAR_WIDTH, layout.sidebar_height})
 	return imgui.Begin(name, nil, flags)
 }
 

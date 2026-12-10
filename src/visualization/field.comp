@@ -16,6 +16,8 @@ layout(location = 4) uniform float confidenceMidpoint;
 layout(location = 5) uniform vec4 parameters; // D_A, D_B, f, k
 layout(location = 6) uniform vec2 referenceParts;
 layout(location = 7) uniform vec2 cellsPerSample;
+layout(location = 8) uniform ivec2 originCell;
+layout(location = 9) uniform vec2 originOffset; // fractional cell origin minus 0.5
 
 bool finite(float x) { return !isnan(x) && !isinf(x); }
 bool finite(vec2 v) { return !any(isnan(v)) && !any(isinf(v)); }
@@ -226,10 +228,10 @@ void main()
     if (any(greaterThanEqual(sampleIndex, size))) return;
 
     vec2 grid = vec2(textureSize(state, 0));
-    vec2 p = fma(vec2(sampleIndex) + 0.5, cellsPerSample, vec2(-0.5));
+    vec2 p = fma(vec2(sampleIndex) + 0.5, cellsPerSample, originOffset);
     vec2 base = floor(p), t = p - base;
 
-    vec2 result = observableSample(base, t, grid);
+    vec2 result = observableSample(base + vec2(originCell), t, grid);
     if (!finite(result)) {
         result = vec2(0);
     } else if (result.x != 0.0 || result.y > 0.0) {
