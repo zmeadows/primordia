@@ -4,14 +4,13 @@
 [x] compression/pruning of .agents folder documentation
 [x] re-organize plan and this file after recent consolidation of notes/ideas
 [x] validate presets derived from munafo/pearson
-[ ] font with more glyph/symbol support
 [ ] serialize/save/load files (full specification of simulation + visuals/shader)
 [ ] undo/redo system?
 [ ] establish coherent numerical integration/scheduling/accuracy setup (see below)
 [ ] establish a high-quality set of initial shaders
 [ ] investigate alternate boundary conditions
 [ ] explore necessity of struct padding/alignment considerations across project (likely irrelevant with GPU impl)
-[ ] consolidate/simplify grid resolutions and output video/image resolutions
+[X] consolidate/simplify grid resolutions
 [ ] ultra high-resolution image export (consider aliasing, super sampling, compression, etc)
 [ ] add video rendering capability
 [ ] incorporate nvidia profiling tools/data, if useful, once nvidia gpu installed
