@@ -52,11 +52,17 @@ initial_conditions :: proc() -> [9]Initial_Condition {
 	}
 }
 
-initial_condition_name :: proc(init: rds.InitCond_Apply_Fn) -> cstring {
-	for candidate in initial_conditions() {
-		if candidate.init == init do return candidate.name
+initial_condition_index :: proc(conditions: []Initial_Condition, init: rds.InitCond_Apply_Fn) -> int {
+	for candidate, i in conditions {
+		if candidate.init == init do return i
 	}
-	return "Custom"
+	return -1
+}
+
+initial_condition_name :: proc(init: rds.InitCond_Apply_Fn) -> cstring {
+	conditions := initial_conditions()
+	index := initial_condition_index(conditions[:], init)
+	return conditions[index].name if index >= 0 else "Custom"
 }
 
 // Draws the simulation sidebar along the left edge of the window. Mathematical
@@ -142,17 +148,9 @@ gui_simulation_sidebar :: proc(
 	imgui.BeginDisabled(configuration_disabled)
 	section("Preset")
 	imgui.SetNextItemWidth(FILL)
-	if imgui.BeginCombo("##preset", PATTERN_PRESET_NAMES[preset^], {.HeightLargest}) {
-		for name, candidate in PATTERN_PRESET_NAMES {
-			selected := candidate == preset^
-			if imgui.Selectable(name, selected) {
-				preset^ = candidate
-				settings^ = rds.pattern_preset_settings(candidate)
-				preset_loaded = true
-			}
-			if selected do imgui.SetItemDefaultFocus()
-		}
-		imgui.EndCombo()
+	if _, picked := choice_combo("##preset", preset, PATTERN_PRESET_NAMES, {}); picked {
+		settings^ = rds.pattern_preset_settings(preset^)
+		preset_loaded = true
 	}
 	modified := settings^ != rds.pattern_preset_settings(preset^)
 	imgui.BeginDisabled(!modified)
@@ -220,14 +218,22 @@ gui_simulation_sidebar :: proc(
 	if primary_section("Initial Condition", gui.bold_font) {
 		imgui.BeginDisabled(configuration_disabled)
 		imgui.SetNextItemWidth(FILL)
-		if imgui.BeginCombo("##initial_condition", initial_condition_name(settings.init), {.HeightLargest}) {
-			for candidate in initial_conditions() {
-				selected := candidate.init == settings.init
-				if imgui.Selectable(candidate.name, selected) do settings.init = candidate.init
+		conditions := initial_conditions()
+		current := initial_condition_index(conditions[:], settings.init)
+		preview := conditions[current].name if current >= 0 else cstring("Custom")
+		combo := dropdown_begin("##initial_condition", preview, {.HeightLargest})
+		next := current
+		if combo.open {
+			for candidate, i in conditions {
+				selected := i == current
+				if dropdown_selectable(combo, candidate.name, selected) do next = i
 				if selected do imgui.SetItemDefaultFocus()
 			}
-			imgui.EndCombo()
+			dropdown_end(combo)
+		} else if combo.step != 0 {
+			next = dropdown_cycle_index(current, len(conditions), combo.step)
 		}
+		if next >= 0 do settings.init = conditions[next].init
 		imgui.AlignTextToFramePadding()
 		imgui.TextUnformatted("Seed")
 		imgui.SameLine()

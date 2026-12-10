@@ -327,6 +327,7 @@ accent_button :: proc(label: cstring, width: f32) -> bool {
 @(private = "file")
 dialog_escape :: proc() -> bool {
 	return(
+		!dropdown_escape_pending() &&
 		imgui.IsKeyPressed(.Escape, false) &&
 		!imgui.IsAnyItemActive() &&
 		!imgui.IsPopupOpen("", imgui.PopupFlags_AnyPopupId) \
@@ -357,7 +358,10 @@ gui_export_dialog :: proc(
 	}
 
 	POPUP :: "##image_export"
-	if !imgui.IsPopupOpen(POPUP) do imgui.OpenPopup(POPUP)
+	if !imgui.IsPopupOpen(POPUP) {
+		dropdown_clear_focus()
+		imgui.OpenPopup(POPUP)
+	}
 	font_size := imgui.GetFontSize()
 	MARGIN :: 16
 	display := imgui.GetIO().DisplaySize
@@ -458,22 +462,33 @@ gui_export_configuration :: proc(
 		"Preset",
 		"Tiers set the shorter side; the longer side follows the aspect ratio. Native has one pixel per simulation cell.",
 	)
-	if imgui.BeginCombo("##resolution", resolution_label(dialog.resolution, dims, grid), {.HeightLargest}) {
+	resolution_combo := dropdown_begin(
+		"##resolution",
+		resolution_label(dialog.resolution, dims, grid),
+		{.HeightLargest},
+	)
+	next_resolution := dialog.resolution
+	if resolution_combo.open {
 		for resolution in Export_Resolution {
 			selected := resolution == dialog.resolution
 			candidate := export_dimensions(dialog, resolution, grid, region)
-			if imgui.Selectable(resolution_label(resolution, candidate, grid), selected) && !selected {
-				if resolution == .Custom {
-					// Keep the current dimensions, entered on the shorter axis.
-					dialog.custom_axis = 1 if dims.x >= dims.y else 0
-					dialog.custom_length = dims[dialog.custom_axis]
-				}
-				dialog.resolution = resolution
-				dims = export_dimensions(dialog, resolution, grid, region)
+			if dropdown_selectable(resolution_combo, resolution_label(resolution, candidate, grid), selected) {
+				next_resolution = resolution
 			}
 			if selected do imgui.SetItemDefaultFocus()
 		}
-		imgui.EndCombo()
+		dropdown_end(resolution_combo)
+	} else if resolution_combo.step != 0 {
+		next_resolution = dropdown_cycle_enum(dialog.resolution, resolution_combo.step)
+	}
+	if next_resolution != dialog.resolution {
+		if next_resolution == .Custom {
+			// Keep the current dimensions, entered on the shorter axis.
+			dialog.custom_axis = 1 if dims.x >= dims.y else 0
+			dialog.custom_length = dims[dialog.custom_axis]
+		}
+		dialog.resolution = next_resolution
+		dims = export_dimensions(dialog, next_resolution, grid, region)
 	}
 
 	row_label(
@@ -533,20 +548,8 @@ gui_export_configuration :: proc(
 		"Sampling",
 		"Field samples per output pixel, averaged in linear light. Independent of the view's sampling.",
 	)
-	selected_sampling: Sampling_Choice
-	for choice in SAMPLING_CHOICES {
-		if choice.sampling == dialog.sampling do selected_sampling = choice
-	}
-	if imgui.BeginCombo("##export_sampling", selected_sampling.name) {
-		for choice in SAMPLING_CHOICES {
-			if choice.sampling == .Automatic do continue
-			selected := choice.sampling == dialog.sampling
-			if imgui.Selectable(choice.name, selected) do dialog.sampling = choice.sampling
-			tooltip(choice.description)
-			if selected do imgui.SetItemDefaultFocus()
-		}
-		imgui.EndCombo()
-	}
+	// Export always uses explicit sampling, after Automatic in the view list.
+	sampling_combo("##export_sampling", &dialog.sampling, SAMPLING_CHOICES[1:])
 	row_label("Bit depth", "Bits per color channel. The image is opaque RGB without alpha.")
 	choice_combo("##depth", &dialog.depth, COLOR_DEPTH_NAMES, COLOR_DEPTH_DESCRIPTIONS)
 	row_label("Compression", "Lossless at every setting; only file size and encoding time differ.")
@@ -661,6 +664,7 @@ gui_export_configuration :: proc(
 			embed_simulation = dialog.embed_simulation,
 		}
 		if destination_exists {
+			dropdown_clear_focus()
 			imgui.OpenPopup(REPLACE_POPUP)
 		} else {
 			dialog.stage, dialog.progress_frames = .Exporting, 0

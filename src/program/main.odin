@@ -34,18 +34,26 @@ STARTUP_PRESET :: rds.Pattern_Preset.Kappa_Coral_Maze
 // viewport limits, for when no monitor work area bounds it more tightly.
 MAX_WINDOW_WIDTH :: 16384
 
-// Input received since the last frame. Key repeats are ignored, and
-// presses of one key within a frame act once.
+// Input received since the last frame. Shortcuts ignore repeats; dropdown
+// cycling uses the native arrow repeats. A key acts at most once per frame.
 Key_Presses :: struct {
 	space, enter, escape, r: bool,
 	zoom_in, zoom_out, fit:  bool,
 	focus_lost:              bool,
+	dropdown:                Dropdown_Input,
 }
 
 key_callback :: proc "c" (window: glfw.WindowHandle, key, scancode, action, mods: i32) {
-	if action != glfw.PRESS do return
+	if action != glfw.PRESS && action != glfw.REPEAT do return
 
 	presses := (^Key_Presses)(glfw.GetWindowUserPointer(window))
+	if key == glfw.KEY_UP || key == glfw.KEY_DOWN {
+		arrow := &presses.dropdown.up if key == glfw.KEY_UP else &presses.dropdown.down
+		dropdown_arrow_event(arrow, action, mods)
+		return
+	}
+	if action != glfw.PRESS do return
+
 	navigation_mods_allowed := mods & (glfw.MOD_CONTROL | glfw.MOD_ALT | glfw.MOD_SUPER) == 0
 	switch key {
 	case glfw.KEY_SPACE:
@@ -62,6 +70,13 @@ key_callback :: proc "c" (window: glfw.WindowHandle, key, scancode, action, mods
 		if navigation_mods_allowed do presses.zoom_out = true
 	case glfw.KEY_PERIOD:
 		if navigation_mods_allowed && mods & glfw.MOD_SHIFT == 0 do presses.fit = true
+	}
+}
+
+mouse_button_callback :: proc "c" (window: glfw.WindowHandle, button, action, mods: i32) {
+	if action == glfw.PRESS {
+		presses := (^Key_Presses)(glfw.GetWindowUserPointer(window))
+		presses.dropdown.clicked = true
 	}
 }
 
@@ -127,6 +142,7 @@ run :: proc() -> bool {
 	key_presses: Key_Presses
 	glfw.SetWindowUserPointer(window, &key_presses)
 	glfw.SetKeyCallback(window, key_callback)
+	glfw.SetMouseButtonCallback(window, mouse_button_callback)
 	glfw.SetWindowFocusCallback(window, focus_callback)
 
 	gui, gui_ok := gui_create(window)
@@ -169,6 +185,7 @@ run :: proc() -> bool {
 
 		focus_lost := key_presses.focus_lost
 		escape := key_presses.escape
+		if dropdown_cancel_before_frame(escape, focus_lost) do key_presses.escape = false
 		if navigation.gesture != .None && (escape || focus_lost) {
 			cancel_viewport_gesture(&navigation)
 			key_presses.escape = false
@@ -181,7 +198,13 @@ run :: proc() -> bool {
 		// ImGui closes dropdowns only by clicking.
 		keys := Key_Presses{}
 		if !gui_captures_keyboard() && export_dialog.stage == .Closed do keys = key_presses
+		dropdown_input := key_presses.dropdown
 		key_presses = {}
+		if (dropdown_input.up != .None || dropdown_input.down != .None) &&
+		   glfw.GetKey(window, glfw.KEY_UP) == glfw.PRESS &&
+		   glfw.GetKey(window, glfw.KEY_DOWN) == glfw.PRESS {
+			dropdown_input.up, dropdown_input.down = .None, .None
+		}
 
 		// Space starts, pauses and resumes. Enter only starts, and only
 		// Escape discards an evolved simulation. The preview exists only if
@@ -203,6 +226,7 @@ run :: proc() -> bool {
 		framebuffer_width, framebuffer_height := glfw.GetFramebufferSize(window)
 		minimized := glfw.GetWindowAttrib(window, glfw.ICONIFIED) != 0
 		if minimized || framebuffer_width == 0 || framebuffer_height == 0 {
+			dropdown_clear_focus()
 			cancel_viewport_gesture(&navigation)
 			glfw.WaitEvents()
 			previous_tick = time.tick_now()
@@ -223,6 +247,8 @@ run :: proc() -> bool {
 		}
 
 		gui_begin_frame()
+		window_focused := !focus_lost && glfw.GetWindowAttrib(window, glfw.FOCUSED) != 0
+		dropdown_begin_frame(dropdown_input, window_focused)
 		layout := gui_layout({framebuffer_width, framebuffer_height})
 		statistics.simulated_time = f64(sim_steps) * f64(dt)
 		displayed_statistics := statistics
@@ -322,8 +348,7 @@ run :: proc() -> bool {
 		if sim_created {
 			viewport = simulation_viewport(layout, settings.dims)
 		}
-		accept_navigation :=
-			!escape && !focus_lost && export_dialog.stage == .Closed && glfw.GetWindowAttrib(window, glfw.FOCUSED) != 0
+		accept_navigation := !escape && window_focused && export_dialog.stage == .Closed
 		gui_navigate_viewport(&navigation, viewport, grid, accept_navigation, keys)
 		gui_top_bar(layout, &navigation.camera, grid, displayed_statistics, gui.bold_font)
 
@@ -375,6 +400,7 @@ run :: proc() -> bool {
 			)
 		}
 
+		dropdown_end_frame()
 		gui_render()
 		glfw.SwapBuffers(window)
 		// Keep this frame's GUI and GL geometry on the same window size.

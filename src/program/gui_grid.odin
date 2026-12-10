@@ -100,19 +100,34 @@ gui_grid :: proc(dims: ^[2]int) {
 	ratio_label: cstring = "Custom"
 	if aspect_index >= 0 do ratio_label = GRID_ASPECTS[aspect_index].labels[orientation]
 	imgui.SetNextItemWidth(controls_width - frame_height - style.ItemInnerSpacing.x)
-	if imgui.BeginCombo("##aspect_ratio", ratio_label, {.HeightLargest}) {
+	aspect_combo := dropdown_begin("##aspect_ratio", ratio_label, {.HeightLargest})
+	if aspect_combo.open || aspect_combo.step != 0 {
 		valid := rds.valid_grid_dimensions(dims^)
 		target := max(dims.x, dims.y) if valid else 1024
-		for aspect, i in GRID_ASPECTS {
-			candidate, fits := grid_dimensions_for_target(aspect.ratio, target, portrait)
-			label := fmt.ctprintf("%s — %s", aspect.labels[orientation], aspect.description)
-			selected := aspect_index == i
-			if imgui.Selectable(label, selected, {.Disabled} if !fits else {}) && (!selected || !valid) {
-				dims^ = candidate
+		if aspect_combo.open {
+			for aspect, i in GRID_ASPECTS {
+				candidate, fits := grid_dimensions_for_target(aspect.ratio, target, portrait)
+				label := fmt.ctprintf("%s — %s", aspect.labels[orientation], aspect.description)
+				selected := aspect_index == i
+				if dropdown_selectable(aspect_combo, label, selected, {.Disabled} if !fits else {}) &&
+				   (!selected || !valid) {
+					dims^ = candidate
+				}
+				if selected do imgui.SetItemDefaultFocus()
 			}
-			if selected do imgui.SetItemDefaultFocus()
+			dropdown_end(aspect_combo)
+		} else {
+			next := aspect_index
+			for _ in GRID_ASPECTS {
+				next = dropdown_cycle_index(next, len(GRID_ASPECTS), aspect_combo.step)
+				if next == aspect_index do break
+				candidate, fits := grid_dimensions_for_target(GRID_ASPECTS[next].ratio, target, portrait)
+				if fits {
+					dims^ = candidate
+					break
+				}
+			}
 		}
-		imgui.EndCombo()
 	}
 	imgui.SameLine(0, style.ItemInnerSpacing.x)
 	if imgui.Button("##transpose", {frame_height, frame_height}) do dims^ = dims^.yx
@@ -133,6 +148,7 @@ gui_grid :: proc(dims: ^[2]int) {
 	aspect_index = grid_aspect_index(dims^)
 	sizes: [len(GRID_SIZE_TIERS)][2]int
 	size_count := 0
+	size_index := -1
 	size_label: cstring = "Custom"
 	if aspect_index >= 0 {
 		ratio := GRID_ASPECTS[aspect_index].ratio
@@ -140,20 +156,27 @@ gui_grid :: proc(dims: ^[2]int) {
 			size, _ := grid_dimensions_for_target(ratio, tier, dims.y > dims.x)
 			if size_count > 0 && size == sizes[size_count - 1] do continue
 			sizes[size_count] = size
+			if size == dims^ {
+				size_index, size_label = size_count, dimensions_text(size)
+			}
 			size_count += 1
-			if size == dims^ do size_label = dimensions_text(size)
 		}
 	}
 	imgui.BeginDisabled(size_count == 0)
 	imgui.SetNextItemWidth(controls_width)
-	if imgui.BeginCombo("##grid_size", size_label) {
-		for size in sizes[:size_count] {
-			selected := size == dims^
-			if imgui.Selectable(dimensions_text(size), selected) do dims^ = size
+	size_combo := dropdown_begin("##grid_size", size_label)
+	next_size := size_index
+	if size_combo.open {
+		for size, i in sizes[:size_count] {
+			selected := i == size_index
+			if dropdown_selectable(size_combo, dimensions_text(size), selected) do next_size = i
 			if selected do imgui.SetItemDefaultFocus()
 		}
-		imgui.EndCombo()
+		dropdown_end(size_combo)
+	} else if size_combo.step != 0 {
+		next_size = dropdown_cycle_index(size_index, size_count, size_combo.step)
 	}
+	if next_size >= 0 do dims^ = sizes[next_size]
 	imgui.EndDisabled()
 	imgui.EndGroup()
 

@@ -38,18 +38,16 @@ gui_scientific_shader :: proc(settings: ^visualization.Scientific_Settings, obse
 	section("Signal")
 	interpretation := visualization.effective_interpretation(settings.interpretation, observable)
 	row_label("Interpretation", "Map magnitude, signed signal, or field confidence to the palette and contour levels.")
-	if imgui.BeginCombo("##interpretation", INTERPRETATION_NAMES[interpretation]) {
-		for name, choice in INTERPRETATION_NAMES {
-			selected := choice == interpretation
-			unavailable := choice == .Signed && visualization.is_unsigned(observable)
-			if imgui.Selectable(name, selected, {.Disabled} if unavailable else {}) {
-				settings.interpretation = choice
-				interpretation = choice
-			}
-			if selected do imgui.SetItemDefaultFocus()
-		}
-		imgui.EndCombo()
-	}
+	unavailable := bit_set[visualization.Interpretation]{.Signed} if visualization.is_unsigned(observable) else {}
+	_, picked := choice_combo(
+		"##interpretation",
+		&interpretation,
+		INTERPRETATION_NAMES,
+		{},
+		unavailable = unavailable,
+		flags = {},
+	)
+	if picked do settings.interpretation = interpretation
 
 	section("Color Mapping")
 	row_label(
@@ -104,7 +102,8 @@ gui_palette :: proc(palette: ^visualization.Palette) {
 	height := min(20 * font_size, 0.45 * imgui.GetWindowViewport().WorkSize.y)
 	imgui.SetNextItemWidth(FILL)
 	imgui.SetNextWindowSizeConstraints({0, 0}, {width, height})
-	if imgui.BeginCombo("##palette", nil, {.PopupAlignLeft}) {
+	combo := dropdown_begin("##palette", nil, {.PopupAlignLeft})
+	if combo.open {
 		popup_width := imgui.GetContentRegionAvail().x
 		gradient_offset := min(7 * font_size, popup_width * 0.5)
 		gradient_width := popup_width - gradient_offset
@@ -122,14 +121,16 @@ gui_palette :: proc(palette: ^visualization.Palette) {
 
 			start := imgui.GetCursorScreenPos()
 			selected := choice == palette^
-			if imgui.Selectable(info.name, selected) do palette^ = choice
+			if dropdown_selectable(combo, info.name, selected) do palette^ = choice
 			if selected do imgui.SetItemDefaultFocus()
 			gradient_start := start + {gradient_offset, (font_size - gradient_height) * 0.5}
 			if imgui.IsRectVisible(gradient_start, gradient_start + {gradient_width, gradient_height}) {
 				draw_palette_gradient(choice, false, 0, gradient_start, {gradient_width, gradient_height}, segments)
 			}
 		}
-		imgui.EndCombo()
+		dropdown_end(combo)
+	} else if combo.step != 0 {
+		palette^ = dropdown_cycle_enum(palette^, combo.step)
 	}
 
 	if imgui.BeginComboPreview() {

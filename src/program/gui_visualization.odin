@@ -127,17 +127,9 @@ gui_visualization_sidebar :: proc(
 	imgui.PopFont()
 
 	imgui.SetNextItemWidth(FILL)
-	if imgui.BeginCombo("##visualization_preset", visualization.PRESET_NAMES[preset^], {.HeightLargest}) {
-		for name, candidate in visualization.PRESET_NAMES {
-			selected := candidate == preset^
-			if imgui.Selectable(name, selected) {
-				preset^ = candidate
-				settings^ = visualization.preset_settings(candidate)
-				sidebar^ = {}
-			}
-			if selected do imgui.SetItemDefaultFocus()
-		}
-		imgui.EndCombo()
+	if _, picked := choice_combo("##visualization_preset", preset, visualization.PRESET_NAMES, {}); picked {
+		settings^ = visualization.preset_settings(preset^)
+		sidebar^ = {}
 	}
 	preset_settings := visualization.preset_settings(preset^)
 	modified := settings^ != preset_settings
@@ -164,21 +156,7 @@ gui_visualization_sidebar :: proc(
 
 	if primary_section("Sampling", bold_font) {
 		row_label("Samples", "Field samples per viewport pixel, averaged in linear light.")
-		selected_sampling: Sampling_Choice
-		for choice in SAMPLING_CHOICES {
-			if choice.sampling == sampling^ do selected_sampling = choice
-		}
-		if imgui.BeginCombo("##sampling", selected_sampling.name, {.HeightLargest}) {
-			for choice in SAMPLING_CHOICES {
-				selected := choice.sampling == sampling^
-				if imgui.Selectable(choice.name, selected) do sampling^ = choice.sampling
-				tooltip(choice.description)
-				if selected do imgui.SetItemDefaultFocus()
-			}
-			imgui.EndCombo()
-		} else {
-			tooltip(selected_sampling.description)
-		}
+		sampling_combo("##sampling", sampling, SAMPLING_CHOICES[:], {.HeightLargest}, true)
 		if sampling^ == .Automatic && sample_factor > 0 {
 			imgui.TextDisabledUnformatted(
 				fmt.ctprintf("Using %d × %d samples per pixel", sample_factor, sample_factor),
@@ -197,7 +175,8 @@ gui_mathematical_field :: proc(
 
 	imgui.TextUnformatted("Observable")
 	imgui.SetNextItemWidth(FILL)
-	if choice_combo("##observable", &config.observable, OBSERVABLE_NAMES, OBSERVABLE_DESCRIPTIONS) {
+	if changed, _ := choice_combo("##observable", &config.observable, OBSERVABLE_NAMES, OBSERVABLE_DESCRIPTIONS);
+	   changed {
 		config.normalization = visualization.default_normalization(
 			config.observable,
 			visualization.initial_transform(config.observable),
@@ -253,7 +232,7 @@ gui_mathematical_field :: proc(
 		"Transform",
 		"Maps the observable to display intensity. Signed observables keep their sign; their limits apply to magnitudes.",
 	)
-	if choice_combo("##transform", &n.transform, TRANSFORM_NAMES, TRANSFORM_DESCRIPTIONS) {
+	if changed, _ := choice_combo("##transform", &n.transform, TRANSFORM_NAMES, TRANSFORM_DESCRIPTIONS); changed {
 		n^ = visualization.default_normalization(config.observable, n.transform)
 	}
 	switch n.transform {
@@ -328,24 +307,36 @@ tooltip :: proc(text: cstring) {
 	}
 }
 
-// A dropdown of an enumeration's named choices, each described in a tooltip.
-// Returns true when the user selects a different choice.
-choice_combo :: proc(label: cstring, value: ^$E, names, descriptions: [E]cstring) -> (changed: bool) {
-	if imgui.BeginCombo(label, names[value^], {.HeightLargest}) {
-		for name, choice in names {
-			selected := choice == value^
-			if imgui.Selectable(name, selected) && !selected {
-				value^ = choice
-				changed = true
-			}
-			if descriptions[choice] != nil do tooltip(descriptions[choice])
+sampling_combo :: proc(
+	label: cstring,
+	sampling: ^visualization.Sampling,
+	choices: []Sampling_Choice,
+	flags: imgui.ComboFlags = {},
+	preview_tooltip := false,
+) {
+	current := -1
+	preview: Sampling_Choice
+	for choice, i in choices {
+		if choice.sampling == sampling^ {
+			current, preview = i, choice
+			break
+		}
+	}
+	combo := dropdown_begin(label, preview.name, flags)
+	next := current
+	if combo.open {
+		for choice, i in choices {
+			selected := i == current
+			if dropdown_selectable(combo, choice.name, selected) do next = i
+			tooltip(choice.description)
 			if selected do imgui.SetItemDefaultFocus()
 		}
-		imgui.EndCombo()
-	} else if descriptions[value^] != nil {
-		tooltip(descriptions[value^])
+		dropdown_end(combo)
+	} else {
+		if preview_tooltip do tooltip(preview.description)
+		if combo.step != 0 do next = dropdown_cycle_index(current, len(choices), combo.step)
 	}
-	return changed
+	if next >= 0 do sampling^ = choices[next].sampling
 }
 
 // Applies an edit of one normalization limit, returning true if the field
