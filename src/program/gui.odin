@@ -133,6 +133,10 @@ gui_create :: proc(window: glfw.WindowHandle) -> (gui: Gui, ok: bool) {
 	}
 	defer if !ok do imgui_glfw.Shutdown()
 
+	platform := imgui.GetPlatformIO()
+	backend_get_clipboard_text = platform.Platform_GetClipboardTextFn
+	platform.Platform_GetClipboardTextFn = get_clipboard_text
+
 	if !imgui_opengl3.Init("#version 460 core") {
 		fmt.eprintln("Could not initialize the Dear ImGui OpenGL backend")
 		return {}, false

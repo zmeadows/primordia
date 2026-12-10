@@ -1,8 +1,10 @@
 package program
 
+import "base:runtime"
 import "core:c/libc"
 import "core:fmt"
 import "core:math"
+import "core:strings"
 
 import "primordia:rds"
 import "primordia:visualization"
@@ -424,17 +426,45 @@ show_feedback :: proc(sidebar: ^Visualization_Sidebar, field: Numeric_Field) {
 // that incomplete text never reaches the configuration. Escape restores the
 // committed value. Returns true when text was applied, with its value or the
 // reason it is not a number. A single-precision field holds an FP32 value.
+//
+// The field filters no characters, so that malformed text is rejected rather
+// than silently becoming another number, as ImGui's character filters turned
+// "1 2" into 12. Pasted control characters arrive as spaces through
+// get_clipboard_text. ImGui truncates insertions at the buffer's capacity, so
+// text that fills it may have been cut short and is rejected.
 numeric_field :: proc(label: cstring, value: f64, single: bool) -> (applied: bool, result: f64, problem: cstring) {
-	buffer: [64]u8
+	buffer: [128]u8
 	copy(buffer[:len(buffer) - 1], string(format_number(value, single)))
 	text := cstring(raw_data(buffer[:]))
 
 	imgui.PushItemFlag({.LiveEditOnInputText}, false)
-	applied = imgui.InputText(label, text, len(buffer), {.CharsScientific, .CharsNoBlank, .AutoSelectAll})
+	applied = imgui.InputText(label, text, len(buffer), {.AutoSelectAll})
 	imgui.PopItemFlag()
 
-	if applied do result, problem = parse_number(text, single)
-	return applied, result, problem
+	if !applied do return false, 0, nil
+	if len(text) >= len(buffer) - 1 do return true, 0, "The text is too long. Numbers are limited to 126 characters."
+	result, problem = parse_number(text, single)
+	return true, result, problem
+}
+
+// ImGui drops pasted control characters other than line breaks, which it
+// pastes into a single-line field as spaces, so that a pasted "1<Tab>2" would
+// read as 12 before any character filter or callback could see it. This
+// clipboard getter, wrapping the backend's, pastes every control character as
+// a space so that a number field rejects such text. The copy lives in
+// temporary memory, which is freed after ImGui has inserted it.
+backend_get_clipboard_text: proc "c" (ctx: ^imgui.Context) -> cstring
+
+get_clipboard_text :: proc "c" (ctx: ^imgui.Context) -> cstring {
+	context = runtime.default_context()
+	text := backend_get_clipboard_text(ctx)
+	if text == nil do return nil
+
+	pasted := strings.clone_to_cstring(string(text), context.temp_allocator)
+	for &c in ([^]u8)(pasted)[:len(text)] {
+		if c < ' ' do c = ' '
+	}
+	return pasted
 }
 
 // The shortest %g text, of at most 17 significant digits, that parse_number
@@ -451,15 +481,38 @@ format_number :: proc(value: f64, single: bool) -> cstring {
 	return fmt.ctprint(text)
 }
 
-// Parses a complete decimal or scientific number, rounding it to FP32 for a
-// single-precision field. The text filter of numeric_field excludes the
-// infinities and NaNs that strtod would otherwise accept.
+// Parses a decimal or scientific number: an optional sign, digits with at most
+// one decimal point, and an optional exponent of optionally signed digits.
+// Surrounding spaces, such as a pasted line break that ImGui turns into a
+// space, are ignored. strtod would also accept leading whitespace,
+// hexadecimal, infinities and NaNs, so it reads only text of this form. It must
+// consume all of it, so a locale with another decimal point rejects the text
+// rather than misreading it. The value is rounded to FP32 for a
+// single-precision field.
 parse_number :: proc(text: cstring, single: bool) -> (value: f64, problem: cstring) {
-	end: [^]libc.char
-	value = libc.strtod(text, &end)
-	if end == ([^]libc.char)(text) || end[0] != 0 {
-		return 0, "Enter a decimal or scientific number, such as 0.25 or 2.5e-4."
+	SYNTAX :: "Enter a decimal or scientific number, such as 0.25 or -2.5e-4."
+	s := strings.trim(string(text), " ")
+
+	is_digit :: proc(c: u8) -> bool { return '0' <= c && c <= '9' }
+	i, digits := 0, 0
+	if i < len(s) && (s[i] == '+' || s[i] == '-') do i += 1
+	for i < len(s) && is_digit(s[i]) do i, digits = i + 1, digits + 1
+	if i < len(s) && s[i] == '.' do i += 1
+	for i < len(s) && is_digit(s[i]) do i, digits = i + 1, digits + 1
+	if digits == 0 do return 0, SYNTAX
+	if i < len(s) && (s[i] == 'e' || s[i] == 'E') {
+		i += 1
+		if i < len(s) && (s[i] == '+' || s[i] == '-') do i += 1
+		exponent_digits := 0
+		for i < len(s) && is_digit(s[i]) do i, exponent_digits = i + 1, exponent_digits + 1
+		if exponent_digits == 0 do return 0, SYNTAX
 	}
+	if i != len(s) do return 0, SYNTAX
+
+	number := strings.clone_to_cstring(s, context.temp_allocator)
+	end: [^]libc.char
+	value = libc.strtod(number, &end)
+	if end != ([^]libc.char)(number)[len(s):] do return 0, SYNTAX
 	if math.is_inf(value) || math.is_nan(value) do return 0, "The value exceeds the FP64 range."
 	if single {
 		rounded := f32(value)

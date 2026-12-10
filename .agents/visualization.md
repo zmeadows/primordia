@@ -41,6 +41,15 @@
   text only on Enter or loss of focus. `InputScalar` was unsuitable: its
   `sscanf` parse silently takes a numeric prefix (`1.2.3` as 1.2, `1e` as 1)
   and silently discards unparsable text. Noto Sans lacks ∂, ∇, − and ≤.
+- ImGui character filters also change text silently, typed or pasted:
+  `CharsScientific` and `CharsNoBlank` read `1e−3` (Unicode minus) as 1e3 and
+  `1 2` as 12, and single-line fields drop pasted control characters other
+  than line breaks before any flag or callback sees them (`1<Tab>2` as 12).
+  Number fields therefore filter nothing, the clipboard getter pastes control
+  characters as spaces, and `parse_number` checks the full syntax before
+  `strtod`. ImGui truncates insertions at the buffer's capacity, so text that
+  fills the buffer is rejected. This build stores characters beyond U+FFFF as
+  U+FFFD, which the parser rejects.
 
 ## Window validation (sway 1.10, GLFW 3.4, Mesa 25.0.7, 2026-12)
 
