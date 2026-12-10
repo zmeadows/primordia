@@ -1,5 +1,20 @@
 # CPU reference
 
+## Shared homogeneous equilibria
+
+- The supported feed and kill inputs are zero or normal nonnegative FP64
+  values. The shared calculation forms `z = (f+k) * ((f+k)/f)` and uses the
+  rationalized smaller A root. Valid positive roots remain normal down to
+  the smallest supported feed. The near-fold calculation scales the
+  discriminant by a power of two and retains the rounding error of `f+k`
+  to distinguish the branches and detect when they cease to exist.
+- At small `z`, the larger A root can round to `1`. With zero kill the
+  higher B root can also round to `1`. The rounded concentrations can lose
+  the small gap to `1` even when both concentrations are accurate in relative
+  terms. Judge the A residual against the feed and reaction terms, and account
+  for the conditioning of `1-A` if scaling by the net feed. GPU rates and
+  concentrations retain their existing FP32 limits.
+
 ## RK4 convergence (2026-12)
 
 - `rk4_nonlinear_convergence` approaches order 4 from above: the step triples

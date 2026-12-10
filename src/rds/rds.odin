@@ -1,5 +1,6 @@
 package rds
 
+import "base:intrinsics"
 import "core:math"
 @(require) import cmn "primordia:common"
 
@@ -51,11 +52,28 @@ nontrivial_equilibrium :: proc(rates: Feed_Kill_Rates, higher_B: bool) -> (A, B:
 	if f == 0 do return 0, 0, false
 
 	loss := f + k
-	discriminant := 1 - 4 * loss * loss / f
+	// loss/f is at least one, so a valid z never needs a subnormal square.
+	// Overflow in the ratio or product already implies z > 1/4.
+	z := loss * (loss / f)
+	discriminant := 1 - 4 * z
+	if 1.0 / 8 <= z && z <= 1.0 / 2 {
+		// When 4*z is within a factor of two of one, form (f - (2*loss)^2)/f
+		// at a common binary scale so the residual stays normal even for tiny f.
+		// Recover the roundoff of f+k before subtracting the square.
+		loss_error := min(f, k) - (loss - max(f, k))
+		fraction, exponent := math.frexp(loss)
+		p := 2 * fraction
+		tail := math.ldexp(loss_error, 1 - exponent)
+		scaled_f := math.ldexp(f, -2 * exponent)
+		difference := intrinsics.fused_mul_add(-p, p, scaled_f)
+		difference = intrinsics.fused_mul_add(-2 * p, tail, difference) - tail * tail
+		discriminant = difference / scaled_f
+	}
 	if !(0 <= discriminant && discriminant <= 1) do return 0, 0, false
 
 	root := math.sqrt(discriminant)
-	A = (1 - root) / 2 if higher_B else (1 + root) / 2
+	// Rationalize the smaller root to avoid cancellation as z approaches zero.
+	A = 2 * z / (1 + root) if higher_B else (1 + root) / 2
 	if A == 0 do return 0, 0, false
 	B = loss / A
 	if !valid_concentration(A) || !valid_concentration(B) do return 0, 0, false
