@@ -7,7 +7,7 @@ layout(binding = 0, rg32f) uniform writeonly image2D field;
 // Enum values and uniform locations match visualization.odin.
 const int CONCENTRATION = 0, DEVIATION = 1, RATE = 2, ACTIVITY = 3,
           TOTAL_RATE = 4, CURVATURE = 5, SHAPE_INDEX = 6;
-const int LINEAR = 0, SIGNED_ASINH = 3;
+const int LINEAR = 0, ASINH = 2;
 layout(location = 0) uniform int observable;
 layout(location = 1) uniform int species;
 layout(location = 2) uniform int transform;
@@ -178,7 +178,7 @@ float normalizeSignal(float x)
     float a = unsignedSignal ? max(x, 0.0) : abs(x);
     float direction = unsignedSignal ? 1.0 : sign(x);
     if (a >= hi) return direction;
-    if (transform == SIGNED_ASINH) {
+    if (transform == ASINH) {
         // The normalized linear limit errs by less than 2e-7 here and
         // preserves the ratio even if both asinh values would underflow.
         if (hi <= 0.001 * lo) return direction * (a / hi);
@@ -195,7 +195,7 @@ float normalizeSignal(float x)
         return direction * (mapped / span);
     }
 
-    // Both hard log modes retain sign, except within the floor where R is zero.
+    // Logarithmic normalization retains sign above the hard magnitude floor.
     if (a <= lo) return 0.0;
     float delta = a - lo;
     float mapped = delta < lo ? log2OnePlus(delta / lo) : log2(a) - log2(lo);

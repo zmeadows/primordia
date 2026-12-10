@@ -103,7 +103,7 @@ run :: proc() -> bool {
 	visual, visual_ok := visualization.create()
 	if !visual_ok do return false
 	defer visualization.destroy(&visual)
-	diagnostic := visualization.Diagnostic.Appearance
+	appearance: visualization.Appearance
 	visualization_error: cstring
 
 	key_presses: Key_Presses
@@ -200,7 +200,7 @@ run :: proc() -> bool {
 			simulation_error,
 			statistics,
 			&visual.config,
-			&diagnostic,
+			&appearance,
 			visualization_error,
 		)
 
@@ -300,7 +300,7 @@ run :: proc() -> bool {
 
 		gl.ClearColor(0.114, 0.125, 0.129, 1)
 		gl.Clear(gl.COLOR_BUFFER_BIT)
-		visualization.draw(&visual, viewport, diagnostic)
+		visualization.draw(&visual, viewport, appearance)
 
 		gui_render()
 		glfw.SwapBuffers(window)

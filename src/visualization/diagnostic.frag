@@ -7,6 +7,8 @@ layout(location = 2) uniform int diagnostic;
 layout(location = 3) uniform bool signedAppearance;
 layout(location = 0) out vec4 color;
 
+// Diagnostic values match visualization.odin.
+const int MAGNITUDE = 1, SIGNED_SIGNAL = 2, CONFIDENCE = 3;
 const vec3 neutral = vec3(0.025);
 
 vec3 signedColor(float signal)
@@ -18,9 +20,9 @@ vec3 signedColor(float signal)
 vec3 displaySample(vec2 data)
 {
     float signal = data.x, confidence = data.y;
-    if (diagnostic == 1) return vec3(abs(signal));
-    if (diagnostic == 2) return signedColor(signal);
-    if (diagnostic == 3) return vec3(confidence);
+    if (diagnostic == MAGNITUDE) return vec3(abs(signal));
+    if (diagnostic == SIGNED_SIGNAL) return signedColor(signal);
+    if (diagnostic == CONFIDENCE) return vec3(confidence);
     vec3 tint = signedAppearance ? signedColor(signal) : vec3(abs(signal));
     return mix(neutral, tint, confidence);
 }

@@ -220,7 +220,7 @@ gui_sidebar :: proc(
 	simulation_error: cstring,
 	statistics: Runtime_Statistics,
 	visual_config: ^visualization.Configuration,
-	diagnostic: ^visualization.Diagnostic,
+	appearance: ^visualization.Appearance,
 	visualization_error: cstring,
 ) {
 	flags := imgui.WindowFlags {
@@ -501,7 +501,7 @@ gui_sidebar :: proc(
 
 	imgui.Spacing()
 	if imgui.CollapsingHeader("Visualization diagnostics") {
-		gui_visualization(visual_config, diagnostic)
+		gui_visualization(visual_config, appearance)
 	}
 	if visualization_error != nil {
 		imgui.PushStyleColorImVec4(.Text, ERROR_COLOR)
@@ -512,7 +512,7 @@ gui_sidebar :: proc(
 
 // Temporary diagnostics in the existing sidebar. Mathematical ranges and
 // references are available through Configuration.
-gui_visualization :: proc(config: ^visualization.Configuration, diagnostic: ^visualization.Diagnostic) {
+gui_visualization :: proc(config: ^visualization.Configuration, appearance: ^visualization.Appearance) {
 	imgui.SetNextItemWidth(155)
 	observable := i32(config.observable)
 	if imgui.Combo(
@@ -525,6 +525,9 @@ gui_visualization :: proc(config: ^visualization.Configuration, diagnostic: ^vis
 			config.observable,
 			visualization.initial_transform(config.observable),
 		)
+		// Match each observable's existing default weighted view.
+		appearance.signed_signal =
+			config.observable == .Rate || config.observable == .Total_Rate || config.observable == .Shape_Index
 	}
 	if config.observable != .Activity && config.observable != .Total_Rate {
 		imgui.SetNextItemWidth(155)
@@ -534,7 +537,7 @@ gui_visualization :: proc(config: ^visualization.Configuration, diagnostic: ^vis
 
 	imgui.SetNextItemWidth(155)
 	transform := i32(config.normalization.transform)
-	if imgui.Combo("Transform", &transform, "Linear\x00Log magnitude\x00Signed log\x00Signed asinh\x00") {
+	if imgui.Combo("Transform", &transform, "Linear\x00Logarithmic\x00Asinh\x00") {
 		config.normalization = visualization.default_normalization(
 			config.observable,
 			visualization.Transform(transform),
@@ -548,9 +551,12 @@ gui_visualization :: proc(config: ^visualization.Configuration, diagnostic: ^vis
 		config.sampling = .X4 if sampling == 3 else visualization.Sampling(sampling)
 	}
 	imgui.SetNextItemWidth(155)
-	view := i32(diagnostic^)
+	view := i32(appearance.diagnostic)
 	if imgui.Combo("Display", &view, "Weighted\x00Magnitude\x00Signed signal\x00Confidence\x00") {
-		diagnostic^ = visualization.Diagnostic(view)
+		appearance.diagnostic = visualization.Diagnostic(view)
+	}
+	if appearance.diagnostic == .Weighted && config.observable != .Concentration && config.observable != .Activity {
+		imgui.Checkbox("Signed appearance", &appearance.signed_signal)
 	}
 }
 

@@ -33,9 +33,8 @@ Reference :: enum {
 
 Transform :: enum i32 {
 	Linear,
-	Log_Magnitude,
-	Signed_Log,
-	Signed_Asinh,
+	Logarithmic,
+	Asinh,
 }
 
 Normalization :: struct {
@@ -51,10 +50,15 @@ Sampling :: enum i32 {
 }
 
 Diagnostic :: enum i32 {
-	Appearance,
+	Weighted,
 	Magnitude,
 	Signed_Signal,
 	Confidence,
+}
+
+Appearance :: struct {
+	diagnostic:    Diagnostic,
+	signed_signal: bool, // use sign in the confidence-weighted view
 }
 
 // Linear limits describe a window for unsigned observables and ±upper for
@@ -85,9 +89,9 @@ default_normalization :: proc(observable: Observable, transform: Transform) -> N
 	switch transform {
 	case .Linear:
 		return {transform, 0, upper}
-	case .Log_Magnitude, .Signed_Log:
+	case .Logarithmic:
 		return {transform, floor, upper}
-	case .Signed_Asinh:
+	case .Asinh:
 		return {transform, knee, upper}
 	}
 	return {}
@@ -98,9 +102,9 @@ initial_transform :: proc(observable: Observable) -> Transform {
 	case .Concentration, .Shape_Index:
 		return .Linear
 	case .Rate, .Total_Rate:
-		return .Signed_Asinh
+		return .Asinh
 	case .Activity, .Curvature, .Deviation:
-		return .Log_Magnitude
+		return .Logarithmic
 	}
 	return .Linear
 }
@@ -188,7 +192,7 @@ destroy :: proc(engine: ^Engine) {
 
 // Call when the simulation is replaced or advanced, including a batch that
 // returns to the same texture name. Viewport and configuration are checked
-// by update. Changing the diagnostic alone needs only another draw.
+// by update. Appearance is independent of the field configuration.
 invalidate :: proc(engine: ^Engine) {
 	engine.field_valid = false
 }
@@ -216,10 +220,10 @@ normalization_span :: proc(observable: Observable, n: Normalization) -> (f32, bo
 		} else {
 			span = n.upper
 		}
-	case .Log_Magnitude, .Signed_Log:
+	case .Logarithmic:
 		if n.lower < math.F32_MIN || n.upper <= n.lower do return 0, false
 		span = f32(math.log1p((upper - lower) / lower) / math.LN2)
-	case .Signed_Asinh:
+	case .Asinh:
 		if n.lower < math.F32_MIN || n.upper < math.F32_MIN do return 0, false
 		// The shader uses the normalized linear limit when the entire range
 		// is close to zero relative to the knee.
@@ -360,16 +364,15 @@ update :: proc(
 
 // Draw into the application's framebuffer with GL_FRAMEBUFFER_SRGB disabled.
 // The fragment shader resolves linear-light samples and encodes to sRGB.
-draw :: proc(engine: ^Engine, viewport: Viewport, diagnostic: Diagnostic) {
+draw :: proc(engine: ^Engine, viewport: Viewport, appearance: Appearance) {
 	if !engine.field_valid || viewport.size != engine.field_size / engine.sample_factor do return
-	config := engine.generated_config
-	signed_appearance := !is_unsigned(config.observable) && config.normalization.transform != .Log_Magnitude
+	signed_appearance := appearance.signed_signal && !is_unsigned(engine.generated_config.observable)
 
 	gl.Viewport(viewport.origin.x, viewport.origin.y, viewport.size.x, viewport.size.y)
 	gl.UseProgram(engine.diagnostic)
 	gl.Uniform2i(0, viewport.origin.x, viewport.origin.y)
 	gl.Uniform1i(1, engine.sample_factor)
-	gl.Uniform1i(2, i32(diagnostic))
+	gl.Uniform1i(2, i32(appearance.diagnostic))
 	gl.Uniform1i(3, i32(signed_appearance))
 	gl.BindVertexArray(engine.vertex_array)
 	gl.BindTextureUnit(0, engine.field)

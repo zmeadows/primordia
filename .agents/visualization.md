@@ -20,8 +20,11 @@
   local support. The storage precision limits weak signals even when their
   confidence is one, as seen on Eta below the provisional 1e-7 activity floor.
 - The temporary diagnostics in the left sidebar select observable, species,
-  transformation, output view and sample factor. Numeric settings and
-  references live in `visualization.Configuration`. Field storage is eight
+  transformation, output view and sample factor. Linear, logarithmic and
+  asinh normalization preserve sign for signed observables. The weighted
+  view can use sign or magnitude through `visualization.Appearance`, which
+  only affects the draw. Numeric settings and references live in
+  `visualization.Configuration`. Field storage is eight
   bytes per sample, so 4×4 at 2560×1440 is 450 MiB. Automatic sampling
   lowers its factor if needed to fit the GL dimension limit. A rejected size
   or allocation leaves the viewport blank with an error in the sidebar.
