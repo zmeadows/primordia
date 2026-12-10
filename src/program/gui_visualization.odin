@@ -117,7 +117,7 @@ gui_visualization_sidebar :: proc(
 	sample_factor: i32,
 ) {
 	defer imgui.End()
-	if !sidebar_begin("Visualization", layout, layout.right_sidebar_x) do return
+	if !sidebar_begin("Visualization", layout, layout.right_sidebar_x, layout.sidebar_height) do return
 
 	heading: cstring = "Visualization"
 	imgui.PushFontFloat(nil, HEADING_FONT_SIZE)

@@ -33,6 +33,32 @@ PATTERN_PRESET_NAMES := [rds.Pattern_Preset]cstring {
 	.Sigma_Positive_Bubbles    = "σ — Positive Bubbles",
 }
 
+Initial_Condition :: struct {
+	name: cstring,
+	init: rds.InitCond_Apply_Fn,
+}
+
+initial_conditions :: proc() -> [9]Initial_Condition {
+	return {
+		{"Pearson Square", rds.apply_pearson_square},
+		{"Symmetric Square", rds.make_square_apply_fn(1 / 2.)},
+		{"Equilibrium Noise", rds.apply_equilibrium_noise},
+		{"Random Rectangles — Red", rds.apply_xi_rectangles},
+		{"Random Rectangles — Blue", rds.apply_blue_rectangles},
+		{"Negative Spot Clusters", rds.apply_negative_spot_clusters},
+		{"Sparse Positive Spots", rds.apply_sparse_positive_spots},
+		{"Red Islands", rds.make_bubble_islands_apply_fn(false)},
+		{"Blue Islands", rds.make_bubble_islands_apply_fn(true)},
+	}
+}
+
+initial_condition_name :: proc(init: rds.InitCond_Apply_Fn) -> cstring {
+	for candidate in initial_conditions() {
+		if candidate.init == init do return candidate.name
+	}
+	return "Custom"
+}
+
 // Draws the simulation sidebar along the left edge of the window. Mathematical
 // edits are accepted only while configuring. The buttons change the phase.
 // A simulation error disables starting.
@@ -45,7 +71,7 @@ gui_simulation_sidebar :: proc(
 	simulation_error: cstring,
 ) {
 	defer imgui.End()
-	if !sidebar_begin("Simulation", layout, 0) do return
+	if !sidebar_begin("Simulation", layout, 0, layout.sidebar_height - layout.footer_height) do return
 
 	style := imgui.GetStyle()
 
@@ -182,28 +208,9 @@ gui_simulation_sidebar :: proc(
 	}
 
 	section("Initial Condition")
-	Initial_Condition :: struct {
-		name: cstring,
-		init: rds.InitCond_Apply_Fn,
-	}
-	initial_conditions := [?]Initial_Condition {
-		{"Pearson Square", rds.apply_pearson_square},
-		{"Symmetric Square", rds.make_square_apply_fn(1 / 2.)},
-		{"Equilibrium Noise", rds.apply_equilibrium_noise},
-		{"Random Rectangles — Red", rds.apply_xi_rectangles},
-		{"Random Rectangles — Blue", rds.apply_blue_rectangles},
-		{"Negative Spot Clusters", rds.apply_negative_spot_clusters},
-		{"Sparse Positive Spots", rds.apply_sparse_positive_spots},
-		{"Red Islands", rds.make_bubble_islands_apply_fn(false)},
-		{"Blue Islands", rds.make_bubble_islands_apply_fn(true)},
-	}
-	initial_condition_preview: cstring = "Custom"
-	for candidate in initial_conditions {
-		if candidate.init == settings.init do initial_condition_preview = candidate.name
-	}
 	imgui.SetNextItemWidth(FILL)
-	if imgui.BeginCombo("##initial_condition", initial_condition_preview, {.HeightLargest}) {
-		for candidate in initial_conditions {
+	if imgui.BeginCombo("##initial_condition", initial_condition_name(settings.init), {.HeightLargest}) {
+		for candidate in initial_conditions() {
 			selected := candidate.init == settings.init
 			if imgui.Selectable(candidate.name, selected) do settings.init = candidate.init
 			if selected do imgui.SetItemDefaultFocus()

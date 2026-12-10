@@ -138,6 +138,7 @@ gui_create :: proc(window: glfw.WindowHandle) -> (gui: Gui, ok: bool) {
 	colors[imgui.Col.ScrollbarBg] = {0, 0, 0, 0}
 	colors[imgui.Col.TextSelectedBg] = {0.271, 0.522, 0.533, 0.6}
 	colors[imgui.Col.NavCursor] = {0.514, 0.647, 0.596, 1}
+	colors[imgui.Col.ModalWindowDimBg] = {0.114, 0.125, 0.129, 0.6}
 
 	// The GLFW backend chains the existing callbacks and restores them at shutdown.
 	if !imgui_glfw.InitForOpenGL(window, true) {
@@ -190,19 +191,31 @@ gui_render :: proc() {
 	imgui_opengl3.RenderDrawData(imgui.GetDrawData())
 }
 
+// The export footer occupies the bottom of the simulation sidebar's height.
 Gui_Layout :: struct {
 	bar_height, sidebar_height, right_sidebar_x: f32,
+	footer_height:                               f32,
 	framebuffer_size:                            [2]i32,
 	framebuffer_scale:                           [2]f64,
 }
 
 gui_layout :: proc(framebuffer_size: [2]i32) -> Gui_Layout {
 	io := imgui.GetIO()
+	style := imgui.GetStyle()
 	bar_height := imgui.GetFrameHeight()
+	sidebar_height := max(0, io.DisplaySize.y - bar_height)
+	// A section heading and a row of buttons, as gui_export_footer draws them.
+	footer_height :=
+		2 * style.WindowPadding.y +
+		imgui.GetFontSize() +
+		2 * style.SeparatorTextPadding.y +
+		style.ItemSpacing.y +
+		imgui.GetFrameHeight()
 	return {
 		bar_height = bar_height,
-		sidebar_height = max(0, io.DisplaySize.y - bar_height),
+		sidebar_height = sidebar_height,
 		right_sidebar_x = max(SIDEBAR_WIDTH, io.DisplaySize.x - SIDEBAR_WIDTH),
+		footer_height = min(footer_height, sidebar_height),
 		framebuffer_size = framebuffer_size,
 		framebuffer_scale = {f64(io.DisplayFramebufferScale.x), f64(io.DisplayFramebufferScale.y)},
 	}
@@ -236,7 +249,7 @@ simulation_viewport :: proc(layout: Gui_Layout, dims: [2]int) -> Simulation_View
 }
 
 // Each sidebar scrolls independently. Always call imgui.End afterwards.
-sidebar_begin :: proc(name: cstring, layout: Gui_Layout, x: f32) -> bool {
+sidebar_begin :: proc(name: cstring, layout: Gui_Layout, x, height: f32) -> bool {
 	flags := imgui.WindowFlags {
 		.NoTitleBar,
 		.NoResize,
@@ -247,7 +260,7 @@ sidebar_begin :: proc(name: cstring, layout: Gui_Layout, x: f32) -> bool {
 		.NoNavInputs,
 	}
 	imgui.SetNextWindowPos({x, layout.bar_height})
-	imgui.SetNextWindowSize({SIDEBAR_WIDTH, layout.sidebar_height})
+	imgui.SetNextWindowSize({SIDEBAR_WIDTH, height})
 	return imgui.Begin(name, nil, flags)
 }
 

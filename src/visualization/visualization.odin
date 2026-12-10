@@ -260,6 +260,57 @@ normalization_span :: proc(observable: Observable, n: Normalization) -> (span: f
 	return span, nil
 }
 
+// The uniforms a configuration gives the field shader.
+@(private)
+Field_Parameters :: struct {
+	span, midpoint: f32,
+	reference:      [2]f32, // FP32 high and low parts of the FP64 reference
+}
+
+// The field shader's parameters for a configuration, or the reason it cannot
+// generate a field. The canonical rates resolve equilibrium references.
+@(private)
+field_parameters :: proc(
+	config: Configuration,
+	rates: rds.Feed_Kill_Rates,
+) -> (
+	parameters: Field_Parameters,
+	problem: cstring,
+) {
+	if config.observable < min(Observable) ||
+	   config.observable > max(Observable) ||
+	   (config.species != .A && config.species != .B) {
+		return {}, "Invalid mathematical observable."
+	}
+	parameters.span, problem = normalization_span(config.observable, config.normalization)
+	if problem != nil do return {}, problem
+
+	parameters.midpoint = 1
+	#partial switch config.observable {
+	case .Curvature:
+		parameters.midpoint = config.gradient_midpoint
+	case .Shape_Index:
+		parameters.midpoint = config.curvedness_midpoint
+	case:
+	}
+	problem = validate_confidence_midpoint(parameters.midpoint)
+	if problem != nil do return {}, problem
+
+	if config.observable == .Deviation {
+		value: f64
+		value, problem = reference_concentration(config, rates)
+		if problem != nil do return {}, problem
+		parameters.reference = {f32(value), f32(value - f64(f32(value)))}
+	}
+	return parameters, nil
+}
+
+@(private)
+release_field :: proc(engine: ^Engine) {
+	if engine.field != 0 do gl.DeleteTextures(1, &engine.field)
+	engine.field, engine.field_size, engine.field_valid = 0, {}, false
+}
+
 // Generate the requested field from the borrowed, current state of sim.
 // A positive viewport requires a live simulation, its canonical rates and
 // a positive region within the simulation domain.
@@ -275,8 +326,7 @@ update :: proc(
 	sampling: Sampling,
 ) -> cstring {
 	if pixel_size.x <= 0 || pixel_size.y <= 0 {
-		if engine.field != 0 do gl.DeleteTextures(1, &engine.field)
-		engine.field, engine.field_size, engine.field_valid = 0, {}, false
+		release_field(engine)
 		return nil
 	}
 
@@ -294,8 +344,7 @@ update :: proc(
 	}
 
 	if max(pixel_size.x, pixel_size.y) > engine.max_texture_size / factor {
-		if engine.field != 0 do gl.DeleteTextures(1, &engine.field)
-		engine.field, engine.field_size, engine.field_valid = 0, {}, false
+		release_field(engine)
 		return "Visualization exceeds the OpenGL texture size limit."
 	}
 	size := pixel_size * factor
@@ -309,32 +358,8 @@ update :: proc(
 	}
 	engine.field_valid = false
 
-	if config.observable < min(Observable) ||
-	   config.observable > max(Observable) ||
-	   (config.species != .A && config.species != .B) {
-		return "Invalid mathematical observable."
-	}
-	span, problem := normalization_span(config.observable, config.normalization)
+	parameters, problem := field_parameters(config, rates)
 	if problem != nil do return problem
-
-	midpoint: f32 = 1
-	#partial switch config.observable {
-	case .Curvature:
-		midpoint = config.gradient_midpoint
-	case .Shape_Index:
-		midpoint = config.curvedness_midpoint
-	case:
-	}
-	problem = validate_confidence_midpoint(midpoint)
-	if problem != nil do return problem
-
-	reference: [2]f32
-	if config.observable == .Deviation {
-		value: f64
-		value, problem = reference_concentration(config, rates)
-		if problem != nil do return problem
-		reference = {f32(value), f32(value - f64(f32(value)))}
-	}
 
 	if engine.field_size != size {
 		// Delete before allocating to avoid retaining alternative sample grids.
@@ -357,10 +382,10 @@ update :: proc(
 	gl.Uniform1i(0, i32(config.observable))
 	gl.Uniform1i(1, i32(config.species))
 	gl.Uniform1i(2, i32(config.normalization.transform))
-	gl.Uniform3f(3, config.normalization.lower, config.normalization.upper, span)
-	gl.Uniform1f(4, midpoint)
+	gl.Uniform3f(3, config.normalization.lower, config.normalization.upper, parameters.span)
+	gl.Uniform1f(4, parameters.midpoint)
 	gl.Uniform4f(5, sim.D_A, sim.D_B, sim.f, sim.k)
-	gl.Uniform2f(6, reference.x, reference.y)
+	gl.Uniform2f(6, parameters.reference.x, parameters.reference.y)
 	// Round the coordinate scale once. In particular, a native-resolution
 	// axis must have scale exactly one, independent of shader division.
 	gl.Uniform2f(7, f32(region.size.x / f64(size.x)), f32(region.size.y / f64(size.y)))
@@ -392,9 +417,13 @@ update :: proc(
 	return nil
 }
 
-// Draw into the application's framebuffer with GL_FRAMEBUFFER_SRGB disabled.
+// Draw into the bound framebuffer with GL_FRAMEBUFFER_SRGB disabled.
 // The fragment shader resolves linear-light samples and encodes to sRGB.
-draw :: proc(engine: ^Engine, viewport: Viewport, artistic: Artistic_Settings) {
+// Artistic dimensions given in pixels, such as contour thickness, describe the
+// interactive view. pixel_scale converts them to the bound framebuffer's
+// pixels: 1 when drawing the interactive view, larger for a higher-resolution
+// rendering of the same composition.
+draw :: proc(engine: ^Engine, viewport: Viewport, artistic: Artistic_Settings, pixel_scale: f32) {
 	if !engine.field_valid || viewport.size != engine.field_size / engine.sample_factor do return
 
 	gl.Viewport(viewport.origin.x, viewport.origin.y, viewport.size.x, viewport.size.y)
@@ -409,6 +438,7 @@ draw :: proc(engine: ^Engine, viewport: Viewport, artistic: Artistic_Settings) {
 			engine.generated_config.observable,
 			viewport.origin,
 			engine.sample_factor,
+			pixel_scale,
 		)
 	}
 }

@@ -129,6 +129,7 @@ run :: proc() -> bool {
 	gui, gui_ok := gui_create(window)
 	if !gui_ok do return false
 	defer gui_destroy(&gui)
+	export_dialog := export_dialog_create()
 
 	preset := STARTUP_PRESET
 	settings := rds.pattern_preset_settings(preset)
@@ -174,11 +175,11 @@ run :: proc() -> bool {
 
 		// Use ImGui's capture state before NewFrame updates it. A widget can
 		// become active after the capture flag is computed. Keys are also ignored
-		// while a dropdown is open, so that an Escape meant to close it cannot
-		// discard the simulation. Without keyboard navigation, ImGui closes
-		// dropdowns only by clicking.
+		// while a dropdown or the export dialog is open, so that an Escape meant
+		// to close it cannot discard the simulation. Without keyboard navigation,
+		// ImGui closes dropdowns only by clicking.
 		keys := Key_Presses{}
-		if !gui_captures_keyboard() do keys = key_presses
+		if !gui_captures_keyboard() && export_dialog.stage == .Closed do keys = key_presses
 		key_presses = {}
 
 		// Space starts, pauses and resumes. Enter only starts, and only
@@ -212,12 +213,25 @@ run :: proc() -> bool {
 		// a pause, a return to configuration or a request to close.
 		completed_steps := integration_batch_complete(&schedule)
 
+		// Exporting blocks the application once its progress dialog is on
+		// screen. The simulation is paused or configuring, so no batch is in
+		// flight, and keys pressed meanwhile are discarded.
+		if export_dialog.stage == .Exporting && export_dialog.progress_frames >= EXPORT_PROGRESS_FRAMES {
+			export_dialog_run(&export_dialog, &visual, &sim)
+			key_presses = {}
+		}
+
 		gui_begin_frame()
 		layout := gui_layout({framebuffer_width, framebuffer_height})
 		statistics.simulated_time = f64(sim_steps) * f64(dt)
 		displayed_statistics := statistics
 		if layout.sidebar_height > 0 {
 			gui_simulation_sidebar(&gui, layout, &preset, &settings, &phase, simulation_error)
+			// Exporting pauses a running simulation, which then stays paused.
+			if gui_export_footer(layout, sim_created) {
+				if phase == .Running do phase = .Paused
+				export_dialog_open(&export_dialog)
+			}
 		}
 
 		previous_dims := sim_settings.dims
@@ -307,7 +321,8 @@ run :: proc() -> bool {
 		if sim_created {
 			viewport = simulation_viewport(layout, settings.dims)
 		}
-		accept_navigation := !escape && !focus_lost && glfw.GetWindowAttrib(window, glfw.FOCUSED) != 0
+		accept_navigation :=
+			!escape && !focus_lost && export_dialog.stage == .Closed && glfw.GetWindowAttrib(window, glfw.FOCUSED) != 0
 		gui_navigate_viewport(&navigation, viewport, grid, accept_navigation, keys)
 		gui_top_bar(&navigation.camera, grid, viewport.size.x > 0, displayed_statistics, gui.bold_font)
 
@@ -322,7 +337,7 @@ run :: proc() -> bool {
 		)
 		gl.ClearColor(0.114, 0.125, 0.129, 1)
 		gl.Clear(gl.COLOR_BUFFER_BIT)
-		visualization.draw(&visual, viewport.framebuffer, visualization_settings.artistic)
+		visualization.draw(&visual, viewport.framebuffer, visualization_settings.artistic, pixel_scale = 1)
 
 		sample_factor := visual.sample_factor if visual.field_valid else 0
 		if layout.sidebar_height > 0 {
@@ -335,6 +350,26 @@ run :: proc() -> bool {
 				sim_settings.fk,
 				visualization_error,
 				sample_factor,
+			)
+		}
+
+		if export_dialog.stage != .Closed {
+			provenance := Simulation_Provenance {
+				preset          = preset,
+				preset_modified = sim_settings != rds.pattern_preset_settings(preset),
+				settings        = sim_settings,
+				steps           = sim_steps,
+				simulated_time  = f64(sim_steps) * f64(dt),
+			}
+			gui_export_dialog(
+				&export_dialog,
+				&visual,
+				sim_created,
+				provenance,
+				camera_region(navigation.camera, grid),
+				viewport.framebuffer.size,
+				visualization_settings,
+				gui.bold_font,
 			)
 		}
 

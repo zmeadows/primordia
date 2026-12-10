@@ -42,7 +42,7 @@ Scientific_Settings :: struct {
 	bands:               i32,
 	show_contours:       bool,
 	levels:              i32,
-	thickness:           f32, // framebuffer pixels
+	thickness:           f32, // interactive framebuffer pixels
 	line_color:          [3]f32,
 	blend_by_confidence: bool,
 	background:          [3]f32, // uniform fill or confidence neutral
@@ -161,6 +161,7 @@ scientific_draw :: proc(
 	observable: Observable,
 	origin: [2]i32,
 	factor: i32,
+	pixel_scale: f32,
 ) {
 	interpretation := effective_interpretation(settings.interpretation, observable)
 	gl.UseProgram(renderer.program)
@@ -180,7 +181,10 @@ scientific_draw :: proc(
 		levels = settings.levels
 		line := srgb_to_linear(settings.line_color)
 		gl.Uniform3f(11, line.x, line.y, line.z)
-		gl.Uniform1f(12, settings.thickness)
+		// The contour search radius, in samples, grows with the scaled
+		// thickness. It covers about the same distance in cells as in the
+		// interactive view, and bisection keeps its cost logarithmic.
+		gl.Uniform1f(12, settings.thickness * pixel_scale)
 	}
 	gl.Uniform1i(10, levels)
 	gl.BindTextureUnit(1, renderer.palettes)
