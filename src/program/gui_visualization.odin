@@ -430,19 +430,29 @@ show_feedback :: proc(sidebar: ^Visualization_Sidebar, field: Numeric_Field) {
 // The field filters no characters, so that malformed text is rejected rather
 // than silently becoming another number, as ImGui's character filters turned
 // "1 2" into 12. Pasted control characters arrive as spaces through
-// get_clipboard_text. ImGui truncates insertions at the buffer's capacity, so
-// text that fills it may have been cut short and is rejected.
+// get_clipboard_text.
+//
+// ImGui silently truncates an insertion that overflows the buffer at the start
+// of the UTF-8 character before the buffer's end, so a full buffer does not
+// mark truncated text, which can still read as a number. ImGui inserts only
+// valid UTF-8, where that start is at most 3 bytes back, so truncated text
+// holds at least CAPACITY - 1 - 3 bytes. The buffer's headroom beyond
+// MAX_LENGTH makes that too long, so truncated text is rejected.
 numeric_field :: proc(label: cstring, value: f64, single: bool) -> (applied: bool, result: f64, problem: cstring) {
-	buffer: [128]u8
-	copy(buffer[:len(buffer) - 1], string(format_number(value, single)))
+	MAX_LENGTH :: 126
+	CAPACITY :: 132
+	#assert(CAPACITY - 1 - 3 > MAX_LENGTH)
+
+	buffer: [CAPACITY]u8
+	copy(buffer[:CAPACITY - 1], string(format_number(value, single)))
 	text := cstring(raw_data(buffer[:]))
 
 	imgui.PushItemFlag({.LiveEditOnInputText}, false)
-	applied = imgui.InputText(label, text, len(buffer), {.AutoSelectAll})
+	applied = imgui.InputText(label, text, CAPACITY, {.AutoSelectAll})
 	imgui.PopItemFlag()
 
 	if !applied do return false, 0, nil
-	if len(text) >= len(buffer) - 1 do return true, 0, "The text is too long. Numbers are limited to 126 characters."
+	if len(text) > MAX_LENGTH do return true, 0, "The text is too long. Numbers are limited to 126 characters."
 	result, problem = parse_number(text, single)
 	return true, result, problem
 }

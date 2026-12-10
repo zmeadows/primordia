@@ -47,9 +47,16 @@
   than line breaks before any flag or callback sees them (`1<Tab>2` as 12).
   Number fields therefore filter nothing, the clipboard getter pastes control
   characters as spaces, and `parse_number` checks the full syntax before
-  `strtod`. ImGui truncates insertions at the buffer's capacity, so text that
-  fills the buffer is rejected. This build stores characters beyond U+FFFF as
-  U+FFFD, which the parser rejects.
+  `strtod`. This build stores characters beyond U+FFFF as U+FFFD, which the
+  parser rejects.
+- ImGui truncates an overflowing insertion before the UTF-8 character that
+  straddles the buffer's end (`STB_TEXTEDIT_INSERTCHARS`), so a full buffer
+  does not mark truncated text: a 126-byte number followed by a pasted `−`
+  once arrived as 126 bytes and was accepted. `ImTextFindValidUtf8CodepointEnd`
+  also drops a whole U+FFFD ending exactly at the boundary, since it treats
+  that character as invalid. Either way truncation backs up at most 3 bytes,
+  so number fields keep more than 3 bytes of headroom beyond the longest
+  accepted text.
 
 ## Window validation (sway 1.10, GLFW 3.4, Mesa 25.0.7, 2026-12)
 
