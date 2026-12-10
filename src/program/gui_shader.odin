@@ -1,5 +1,7 @@
 package program
 
+import "core:fmt"
+
 import "primordia:visualization"
 
 import "../../vendor/imgui"
@@ -21,14 +23,6 @@ DISTRIBUTION_NAMES := [visualization.Distribution]cstring {
 	.Continuous    = "Continuous",
 	.Bands         = "Discrete bands",
 	.Contours_Only = "Contours only",
-}
-
-@(rodata)
-PALETTE_NAMES := [visualization.Palette]cstring {
-	.Grayscale        = "Grayscale",
-	.Inferno          = "Inferno",
-	.Blue_Neutral_Red = "Blue–neutral–red",
-	.Pearson          = "Pearson-style",
 }
 
 gui_shader :: proc(settings: ^visualization.Artistic_Settings, observable: visualization.Observable) {
@@ -65,8 +59,7 @@ gui_scientific_shader :: proc(settings: ^visualization.Scientific_Settings, obse
 	choice_combo("##distribution", &settings.distribution, DISTRIBUTION_NAMES, {})
 	contours_only := settings.distribution == .Contours_Only
 	if !contours_only {
-		row_label("Palette", "Colors used across the normalized domain.")
-		choice_combo("##palette", &settings.palette, PALETTE_NAMES, {})
+		gui_palette(&settings.palette)
 		scientific_palette_preview(settings^, interpretation)
 		imgui.Checkbox("Invert palette", &settings.invert_palette)
 		if settings.distribution == .Bands {
@@ -102,8 +95,88 @@ gui_scientific_shader :: proc(settings: ^visualization.Scientific_Settings, obse
 	}
 }
 
-// Draw the palette in display encoding, the same encoding used by ImGui.
-// The preview of discrete bands uses hard edges at the same fractions as the shader.
+gui_palette :: proc(palette: ^visualization.Palette) {
+	imgui.TextUnformatted("Palette")
+	tooltip("Colors used across the normalized domain.")
+	font_size := imgui.GetFontSize()
+	width := imgui.GetContentRegionAvail().x
+	// Leave room for ImGui to place the popup above or below the selector.
+	height := min(20 * font_size, 0.45 * imgui.GetWindowViewport().WorkSize.y)
+	imgui.SetNextItemWidth(FILL)
+	imgui.SetNextWindowSizeConstraints({0, 0}, {width, height})
+	if imgui.BeginCombo("##palette", nil, {.PopupAlignLeft}) {
+		popup_width := imgui.GetContentRegionAvail().x
+		gradient_offset := min(7 * font_size, popup_width * 0.5)
+		gradient_width := popup_width - gradient_offset
+		gradient_height := font_size * 0.65
+		segments := clamp(int(gradient_width / 4), 1, 64)
+		collection: visualization.Palette_Collection
+		for choice in visualization.Palette {
+			info := visualization.palette_info(choice)
+			if choice == min(visualization.Palette) || info.collection != collection {
+				collection = info.collection
+				imgui.PushStyleColor(.Text, imgui.GetColorU32(.TextDisabled))
+				imgui.SeparatorText(visualization.PALETTE_COLLECTION_NAMES[collection])
+				imgui.PopStyleColor()
+			}
+
+			start := imgui.GetCursorScreenPos()
+			selected := choice == palette^
+			if imgui.Selectable(info.name, selected) do palette^ = choice
+			if selected do imgui.SetItemDefaultFocus()
+			gradient_start := start + {gradient_offset, (font_size - gradient_height) * 0.5}
+			if imgui.IsRectVisible(gradient_start, gradient_start + {gradient_width, gradient_height}) {
+				draw_palette_gradient(choice, false, 0, gradient_start, {gradient_width, gradient_height}, segments)
+			}
+		}
+		imgui.EndCombo()
+	}
+
+	if imgui.BeginComboPreview() {
+		info := visualization.palette_info(palette^)
+		imgui.TextDisabledUnformatted(fmt.ctprintf("%s / ", visualization.PALETTE_COLLECTION_NAMES[info.collection]))
+		imgui.SameLine(0, 0)
+		start := imgui.GetCursorScreenPos()
+		end := start + {imgui.GetContentRegionAvail().x, font_size}
+		imgui.RenderTextEllipsis(imgui.GetWindowDrawList(), start, end, end.x, info.name, nil, nil)
+		imgui.EndComboPreview()
+	}
+}
+
+// Draw in display encoding for ImGui. Bands use the shader's hard edges.
+draw_palette_gradient :: proc(
+	palette: visualization.Palette,
+	inverted: bool,
+	bands: int,
+	start, size: imgui.Vec2,
+	segments: int,
+) {
+	banded := bands > 0
+	count := bands if banded else segments
+	draw_list := imgui.GetWindowDrawList()
+
+	preview_color :: proc(palette: visualization.Palette, inverted: bool, t: f32) -> u32 {
+		rgb := visualization.palette_color_srgb(palette, 1 - t if inverted else t)
+		return imgui.ColorConvertFloat4ToU32({rgb.x, rgb.y, rgb.z, 1})
+	}
+
+	color := preview_color(palette, inverted, 0)
+	for i in 0 ..< count {
+		left := start.x + size.x * f32(i) / f32(count)
+		right := start.x + size.x * f32(i + 1) / f32(count)
+		top_left := imgui.Vec2{left, start.y}
+		bottom_right := imgui.Vec2{right, start.y + size.y}
+		if banded {
+			color = preview_color(palette, inverted, f32(i) / f32(count - 1))
+			imgui.DrawList_AddRectFilled(draw_list, top_left, bottom_right, color)
+		} else {
+			next := preview_color(palette, inverted, f32(i + 1) / f32(count))
+			imgui.DrawList_AddRectFilledMultiColor(draw_list, top_left, bottom_right, color, next, next, color)
+			color = next
+		}
+	}
+}
+
 scientific_palette_preview :: proc(
 	settings: visualization.Scientific_Settings,
 	interpretation: visualization.Interpretation,
@@ -114,36 +187,8 @@ scientific_palette_preview :: proc(
 	height := imgui.GetFontSize() * 0.65
 	imgui.Dummy({width, height})
 	if imgui.IsItemVisible() {
-		banded := settings.distribution == .Bands
-		count := settings.bands if banded else 64
-		draw_list := imgui.GetWindowDrawList()
-
-		preview_color :: proc(settings: visualization.Scientific_Settings, t: f32) -> u32 {
-			rgb := visualization.palette_color_srgb(settings.palette, 1 - t if settings.invert_palette else t)
-			return imgui.ColorConvertFloat4ToU32({rgb.x, rgb.y, rgb.z, 1})
-		}
-
-		color := preview_color(settings, 0)
-		for i in 0 ..< count {
-			left := start.x + width * f32(i) / f32(count)
-			right := start.x + width * f32(i + 1) / f32(count)
-			if banded {
-				color = preview_color(settings, f32(i) / f32(count - 1))
-				imgui.DrawList_AddRectFilled(draw_list, {left, start.y}, {right, start.y + height}, color)
-			} else {
-				next := preview_color(settings, f32(i + 1) / f32(count))
-				imgui.DrawList_AddRectFilledMultiColor(
-					draw_list,
-					{left, start.y},
-					{right, start.y + height},
-					color,
-					next,
-					next,
-					color,
-				)
-				color = next
-			}
-		}
+		bands := int(settings.bands) if settings.distribution == .Bands else 0
+		draw_palette_gradient(settings.palette, settings.invert_palette, bands, start, {width, height}, 64)
 	}
 
 	signed := interpretation == .Signed

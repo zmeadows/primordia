@@ -1,10 +1,10 @@
 package visualization
 
 Preset :: enum {
-	Concentration_Grayscale,
+	Concentration_Species_B,
 	Level_Set_Curvature,
 	Hessian_Shape_Index,
-	Pearson,
+	Concentration_Species_A,
 	Dynamical_Activity,
 	Concentration_Deviation,
 	Species_Dynamics,
@@ -12,14 +12,14 @@ Preset :: enum {
 	Concentration_Contours,
 }
 
-STARTUP_PRESET :: Preset.Concentration_Grayscale
+STARTUP_PRESET :: Preset.Concentration_Species_B
 
 @(rodata)
 PRESET_NAMES := [Preset]cstring {
-	.Concentration_Grayscale      = "Concentration — Grayscale",
+	.Concentration_Species_B      = "Concentration — Species B",
 	.Level_Set_Curvature          = "Level-set Curvature",
 	.Hessian_Shape_Index          = "Hessian Shape Index",
-	.Pearson                      = "Pearson",
+	.Concentration_Species_A      = "Concentration — Species A",
 	.Dynamical_Activity           = "Dynamical Activity",
 	.Concentration_Deviation      = "Concentration Deviation",
 	.Species_Dynamics             = "Species Dynamics",
@@ -60,40 +60,40 @@ preset_settings :: proc(preset: Preset) -> Settings {
 	field := &settings.field
 	science := &settings.artistic.scientific
 	switch preset {
-	case .Concentration_Grayscale:
+	case .Concentration_Species_B:
 	case .Level_Set_Curvature:
 		field.observable = .Curvature
 		field.normalization = {.Logarithmic, 1e-3, 1}
-		science.palette = .Inferno
+		science.palette = .Haline
 		science.blend_by_confidence = true
-		science.background = INFERNO[0]
+		science.background = palette_color_srgb(science.palette, 0)
 	case .Hessian_Shape_Index:
 		field.observable = .Shape_Index
-		science.palette = .Blue_Neutral_Red
+		science.palette = .Balance
 		science.interpretation = .Signed
 		science.blend_by_confidence = true
-		science.background = DIVERGING[len(DIVERGING) / 2]
-	case .Pearson:
+		science.background = palette_color_srgb(science.palette, 0.5)
+	case .Concentration_Species_A:
 		field.species = .A
 		field.normalization.lower = 0.2
-		science.palette = .Pearson
+		science.palette = .Matter
 	case .Dynamical_Activity:
 		field.observable = .Activity
 		field.normalization = {.Asinh, 1e-6, 1e-2}
-		science.palette = .Inferno
+		science.palette = .Batlow
 	case .Concentration_Deviation:
 		field.observable = .Deviation
 		field.normalization = {.Asinh, 1e-5, 1e-2}
-		science.palette = .Inferno
+		science.palette = .Magma
 	case .Species_Dynamics:
 		field.observable = .Rate
 		field.normalization = {.Asinh, 1e-6, 1e-2}
-		science.palette = .Blue_Neutral_Red
+		science.palette = .Curl
 		science.interpretation = .Signed
 	case .Total_Concentration_Dynamics:
 		field.observable = .Total_Rate
 		field.normalization = {.Asinh, 1e-6, 1e-2}
-		science.palette = .Blue_Neutral_Red
+		science.palette = .Berlin
 		science.interpretation = .Signed
 	case .Concentration_Contours:
 		science.distribution = .Contours_Only

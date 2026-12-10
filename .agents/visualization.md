@@ -31,9 +31,10 @@
 
 - Palette stops and picker colors are sRGB. The renderer stores decoded stops
   and interpolates them in FP32. Hardware linear filtering on Radeon with Mesa
-  introduces interpolation quantization, most noticeable with widely
-  spaced stops such as Pearson. The preview uses the same stops and interpolation. Palette
-  lookup, contours, and confidence blending precede sample resolution.
+  introduces interpolation quantization, most noticeable with widely spaced
+  stops. Texture rows retain each palette's original sample count. The CPU
+  previews use the same stops and interpolation. Palette lookup, contours,
+  and confidence blending precede sample resolution.
 - Contours use a bounded local search in the viewport-aligned samples. The
   renderer brackets the nearest interior level along an axis, interpolates
   between adjacent samples, and projects the distance onto an estimated

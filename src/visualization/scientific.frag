@@ -6,7 +6,7 @@ layout(location = 0) uniform ivec2 viewportOrigin;
 layout(location = 1) uniform int factor;
 layout(location = 2) uniform int interpretation;
 layout(location = 3) uniform int distribution;
-layout(location = 4) uniform int palette;
+layout(location = 4) uniform int paletteRow;
 layout(location = 5) uniform int paletteIntervals;
 layout(location = 6) uniform bool invertPalette;
 layout(location = 7) uniform int bands;
@@ -17,9 +17,9 @@ layout(location = 11) uniform vec3 lineColor;
 layout(location = 12) uniform float thickness;
 layout(location = 0) out vec4 color;
 
-// Values match Interpretation, Distribution and Palette in scientific.odin.
+// Values match Interpretation and Distribution in scientific.odin.
 const int SIGNED = 1, CONFIDENCE = 2;
-const int BANDS = 1, CONTOURS_ONLY = 2, GRAYSCALE = 0;
+const int BANDS = 1, CONTOURS_ONLY = 2;
 
 float interpreted(vec2 data)
 {
@@ -34,12 +34,12 @@ vec3 paletteColor(float t)
         t = band == float(bands - 1) ? 1.0 : band / float(bands - 1);
     }
     if (invertPalette) t = 1.0 - t;
-    if (palette == GRAYSCALE) return vec3(t);
+    if (paletteRow < 0) return vec3(t);
     float index = t * float(paletteIntervals);
     int lo = int(index), hi = min(lo + 1, paletteIntervals);
-    // Interpolate in FP32, including palettes with widely spaced anchors.
-    vec3 a = texelFetch(palettes, ivec2(lo, palette), 0).rgb;
-    vec3 b = texelFetch(palettes, ivec2(hi, palette), 0).rgb;
+    // Fetch adjacent stops for FP32 interpolation in linear light.
+    vec3 a = texelFetch(palettes, ivec2(lo, paletteRow), 0).rgb;
+    vec3 b = texelFetch(palettes, ivec2(hi, paletteRow), 0).rgb;
     return mix(a, b, index - float(lo));
 }
 
