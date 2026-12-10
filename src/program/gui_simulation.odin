@@ -71,7 +71,7 @@ gui_simulation_sidebar :: proc(
 	simulation_error: cstring,
 ) {
 	defer imgui.End()
-	if !sidebar_begin("Simulation", layout, 0, layout.sidebar_height - layout.footer_height) do return
+	if !sidebar_begin("Simulation", {0, 0}, layout.footer_y) do return
 
 	style := imgui.GetStyle()
 
@@ -134,12 +134,12 @@ gui_simulation_sidebar :: proc(
 	imgui.SetCursorPos({logo_x, logo_y})
 	imgui.Image({_TexID = imgui.TextureID(gui.logo_texture)}, {f32(logo_pixels.x), f32(logo_pixels.y)} / scale)
 
-	imgui.BeginDisabled(phase^ != .Configuring)
-
+	configuration_disabled := phase^ != .Configuring
 	previous_dims := settings.dims
 	previous_s := settings.diffusion.s
 	preset_loaded := false
 
+	imgui.BeginDisabled(configuration_disabled)
 	section("Preset")
 	imgui.SetNextItemWidth(FILL)
 	if imgui.BeginCombo("##preset", PATTERN_PRESET_NAMES[preset^], {.HeightLargest}) {
@@ -165,25 +165,35 @@ gui_simulation_sidebar :: proc(
 		imgui.SameLine()
 		imgui.TextColored(MODIFIED_COLOR, "Modified")
 	}
+	imgui.EndDisabled()
 
-	section("Reaction")
-	symbol_label("f", "Feed rate")
-	input_decimal("##f", &settings.fk.f, 0.0001)
-	symbol_label("k", "Kill rate")
-	input_decimal("##k", &settings.fk.k, 0.0001)
+	if primary_section("Reaction", gui.bold_font) {
+		imgui.BeginDisabled(configuration_disabled)
+		symbol_label("f", "Feed rate")
+		input_decimal("##f", &settings.fk.f, 0.0001)
+		symbol_label("k", "Kill rate")
+		input_decimal("##k", &settings.fk.k, 0.0001)
+		imgui.EndDisabled()
+	}
 
-	section("Diffusion")
-	symbol_label("r", "Diffusion ratio D_A / D_B")
-	input_decimal("##r", &settings.diffusion.r, 0.1)
-	symbol_label("s", "Diffusion scale, with D_A = s²")
-	input_decimal("##s", &settings.diffusion.s, 0.1)
-	imgui.Checkbox("Auto-scale with resolution", &gui.auto_scale_diffusion)
-	imgui.SetItemTooltip(
-		"Adjust s when changing grid dimensions to preserve physical domain area.\nDisable to change domain size instead.",
-	)
+	if primary_section("Diffusion", gui.bold_font) {
+		imgui.BeginDisabled(configuration_disabled)
+		symbol_label("r", "Diffusion ratio D_A / D_B")
+		input_decimal("##r", &settings.diffusion.r, 0.1)
+		symbol_label("s", "Diffusion scale, with D_A = s²")
+		input_decimal("##s", &settings.diffusion.s, 0.1)
+		imgui.Checkbox("Auto-scale with resolution", &gui.auto_scale_diffusion)
+		imgui.SetItemTooltip(
+			"Adjust s when changing grid dimensions to preserve physical domain area.\nDisable to change domain size instead.",
+		)
+		imgui.EndDisabled()
+	}
 
-	section("Grid")
-	gui_grid(&settings.dims)
+	if primary_section("Grid", gui.bold_font) {
+		imgui.BeginDisabled(configuration_disabled)
+		gui_grid(&settings.dims)
+		imgui.EndDisabled()
+	}
 
 	// The physical domain spans W/s by H/s, so scaling s by the square root of
 	// the change in cell count preserves its area, and its shape when the aspect
@@ -207,26 +217,27 @@ gui_simulation_sidebar :: proc(
 		}
 	}
 
-	section("Initial Condition")
-	imgui.SetNextItemWidth(FILL)
-	if imgui.BeginCombo("##initial_condition", initial_condition_name(settings.init), {.HeightLargest}) {
-		for candidate in initial_conditions() {
-			selected := candidate.init == settings.init
-			if imgui.Selectable(candidate.name, selected) do settings.init = candidate.init
-			if selected do imgui.SetItemDefaultFocus()
+	if primary_section("Initial Condition", gui.bold_font) {
+		imgui.BeginDisabled(configuration_disabled)
+		imgui.SetNextItemWidth(FILL)
+		if imgui.BeginCombo("##initial_condition", initial_condition_name(settings.init), {.HeightLargest}) {
+			for candidate in initial_conditions() {
+				selected := candidate.init == settings.init
+				if imgui.Selectable(candidate.name, selected) do settings.init = candidate.init
+				if selected do imgui.SetItemDefaultFocus()
+			}
+			imgui.EndCombo()
 		}
-		imgui.EndCombo()
+		imgui.AlignTextToFramePadding()
+		imgui.TextUnformatted("Seed")
+		imgui.SameLine()
+		randomize_width := imgui.CalcTextSize("Randomize").x + 2 * style.FramePadding.x
+		imgui.SetNextItemWidth(imgui.GetContentRegionAvail().x - randomize_width - style.ItemSpacing.x)
+		imgui.InputScalar("##seed", .U64, &settings.seed)
+		imgui.SameLine()
+		if imgui.Button("Randomize") do settings.seed = rand.uint64()
+		imgui.EndDisabled()
 	}
-	imgui.AlignTextToFramePadding()
-	imgui.TextUnformatted("Seed")
-	imgui.SameLine()
-	randomize_width := imgui.CalcTextSize("Randomize").x + 2 * style.FramePadding.x
-	imgui.SetNextItemWidth(imgui.GetContentRegionAvail().x - randomize_width - style.ItemSpacing.x)
-	imgui.InputScalar("##seed", .U64, &settings.seed)
-	imgui.SameLine()
-	if imgui.Button("Randomize") do settings.seed = rand.uint64()
-
-	imgui.EndDisabled()
 
 	imgui.Spacing()
 	imgui.Spacing()

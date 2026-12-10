@@ -181,44 +181,77 @@ gui_navigate_viewport :: proc(
 }
 
 gui_top_bar :: proc(
+	layout: Gui_Layout,
 	camera: ^Camera,
 	grid: [2]f64,
-	viewport_available: bool,
 	statistics: Runtime_Statistics,
 	bold_font: ^imgui.Font,
 ) {
-	if !imgui.BeginMainMenuBar() do return
-	defer imgui.EndMainMenuBar()
-
-	FIT_LABEL :: "Fit to View"
-	regular_font := imgui.GetFont()
-	imgui.PushFontFloat(bold_font, 0)
-	if imgui.BeginMenu("View") {
-		imgui.PushFontFloat(regular_font, 0)
-		if imgui.MenuItem(
-			"Zoom In",
-			"+",
-			enabled = viewport_available && camera.magnification < camera_max_magnification(grid),
-		) {
-			camera_zoom(camera, grid, {0.5, 0.5}, 1)
-		}
-		minus: cstring = "−"
-		if imgui.FontBaked_FindGlyphNoFallback(imgui.GetFontBaked(), '−') == nil do minus = "-"
-		if imgui.MenuItem("Zoom Out", minus, enabled = viewport_available && camera.magnification > 1) {
-			camera_zoom(camera, grid, {0.5, 0.5}, -1)
-		}
-		if imgui.MenuItem(FIT_LABEL, ".") do camera_fit(camera, grid)
-		imgui.PopFont()
-		imgui.EndMenu()
+	if layout.central_width <= 0 || layout.bar_height <= 0 do return
+	flags := imgui.WindowFlags {
+		.NoTitleBar,
+		.NoResize,
+		.NoMove,
+		.NoCollapse,
+		.NoSavedSettings,
+		.NoDocking,
+		.NoNavInputs,
+		.NoFocusOnAppearing,
+		.NoScrollbar,
+		.NoScrollWithMouse,
 	}
-
 	style := imgui.GetStyle()
-	controls_width :=
-		imgui.CalcTextSize(FIT_LABEL).x +
-		2 * style.FramePadding.x +
-		style.ItemSpacing.x +
-		imgui.CalcTextSize("00000×").x
-	imgui.PopFont()
+	padding := style.WindowPadding.x
+	imgui.SetNextWindowPos({SIDEBAR_WIDTH, 0})
+	imgui.SetNextWindowSize({layout.central_width, layout.bar_height})
+	imgui.PushStyleVarImVec2(.WindowPadding, {})
+	imgui.PushStyleVarImVec2(.WindowMinSize, {1, 1})
+	imgui.PushStyleColorImVec4(.WindowBg, style.Colors[imgui.Col.MenuBarBg])
+	visible := imgui.Begin("Top bar", nil, flags)
+	imgui.PopStyleColor()
+	imgui.PopStyleVar(2)
+	defer imgui.End()
+	if !visible || layout.bar_height < imgui.GetFrameHeight() do return
+
+	// Give Fit to View the row first. When the full label won't fit, keep
+	// the button and its tooltip as long as there's room for the short label.
+	left, right: f32
+	{
+		imgui.PushFontFloat(bold_font, 0)
+		defer imgui.PopFont()
+
+		fit_label: cstring = "Fit to View###fit"
+		label_width := imgui.CalcTextSize(fit_label, hide_text_after_double_hash = true).x
+		if label_width > layout.central_width {
+			fit_label = "Fit###fit"
+			label_width = imgui.CalcTextSize(fit_label, hide_text_after_double_hash = true).x
+		}
+		if label_width > layout.central_width do return
+
+		button_padding := min(style.FramePadding.x, math.floor((layout.central_width - label_width) / 2))
+		fit_width := label_width + 2 * button_padding
+		margin := min(padding, math.floor((layout.central_width - fit_width) / 2))
+		right = layout.central_width - margin
+		imgui.SetCursorPosX(margin)
+		imgui.PushStyleVarImVec2(.FramePadding, {button_padding, style.FramePadding.y})
+		if imgui.Button(fit_label, {fit_width, 0}) do camera_fit(camera, grid)
+		imgui.PopStyleVar()
+		imgui.SetItemTooltip("Fit to View (.)")
+
+		left = margin + fit_width
+		magnification := camera.magnification
+		label: cstring = "1×"
+		if magnification > 1 {
+			label = fmt.ctprintf("%.1f×" if magnification < 10 else "%.0f×", magnification)
+		}
+		if end := left + style.ItemSpacing.x + imgui.CalcTextSize(label).x; end <= right {
+			imgui.SameLine()
+			imgui.AlignTextToFramePadding()
+			imgui.TextUnformatted(label)
+			left = end
+		}
+	}
+	left += 2 * style.ItemSpacing.x
 
 	INACTIVE :: "—"
 	rate, mcups, fps: cstring = INACTIVE, INACTIVE, INACTIVE
@@ -258,44 +291,21 @@ gui_top_bar :: proc(
 	target_width := imgui.CalcTextSize(rate_target).x
 	for &stat in stats {
 		stat.value_x = imgui.CalcTextSize(stat.label).x + style.ItemInnerSpacing.x
+		if stat.value == INACTIVE do stat.value_width = imgui.CalcTextSize(INACTIVE).x
 	}
 
 	separator_gap := style.ItemSpacing.x
 	separator_width := 2 * separator_gap + 1
-	stats_width := f32(len(stats) - 1) * separator_width
 	imgui.PushFontFloat(bold_font, 0)
 	for &stat, i in stats {
-		stat.value_width = imgui.CalcTextSize(stat.value).x
+		if stat.value != INACTIVE do stat.value_width = imgui.CalcTextSize(stat.value).x
 		stat.value_x += max(0, imgui.CalcTextSize(stat.width_example).x - stat.value_width)
 		stat.width = stat.value_x + stat.value_width
 		if i == RATE_INDEX do stat.width += target_width
-		stats_width += stat.width
 	}
 	imgui.PopFont()
 
-	gap := 2 * style.ItemSpacing.x
-	left := imgui.GetCursorPosX() + gap
-	width := imgui.GetWindowWidth()
-	right := width - style.WindowPadding.x
-	// Shift the center controls left when space is tight, then omit the
-	// leftmost statistics as needed. The View menu always provides Fit.
-	controls_x := max(left, min((width - controls_width) / 2, right - stats_width - gap - controls_width))
-	if controls_x + controls_width <= right {
-		imgui.SetCursorPosX(controls_x)
-		imgui.PushFontFloat(bold_font, 0)
-		if imgui.Button(FIT_LABEL) do camera_fit(camera, grid)
-		imgui.SetItemTooltip("Fit to View (.)")
-		magnification := camera.magnification
-		label: cstring = "1×"
-		if magnification > 1 {
-			label = fmt.ctprintf("%.1f×" if magnification < 10 else "%.0f×", magnification)
-		}
-		imgui.AlignTextToFramePadding()
-		imgui.TextUnformatted(label)
-		imgui.PopFont()
-		left = controls_x + controls_width + gap
-	}
-
+	// Omit the leftmost statistics first as the row narrows.
 	first := len(stats)
 	stats_x := right
 	for i := len(stats) - 1; i >= 0; i -= 1 {
@@ -311,7 +321,7 @@ gui_top_bar :: proc(
 	font_size := imgui.GetFontSize()
 	for i := first; i < len(stats); i += 1 {
 		stat := stats[i]
-		imgui.SetCursorPosX(stats_x)
+		imgui.SetCursorPos({stats_x, 0})
 		p := imgui.GetCursorScreenPos()
 		imgui.Dummy({stat.width, imgui.GetFrameHeight()})
 		imgui.SetItemTooltip("%s", stat.tooltip)

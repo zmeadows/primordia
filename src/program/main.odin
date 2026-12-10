@@ -85,15 +85,14 @@ Runtime_Statistics :: struct {
 
 STATISTICS_INTERVAL_SECONDS :: 0.5
 
-// The width giving the viewport between the sidebars the grid's aspect ratio at
-// the height below the top bar, bounded by the primary monitor's work area
-// when GLFW reports one. A narrower window letterboxes the grid.
+// Request enough room between the sidebars for the controls and for the
+// fitted grid, up to the available width of the primary monitor.
 window_width_for_grid :: proc(dims: [2]int, content_height: f64) -> i32 {
-	viewport_width := max(1, math.round(content_height * f64(dims[0]) / f64(dims[1])))
-	width := min(2 * SIDEBAR_WIDTH + viewport_width, MAX_WINDOW_WIDTH)
+	central_width := max(MIN_CENTRAL_WIDTH, math.round(content_height * f64(dims.x) / f64(dims.y)))
+	width := min(2 * SIDEBAR_WIDTH + central_width, MAX_WINDOW_WIDTH)
 	if monitor := glfw.GetPrimaryMonitor(); monitor != nil {
 		_, _, work_width, _ := glfw.GetMonitorWorkarea(monitor)
-		if work_width > 2 * SIDEBAR_WIDTH do width = min(width, f64(work_width))
+		if work_width > 0 do width = min(width, f64(work_width))
 	}
 	return i32(width)
 }
@@ -103,12 +102,16 @@ main :: proc() {
 }
 
 run :: proc() -> bool {
-	// The window starts at the width of a square grid. The first preview
-	// requests the width of the startup grid if it differs.
-	initial_width :: 2 * SIDEBAR_WIDTH + WINDOW_HEIGHT - INITIAL_BAR_HEIGHT
-	window := graphics.context_create(visible = true, width = initial_width, height = WINDOW_HEIGHT)
+	preset := STARTUP_PRESET
+	settings := rds.pattern_preset_settings(preset)
+	// Work-area information is available once GLFW is initialized. Set the
+	// constrained size before mapping the fixed-size window.
+	window := graphics.context_create(height = WINDOW_HEIGHT)
 	if window == nil do return false
 	defer graphics.context_destroy(window)
+	initial_width := window_width_for_grid(settings.dims, WINDOW_HEIGHT - INITIAL_BAR_HEIGHT)
+	glfw.SetWindowSize(window, initial_width, WINDOW_HEIGHT)
+	glfw.ShowWindow(window)
 
 	glfw.SwapInterval(1)
 	fmt.printfln("OpenGL %s; %s", gl.GetString(gl.VERSION), gl.GetString(gl.RENDERER))
@@ -131,8 +134,6 @@ run :: proc() -> bool {
 	defer gui_destroy(&gui)
 	export_dialog := export_dialog_create()
 
-	preset := STARTUP_PRESET
-	settings := rds.pattern_preset_settings(preset)
 	phase := Phase.Configuring
 	previous_phase := phase
 	navigation: Viewport_Navigation
@@ -225,13 +226,13 @@ run :: proc() -> bool {
 		layout := gui_layout({framebuffer_width, framebuffer_height})
 		statistics.simulated_time = f64(sim_steps) * f64(dt)
 		displayed_statistics := statistics
-		if layout.sidebar_height > 0 {
+		if layout.footer_y > 0 {
 			gui_simulation_sidebar(&gui, layout, &preset, &settings, &phase, simulation_error)
-			// Exporting pauses a running simulation, which then stays paused.
-			if gui_export_footer(layout, sim_created) {
-				if phase == .Running do phase = .Paused
-				export_dialog_open(&export_dialog)
-			}
+		}
+		// Exporting pauses a running simulation, which then stays paused.
+		if gui_export_footer(layout, sim_created) {
+			if phase == .Running do phase = .Paused
+			export_dialog_open(&export_dialog)
 		}
 
 		previous_dims := sim_settings.dims
@@ -243,7 +244,7 @@ run :: proc() -> bool {
 			if rds.valid_grid_dimensions(settings.dims) &&
 			   (!rds.valid_grid_dimensions(previous_dims) ||
 					   grid.x / grid.y != f64(previous_dims.x) / f64(previous_dims.y)) {
-				requested_width = window_width_for_grid(settings.dims, f64(layout.sidebar_height))
+				requested_width = window_width_for_grid(settings.dims, f64(layout.central_content_height))
 			}
 		}
 
@@ -324,7 +325,7 @@ run :: proc() -> bool {
 		accept_navigation :=
 			!escape && !focus_lost && export_dialog.stage == .Closed && glfw.GetWindowAttrib(window, glfw.FOCUSED) != 0
 		gui_navigate_viewport(&navigation, viewport, grid, accept_navigation, keys)
-		gui_top_bar(&navigation.camera, grid, viewport.size.x > 0, displayed_statistics, gui.bold_font)
+		gui_top_bar(layout, &navigation.camera, grid, displayed_statistics, gui.bold_font)
 
 		visualization_error := visualization.update(
 			&visual,
@@ -350,6 +351,7 @@ run :: proc() -> bool {
 				sim_settings.fk,
 				visualization_error,
 				sample_factor,
+				gui.bold_font,
 			)
 		}
 

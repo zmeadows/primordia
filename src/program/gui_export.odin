@@ -206,22 +206,12 @@ export_dialog_run :: proc(
 // The Export section at the bottom of the simulation sidebar, which does not
 // scroll with it. Returns true when Export Image is clicked.
 gui_export_footer :: proc(layout: Gui_Layout, simulation_available: bool) -> (open: bool) {
-	if layout.footer_height <= 0 do return false
-	flags := imgui.WindowFlags {
-		.NoTitleBar,
-		.NoResize,
-		.NoMove,
-		.NoCollapse,
-		.NoSavedSettings,
-		.NoDocking,
-		.NoNavInputs,
-		.NoScrollbar,
-		.NoScrollWithMouse,
-	}
-	imgui.SetNextWindowPos({0, layout.bar_height + layout.sidebar_height - layout.footer_height})
-	imgui.SetNextWindowSize({SIDEBAR_WIDTH, layout.footer_height})
+	height := layout.sidebar_height - layout.footer_y
+	if height <= 0 do return false
 	defer imgui.End()
-	if !imgui.Begin("Simulation Export", nil, flags) do return false
+	if !sidebar_begin("Simulation Export", {0, layout.footer_y}, height, {.NoScrollbar, .NoScrollWithMouse}) {
+		return false
+	}
 
 	imgui.PushStyleColorImVec4(.Text, SECTION_COLOR)
 	imgui.SeparatorText("Export")

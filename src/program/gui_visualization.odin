@@ -115,9 +115,10 @@ gui_visualization_sidebar :: proc(
 	rates: rds.Feed_Kill_Rates,
 	field_error: cstring,
 	sample_factor: i32,
+	bold_font: ^imgui.Font,
 ) {
 	defer imgui.End()
-	if !sidebar_begin("Visualization", layout, layout.right_sidebar_x, layout.sidebar_height) do return
+	if !sidebar_begin("Visualization", {SIDEBAR_WIDTH + layout.central_width, 0}, layout.sidebar_height) do return
 
 	heading: cstring = "Visualization"
 	imgui.PushFontFloat(nil, HEADING_FONT_SIZE)
@@ -151,28 +152,38 @@ gui_visualization_sidebar :: proc(
 		imgui.TextColored(MODIFIED_COLOR, "Modified")
 	}
 
-	gui_mathematical_field(sidebar, &settings.field, rates, field_error)
-	gui_shader(&settings.artistic, settings.field.observable)
+	if field_error != nil do error_text(field_error)
+	if primary_section("Mathematical Field", bold_font) {
+		gui_mathematical_field(sidebar, &settings.field, rates)
+	} else if sidebar.rejected {
+		show_feedback(sidebar, sidebar.feedback_field)
+	}
+	if primary_section("Shader", bold_font) {
+		gui_shader(&settings.artistic, settings.field.observable)
+	}
 
-	section("Sampling")
-	row_label("Samples", "Field samples per viewport pixel, averaged in linear light.")
-	selected_sampling: Sampling_Choice
-	for choice in SAMPLING_CHOICES {
-		if choice.sampling == sampling^ do selected_sampling = choice
-	}
-	if imgui.BeginCombo("##sampling", selected_sampling.name, {.HeightLargest}) {
+	if primary_section("Sampling", bold_font) {
+		row_label("Samples", "Field samples per viewport pixel, averaged in linear light.")
+		selected_sampling: Sampling_Choice
 		for choice in SAMPLING_CHOICES {
-			selected := choice.sampling == sampling^
-			if imgui.Selectable(choice.name, selected) do sampling^ = choice.sampling
-			tooltip(choice.description)
-			if selected do imgui.SetItemDefaultFocus()
+			if choice.sampling == sampling^ do selected_sampling = choice
 		}
-		imgui.EndCombo()
-	} else {
-		tooltip(selected_sampling.description)
-	}
-	if sampling^ == .Automatic && sample_factor > 0 {
-		imgui.TextDisabledUnformatted(fmt.ctprintf("Using %d × %d samples per pixel", sample_factor, sample_factor))
+		if imgui.BeginCombo("##sampling", selected_sampling.name, {.HeightLargest}) {
+			for choice in SAMPLING_CHOICES {
+				selected := choice.sampling == sampling^
+				if imgui.Selectable(choice.name, selected) do sampling^ = choice.sampling
+				tooltip(choice.description)
+				if selected do imgui.SetItemDefaultFocus()
+			}
+			imgui.EndCombo()
+		} else {
+			tooltip(selected_sampling.description)
+		}
+		if sampling^ == .Automatic && sample_factor > 0 {
+			imgui.TextDisabledUnformatted(
+				fmt.ctprintf("Using %d × %d samples per pixel", sample_factor, sample_factor),
+			)
+		}
 	}
 }
 
@@ -180,13 +191,10 @@ gui_mathematical_field :: proc(
 	sidebar: ^Visualization_Sidebar,
 	config: ^visualization.Configuration,
 	rates: rds.Feed_Kill_Rates,
-	field_error: cstring,
 ) {
 	before := config^
 	edited := false
 
-	section("Mathematical Field")
-	if field_error != nil do error_text(field_error)
 	imgui.TextUnformatted("Observable")
 	imgui.SetNextItemWidth(FILL)
 	if choice_combo("##observable", &config.observable, OBSERVABLE_NAMES, OBSERVABLE_DESCRIPTIONS) {

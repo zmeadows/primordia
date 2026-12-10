@@ -32,7 +32,6 @@ PALETTE_NAMES := [visualization.Palette]cstring {
 }
 
 gui_shader :: proc(settings: ^visualization.Artistic_Settings, observable: visualization.Observable) {
-	section("Shader")
 	imgui.SetNextItemWidth(FILL)
 	choice_combo("##shader", &settings.shader, SHADER_NAMES, {})
 	switch settings.shader {

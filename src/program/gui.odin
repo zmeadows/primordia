@@ -19,6 +19,7 @@ import imgui_opengl3 "../../vendor/imgui/imgui_impl_opengl3"
 // scale of 1.
 WINDOW_HEIGHT :: 1200
 SIDEBAR_WIDTH :: 320
+MIN_CENTRAL_WIDTH :: 1000
 FONT_SIZE :: 18
 FRAME_PADDING_Y :: 5
 INITIAL_BAR_HEIGHT :: FONT_SIZE + 2 * FRAME_PADDING_Y
@@ -191,19 +192,18 @@ gui_render :: proc() {
 	imgui_opengl3.RenderDrawData(imgui.GetDrawData())
 }
 
-// The export footer occupies the bottom of the simulation sidebar's height.
 Gui_Layout :: struct {
-	bar_height, sidebar_height, right_sidebar_x: f32,
-	footer_height:                               f32,
-	framebuffer_size:                            [2]i32,
-	framebuffer_scale:                           [2]f64,
+	bar_height, central_width, central_content_height: f32,
+	sidebar_height, footer_y:                          f32,
+	framebuffer_size:                                  [2]i32,
+	framebuffer_scale:                                 [2]f64,
 }
 
 gui_layout :: proc(framebuffer_size: [2]i32) -> Gui_Layout {
 	io := imgui.GetIO()
 	style := imgui.GetStyle()
-	bar_height := imgui.GetFrameHeight()
-	sidebar_height := max(0, io.DisplaySize.y - bar_height)
+	sidebar_height := io.DisplaySize.y
+	bar_height := min(imgui.GetFrameHeight(), sidebar_height)
 	// A section heading and a row of buttons, as gui_export_footer draws them.
 	footer_height :=
 		2 * style.WindowPadding.y +
@@ -213,9 +213,10 @@ gui_layout :: proc(framebuffer_size: [2]i32) -> Gui_Layout {
 		imgui.GetFrameHeight()
 	return {
 		bar_height = bar_height,
+		central_width = max(0, io.DisplaySize.x - 2 * SIDEBAR_WIDTH),
+		central_content_height = sidebar_height - bar_height,
 		sidebar_height = sidebar_height,
-		right_sidebar_x = max(SIDEBAR_WIDTH, io.DisplaySize.x - SIDEBAR_WIDTH),
-		footer_height = min(footer_height, sidebar_height),
+		footer_y = max(0, sidebar_height - footer_height),
 		framebuffer_size = framebuffer_size,
 		framebuffer_scale = {f64(io.DisplayFramebufferScale.x), f64(io.DisplayFramebufferScale.y)},
 	}
@@ -227,14 +228,14 @@ Simulation_Viewport :: struct {
 }
 
 simulation_viewport :: proc(layout: Gui_Layout, dims: [2]int) -> Simulation_Viewport {
-	if layout.sidebar_height <= 0 || layout.right_sidebar_x <= SIDEBAR_WIDTH do return {}
+	if layout.central_content_height <= 0 || layout.central_width <= 0 do return {}
 	scale := layout.framebuffer_scale
 	if scale.x <= 0 || scale.y <= 0 do return {}
 
 	// Round the GUI edges to pixel boundaries, then fit in framebuffer
 	// pixels. Input and the selection overlay use that same fitted rectangle.
 	left := i32(math.round(SIDEBAR_WIDTH * scale.x))
-	right := i32(math.round(f64(layout.right_sidebar_x) * scale.x))
+	right := i32(math.round(f64(SIDEBAR_WIDTH + layout.central_width) * scale.x))
 	top := i32(math.round(f64(layout.bar_height) * scale.y))
 	height := layout.framebuffer_size.y - top
 	viewport := visualization.fit_viewport({{left, 0}, {right - left, height}}, dims)
@@ -249,19 +250,26 @@ simulation_viewport :: proc(layout: Gui_Layout, dims: [2]int) -> Simulation_View
 }
 
 // Each sidebar scrolls independently. Always call imgui.End afterwards.
-sidebar_begin :: proc(name: cstring, layout: Gui_Layout, x, height: f32) -> bool {
-	flags := imgui.WindowFlags {
-		.NoTitleBar,
-		.NoResize,
-		.NoMove,
-		.NoCollapse,
-		.NoSavedSettings,
-		.NoDocking,
-		.NoNavInputs,
-	}
-	imgui.SetNextWindowPos({x, layout.bar_height})
+sidebar_begin :: proc(name: cstring, position: imgui.Vec2, height: f32, extra_flags: imgui.WindowFlags = {}) -> bool {
+	flags :=
+		imgui.WindowFlags{.NoTitleBar, .NoResize, .NoMove, .NoCollapse, .NoSavedSettings, .NoDocking, .NoNavInputs} |
+		extra_flags
+	imgui.SetNextWindowPos(position)
 	imgui.SetNextWindowSize({SIDEBAR_WIDTH, height})
-	return imgui.Begin(name, nil, flags)
+	imgui.PushStyleVarImVec2(.WindowMinSize, {1, 1})
+	visible := imgui.Begin(name, nil, flags)
+	imgui.PopStyleVar()
+	return visible
+}
+
+primary_section :: proc(title: cstring, bold_font: ^imgui.Font) -> bool {
+	imgui.Spacing()
+	imgui.PushFontFloat(bold_font, 0)
+	open := imgui.CollapsingHeader(title, {.DefaultOpen})
+	imgui.PopFont()
+	// Submit the controls on the closing frame so a click on the arrow
+	// can commit the active text edit through ImGui's normal focus loss.
+	return open || imgui.IsItemToggledOpen()
 }
 
 section :: proc(title: cstring) {
