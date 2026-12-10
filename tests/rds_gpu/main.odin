@@ -200,7 +200,7 @@ cpu_vs_gpu_coral_single_square :: proc(t: ^testing.T) {
 	settings := rds.Reaction_Diffusion_Settings {
 		diffusion = {r = 2.0, s = 1.0},
 		fk = {f = 0.0545, k = 0.0620},
-		dims = .Square_256,
+		dims = {256, 256},
 		init = rds.make_square_apply_fn(1 / 15.),
 		seed = 0,
 	}
@@ -212,7 +212,7 @@ cpu_vs_gpu_reaction_only :: proc(t: ^testing.T) {
 	settings :: rds.Reaction_Diffusion_Settings {
 		diffusion = {r = 1.0, s = 0.0},
 		fk = {f = 0.0180, k = 0.0510},
-		dims = .Square_256,
+		dims = {256, 256},
 		init = init_random_uniform_seeded,
 		seed = INIT_COND_SEED,
 	}
@@ -237,7 +237,7 @@ cpu_vs_gpu_dense_gradients :: proc(t: ^testing.T) {
 	settings :: rds.Reaction_Diffusion_Settings {
 		diffusion = {r = 0.5, s = 0.5},
 		fk = {f = 0.0580, k = 0.0650},
-		dims = .Square_384,
+		dims = {384, 384},
 		init = init_random_uniform_seeded,
 		seed = INIT_COND_SEED,
 	}
@@ -249,7 +249,7 @@ cpu_vs_gpu_high_frequency :: proc(t: ^testing.T) {
 	settings :: rds.Reaction_Diffusion_Settings {
 		diffusion = {r = 2.0, s = 1.0},
 		fk = {f = 0, k = 0},
-		dims = .Square_256,
+		dims = {256, 256},
 		init = init_checkerboard,
 		seed = 0,
 	}
@@ -261,7 +261,7 @@ cpu_vs_gpu_sparse_perturbations :: proc(t: ^testing.T) {
 	settings :: rds.Reaction_Diffusion_Settings {
 		diffusion = {r = 2.0, s = 0.5},
 		fk = {f = 0.0300, k = 0.0620},
-		dims = .Landscape_384,
+		dims = {384, 216},
 		init = init_random_sparse_seeded,
 		seed = INIT_COND_SEED,
 	}
@@ -273,7 +273,7 @@ cpu_vs_gpu_random_discontinuities :: proc(t: ^testing.T) {
 	settings :: rds.Reaction_Diffusion_Settings {
 		diffusion = {r = 3.0, s = 1.0},
 		fk = {f = 0.0367, k = 0.0649},
-		dims = .Square_256,
+		dims = {256, 256},
 		init = init_random_binary_seeded,
 		seed = INIT_COND_SEED,
 	}

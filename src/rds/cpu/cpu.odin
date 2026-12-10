@@ -69,7 +69,8 @@ sim_halo_refresh :: proc "contextless" (sim: ^Reaction_Diffusion_Sim, #no_alias 
 // Returns a zero simulation and false on configuration or allocation failure.
 @(require_results)
 sim_create :: proc(settings: rds.Reaction_Diffusion_Settings) -> (result: Reaction_Diffusion_Sim, ok: bool) {
-	dims := cmn.extract_dimensions(settings.dims) or_return
+	dims := settings.dims
+	if !rds.valid_grid_dimensions(dims) do return
 	D_A, D_B := rds.extract_diffusion_params(settings.diffusion) or_return
 	F, K := rds.extract_feed_kill_rates(settings.fk) or_return
 	if settings.init == nil do return {}, false
@@ -78,6 +79,7 @@ sim_create :: proc(settings: rds.Reaction_Diffusion_Settings) -> (result: Reacti
 	H_logical := dims[1]
 	N_logical := W_logical * H_logical
 
+	// TODO[@zmeadows][P1]: might need careful SIMD rules/consideration (especially w/ halo cells, alternate strides, etc)
 	W_physical := W_logical + 2
 	H_physical := H_logical + 2
 	if W_physical > max(int) / size_of(f64) / H_physical do return {}, false

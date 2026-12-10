@@ -4,15 +4,14 @@ import "core:math"
 import "core:math/rand"
 @(require) import "core:slice"
 
-import cmn "primordia:common"
-
 // Both slices contain w * h elements in row-major order. On success,
 // an initializer must assign every element. Discard both slices on failure.
 InitCond_Apply_Fn :: proc(settings: Reaction_Diffusion_Settings, A, B: []f64) -> bool
 
 @(require_results)
 apply_initial_condition :: proc(settings: Reaction_Diffusion_Settings, A, B: []f64) -> (ok: bool) {
-	dims := cmn.extract_dimensions(settings.dims) or_return
+	dims := settings.dims
+	if !valid_grid_dimensions(dims) do return
 	N := dims[0] * dims[1]
 	if len(A) != N || len(B) != N || settings.init == nil do return false
 
@@ -35,7 +34,8 @@ make_square_apply_fn :: proc($RATIO: f64) -> InitCond_Apply_Fn {
 	#assert(RATIO <= 1)
 
 	apply :: proc(settings: Reaction_Diffusion_Settings, A, B: []f64) -> (ok: bool) {
-		dims := cmn.extract_dimensions(settings.dims) or_return
+		dims := settings.dims
+		if !valid_grid_dimensions(dims) do return
 		w, h := dims[0], dims[1]
 
 		slice.fill(A, 1.)
@@ -61,7 +61,8 @@ make_square_apply_fn :: proc($RATIO: f64) -> InitCond_Apply_Fn {
 }
 
 apply_pearson_square :: proc(settings: Reaction_Diffusion_Settings, A, B: []f64) -> (ok: bool) {
-	dims := cmn.extract_dimensions(settings.dims) or_return
+	dims := settings.dims
+	if !valid_grid_dimensions(dims) do return
 	w, h := dims[0], dims[1]
 	s := settings.diffusion.s
 	if !(0 < s && s <= max(f64)) do return false
@@ -109,7 +110,8 @@ apply_random_rectangles :: proc(
 ) -> (
 	ok: bool,
 ) {
-	dims := cmn.extract_dimensions(settings.dims) or_return
+	dims := settings.dims
+	if !valid_grid_dimensions(dims) do return
 	w, h := dims[0], dims[1]
 	s := settings.diffusion.s
 	if !(0 < s && s <= max(f64)) do return false
@@ -184,7 +186,8 @@ fill_disk :: proc(w, h: int, A, B: []f64, x, y: int, radius: f64, A_seed, B_seed
 }
 
 apply_negative_spot_clusters :: proc(settings: Reaction_Diffusion_Settings, A, B: []f64) -> (ok: bool) {
-	dims := cmn.extract_dimensions(settings.dims) or_return
+	dims := settings.dims
+	if !valid_grid_dimensions(dims) do return
 	w, h := dims[0], dims[1]
 	s := settings.diffusion.s
 	if !(0 < s && s <= max(f64)) do return false
@@ -213,7 +216,8 @@ apply_negative_spot_clusters :: proc(settings: Reaction_Diffusion_Settings, A, B
 }
 
 apply_sparse_positive_spots :: proc(settings: Reaction_Diffusion_Settings, A, B: []f64) -> (ok: bool) {
-	dims := cmn.extract_dimensions(settings.dims) or_return
+	dims := settings.dims
+	if !valid_grid_dimensions(dims) do return
 	w, h := dims[0], dims[1]
 	s := settings.diffusion.s
 	if !(0 < s && s <= max(f64)) do return false
@@ -242,7 +246,8 @@ apply_sparse_positive_spots :: proc(settings: Reaction_Diffusion_Settings, A, B:
 
 make_bubble_islands_apply_fn :: proc($BLUE_ISLANDS: bool) -> InitCond_Apply_Fn {
 	apply :: proc(settings: Reaction_Diffusion_Settings, A, B: []f64) -> (ok: bool) {
-		dims := cmn.extract_dimensions(settings.dims) or_return
+		dims := settings.dims
+		if !valid_grid_dimensions(dims) do return
 		w, h := dims[0], dims[1]
 		s := settings.diffusion.s
 		if !(0 < s && s <= max(f64)) do return false

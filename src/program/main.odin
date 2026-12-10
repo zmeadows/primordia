@@ -6,7 +6,6 @@ import "core:math/rand"
 import "core:os"
 import "core:time"
 
-import cmn "primordia:common"
 import "primordia:graphics"
 import "primordia:rds"
 import rds_gpu "primordia:rds/gpu"
@@ -117,7 +116,7 @@ run :: proc() -> bool {
 	defer gui_destroy(&gui)
 
 	preset := STARTUP_PRESET
-	settings := preset_settings(preset)
+	settings := rds.pattern_preset_settings(preset)
 	phase := Phase.Configuring
 	previous_phase := phase
 
@@ -225,8 +224,8 @@ run :: proc() -> bool {
 
 			// Only an aspect ratio change alters the width, and the window is
 			// never asked again for a size it was already asked for.
-			if dims, valid := cmn.extract_dimensions(settings.dims); valid {
-				width := window_width_for_grid(dims)
+			if rds.valid_grid_dimensions(settings.dims) {
+				width := window_width_for_grid(settings.dims)
 				if width != requested_window_width {
 					glfw.SetWindowSize(window, width, WINDOW_HEIGHT)
 					requested_window_width = width

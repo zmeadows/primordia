@@ -2,7 +2,6 @@ package rds_gpu
 
 import "core:fmt"
 import "core:math"
-import cmn "primordia:common"
 import "primordia:graphics"
 import "primordia:rds"
 import gl "vendor:OpenGL"
@@ -51,7 +50,8 @@ sim_create :: proc(
 	result: Reaction_Diffusion_Sim,
 	ok: bool,
 ) {
-	dims := cmn.extract_dimensions(settings.dims) or_return
+	dims := settings.dims
+	if !rds.valid_grid_dimensions(dims) do return
 	D_A, D_B := rds.extract_diffusion_params(settings.diffusion) or_return
 	F, K := rds.extract_feed_kill_rates(settings.fk) or_return
 	if settings.init == nil do return {}, false

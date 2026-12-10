@@ -54,16 +54,14 @@ LOGO_WIDTH_FRACTION :: 0.75
 // simulation sidebar draws it, and is replaced when that size changes.
 //
 // While auto-scaling is enabled, grid changes set s from a valid reference
-// pair of grid dimensions and diffusion scale rather than from the previous s,
-// so returning to the reference dimensions restores its s exactly.
+// cell count and diffusion scale. A zero cell count denotes no reference.
 Gui :: struct {
 	imgui_context:         ^imgui.Context,
 	logo:                  ^image.Image,
 	logo_texture:          u32,
 	logo_texture_size:     [2]i32,
 	auto_scale_diffusion:  bool,
-	scale_reference_valid: bool,
-	scale_reference_dims:  [2]int,
+	scale_reference_cells: int,
 	scale_reference_s:     f64,
 }
 

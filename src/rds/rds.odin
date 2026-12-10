@@ -2,7 +2,6 @@ package rds
 
 import "base:intrinsics"
 import "core:math"
-@(require) import cmn "primordia:common"
 
 Diffusion_Parameters :: struct {
 	r: f64,
@@ -84,6 +83,14 @@ Reaction_Diffusion_Settings :: struct #all_or_none {
 	diffusion: Diffusion_Parameters,
 	fk:        Feed_Kill_Rates,
 	init:      InitCond_Apply_Fn,
-	dims:      cmn.Grid_Dimensions,
+	dims:      [2]int,
 	seed:      u64,
+}
+
+// The periodic stencil needs at least three cells per axis, and logical
+// cell indices and counts must fit in int.
+@(require_results)
+valid_grid_dimensions :: proc(dims: [2]int) -> bool {
+	width, height := dims[0], dims[1]
+	return width >= 3 && height >= 3 && width <= max(int) / height
 }

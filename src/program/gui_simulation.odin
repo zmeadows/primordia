@@ -4,11 +4,9 @@ import "core:c/libc"
 import "core:fmt"
 import "core:math"
 import "core:math/rand"
-import "core:strings"
 import gl "vendor:OpenGL"
 import stbi "vendor:stb/image"
 
-import cmn "primordia:common"
 import "primordia:rds"
 
 import "../../vendor/imgui"
@@ -35,20 +33,9 @@ PATTERN_PRESET_NAMES := [rds.Pattern_Preset]cstring {
 	.Sigma_Positive_Bubbles    = "σ — Positive Bubbles",
 }
 
-// Copies a preset's settings with explicit grid dimensions, which the sidebar
-// edits. The preset definitions themselves are never modified.
-preset_settings :: proc(preset: rds.Pattern_Preset) -> rds.Reaction_Diffusion_Settings {
-	settings := rds.pattern_preset_settings(preset)
-	dims, ok := cmn.extract_dimensions(settings.dims)
-	assert(ok, "Invalid preset grid dimensions")
-	settings.dims = dims
-	return settings
-}
-
 // Draws the simulation sidebar along the left edge of the window. Mathematical
-// edits replace settings, whose grid dimensions must be explicit, and are
-// accepted only while configuring. The buttons change the phase. A simulation
-// error disables starting.
+// edits are accepted only while configuring. The buttons change the phase.
+// A simulation error disables starting.
 gui_simulation_sidebar :: proc(
 	gui: ^Gui,
 	preset: ^rds.Pattern_Preset,
@@ -123,7 +110,7 @@ gui_simulation_sidebar :: proc(
 
 	imgui.BeginDisabled(phase^ != .Configuring)
 
-	previous_dims := settings.dims.([2]int)
+	previous_dims := settings.dims
 	previous_s := settings.diffusion.s
 	preset_loaded := false
 
@@ -134,17 +121,17 @@ gui_simulation_sidebar :: proc(
 			selected := candidate == preset^
 			if imgui.Selectable(name, selected) {
 				preset^ = candidate
-				settings^ = preset_settings(candidate)
+				settings^ = rds.pattern_preset_settings(candidate)
 				preset_loaded = true
 			}
 			if selected do imgui.SetItemDefaultFocus()
 		}
 		imgui.EndCombo()
 	}
-	modified := settings^ != preset_settings(preset^)
+	modified := settings^ != rds.pattern_preset_settings(preset^)
 	imgui.BeginDisabled(!modified)
 	if imgui.Button("Restore Preset") {
-		settings^ = preset_settings(preset^)
+		settings^ = rds.pattern_preset_settings(preset^)
 		preset_loaded = true
 	}
 	imgui.EndDisabled()
@@ -170,39 +157,7 @@ gui_simulation_sidebar :: proc(
 	)
 
 	section("Grid")
-	// ImGui edits the dimensions as 64-bit integers in place.
-	#assert(size_of(int) == size_of(i64))
-	dims := &settings.dims.([2]int)
-	grid_preset_name :: proc(grid: cmn.Grid_Dimensions_Preset, dims: [2]int) -> cstring {
-		name, _ := strings.replace_all(fmt.tprint(grid), "_", " ", context.temp_allocator)
-		return fmt.ctprintf("%s (%d × %d)", name, dims[0], dims[1])
-	}
-	grid_preview: cstring = "Custom"
-	for grid in cmn.Grid_Dimensions_Preset {
-		grid_dims, _ := cmn.extract_dimensions(grid)
-		if grid_dims == dims^ do grid_preview = grid_preset_name(grid, grid_dims)
-	}
-	imgui.SetNextItemWidth(FILL)
-	if imgui.BeginCombo("##grid", grid_preview, {.HeightLargest}) {
-		for grid in cmn.Grid_Dimensions_Preset {
-			grid_dims, _ := cmn.extract_dimensions(grid)
-			selected := grid_dims == dims^
-			if imgui.Selectable(grid_preset_name(grid, grid_dims), selected) do dims^ = grid_dims
-			if selected do imgui.SetItemDefaultFocus()
-		}
-		imgui.EndCombo()
-	}
-	times_width := imgui.CalcTextSize("×").x
-	dimension_width := (imgui.GetContentRegionAvail().x - times_width - 2 * style.ItemSpacing.x) / 2
-	imgui.SetNextItemWidth(dimension_width)
-	imgui.InputScalar("##width", .S64, &dims[0])
-	imgui.SetItemTooltip("Width in cells")
-	imgui.SameLine()
-	imgui.TextUnformatted("×")
-	imgui.SameLine()
-	imgui.SetNextItemWidth(FILL)
-	imgui.InputScalar("##height", .S64, &dims[1])
-	imgui.SetItemTooltip("Height in cells")
+	gui_grid(&settings.dims)
 
 	// The physical domain spans W/s by H/s, so scaling s by the square root of
 	// the change in cell count preserves its area, and its shape when the aspect
@@ -211,17 +166,18 @@ gui_simulation_sidebar :: proc(
 	// enabling. Invalid intermediate dimensions leave s and the reference alone.
 	// A scaled s that the model rejects is shown as an error like any other.
 	if !gui.auto_scale_diffusion || preset_loaded || settings.diffusion.s != previous_s {
-		gui.scale_reference_valid = false
+		gui.scale_reference_cells = 0
 	}
-	if _, valid := cmn.extract_dimensions(dims^); valid && gui.auto_scale_diffusion {
-		if !gui.scale_reference_valid {
-			gui.scale_reference_valid = true
-			gui.scale_reference_dims = dims^
+	if gui.auto_scale_diffusion && rds.valid_grid_dimensions(settings.dims) {
+		cell_count := settings.dims.x * settings.dims.y
+		if gui.scale_reference_cells == 0 {
+			gui.scale_reference_cells = cell_count
 			gui.scale_reference_s = settings.diffusion.s
-		} else if dims^ != previous_dims {
-			width_ratio := f64(dims[0]) / f64(gui.scale_reference_dims[0])
-			height_ratio := f64(dims[1]) / f64(gui.scale_reference_dims[1])
-			settings.diffusion.s = gui.scale_reference_s * math.sqrt(width_ratio * height_ratio)
+		} else if settings.dims != previous_dims {
+			// Form exact cell counts before converting so transposing either
+			// grid yields the same scale, even at FP64 rounding boundaries.
+			area_ratio := f64(cell_count) / f64(gui.scale_reference_cells)
+			settings.diffusion.s = gui.scale_reference_s * math.sqrt(area_ratio)
 		}
 	}
 
@@ -367,8 +323,10 @@ shortest_decimal :: proc(value: f64) -> (digits: i32, exponent: int) {
 
 // Explains a failed simulation creation where the settings identify the cause.
 explain_simulation_failure :: proc(settings: rds.Reaction_Diffusion_Settings) -> cstring {
-	if _, ok := cmn.extract_dimensions(settings.dims); !ok {
-		return "Invalid grid dimensions: width and height must each be at least 3 cells."
+	if !rds.valid_grid_dimensions(settings.dims) {
+		return(
+			"Invalid grid dimensions: each axis needs at least 3 cells and the cell count must fit in a signed integer." \
+		)
 	}
 	if _, _, ok := rds.extract_diffusion_params(settings.diffusion); !ok {
 		return(

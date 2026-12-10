@@ -1,6 +1,5 @@
 package rds_gpu_tests
 
-import cmn "primordia:common"
 import "primordia:rds"
 
 import "core:math/rand"
@@ -23,7 +22,8 @@ init_random_uniform_seeded :: proc(settings: rds.Reaction_Diffusion_Settings, A,
 
 // Distinct square seeds touching all four corners and all four edges.
 init_boundary_seeds :: proc(settings: rds.Reaction_Diffusion_Settings, A, B: []f64) -> (ok: bool) {
-	dims := cmn.extract_dimensions(settings.dims) or_return
+	dims := settings.dims
+	if !rds.valid_grid_dimensions(dims) do return
 	w, h := dims[0], dims[1]
 
 	slice.fill(A, 1.)
@@ -57,7 +57,8 @@ init_boundary_seeds :: proc(settings: rds.Reaction_Diffusion_Settings, A, B: []f
 
 // Alternate two states in both spatial dimensions.
 init_checkerboard :: proc(settings: rds.Reaction_Diffusion_Settings, A, B: []f64) -> (ok: bool) {
-	dims := cmn.extract_dimensions(settings.dims) or_return
+	dims := settings.dims
+	if !rds.valid_grid_dimensions(dims) do return
 	w, h := dims[0], dims[1]
 
 	for iy in 0 ..< h {

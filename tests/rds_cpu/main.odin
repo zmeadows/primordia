@@ -408,7 +408,8 @@ sinusoidal_diffusion :: proc(t: ^testing.T) {
 		dims = DIMS,
 		seed = 0,
 		init = proc(settings: rds.Reaction_Diffusion_Settings, A, B: []f64) -> (ok: bool) {
-			dims := cmn.extract_dimensions(settings.dims) or_return
+			dims := settings.dims
+			if !rds.valid_grid_dimensions(dims) do return
 			w, h := dims[0], dims[1]
 
 			qx := 2.0 * math.PI * f64(M) / f64(w)
@@ -924,7 +925,8 @@ rk4_nonlinear_convergence :: proc(t: ^testing.T) {
 		dims = [2]int{W, H},
 		seed = 0,
 		init = proc(settings: rds.Reaction_Diffusion_Settings, A, B: []f64) -> (ok: bool) {
-			dims := cmn.extract_dimensions(settings.dims) or_return
+			dims := settings.dims
+			if !rds.valid_grid_dimensions(dims) do return
 			w, h := dims[0], dims[1]
 
 			for i in 0 ..< w * h {
