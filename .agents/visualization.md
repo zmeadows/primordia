@@ -19,15 +19,28 @@
   derivatives in cell units and masks invalid samples only within their
   local support. The storage precision limits weak signals even when their
   confidence is one, as seen on Eta below the provisional 1e-7 activity floor.
-- The temporary diagnostics in the left sidebar select observable, species,
-  transformation, output view and sample factor. Linear, logarithmic and
-  asinh normalization preserve sign for signed observables. The weighted
-  view can use sign or magnitude through `visualization.Appearance`, which
-  only affects the draw. Numeric settings and references live in
-  `visualization.Configuration`. Field storage is eight
-  bytes per sample, so 4×4 at 2560×1440 is 450 MiB. Automatic sampling
+- Linear, logarithmic and asinh normalization preserve sign for signed
+  observables. The weighted view can use sign or magnitude through
+  `visualization.Appearance`, which only affects the draw. Numeric settings
+  and references live in `visualization.Configuration`. Field storage is
+  eight bytes per sample, so 4×4 at 2560×1440 is 450 MiB. Automatic sampling
   lowers its factor if needed to fit the GL dimension limit. A rejected size
   or allocation leaves the viewport blank with an error in the sidebar.
+
+## Visualization sidebar
+
+- The right sidebar edits `Configuration` and `Appearance` only. The
+  visualization package remains the authority for observable classification
+  and for accepting limits, midpoints and references; the sidebar adds only
+  text parsing and the policy that crossing ordered limits moves the other
+  limit, keeping a linear window's width or a logarithmic range's ratio.
+- The sidebar is drawn after `update`, so its error and effective sample
+  factor describe the field drawn that frame; configuration edits reach the
+  next update. Rates for equilibria are those of the live simulation.
+- Numeric fields use `InputText` with `LiveEditOnInputText` off, which applies
+  text only on Enter or loss of focus. `InputScalar` was unsuitable: its
+  `sscanf` parse silently takes a numeric prefix (`1.2.3` as 1.2, `1e` as 1)
+  and silently discards unparsable text. Noto Sans lacks ∂, ∇, − and ≤.
 
 ## Window validation (sway 1.10, GLFW 3.4, Mesa 25.0.7, 2026-12)
 
@@ -73,6 +86,9 @@ Obtain approval before launching or terminating a compositor (see `AGENTS.md`).
   emulates a HiDPI output, including font rasterization.
 - Without vsync, such a harness runs many frames per simulation step, so
   use an observable state such as an evolved simulation for lifecycle checks.
+- Routing the GUI's widget calls through recording wrappers in a patched copy
+  locates real widgets and the labels drawn each frame without changing the
+  GUI. ImGui delays tooltips in real time, so wait about 150 uncapped frames.
 - `imgui_glfw.KeyCallback` delivers synthetic keys to both ImGui and the
   application's chained callback. `AddInputCharactersUTF8` replaced width
   and f text but failed to replace the 20-digit seed text in this harness.

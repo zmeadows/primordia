@@ -121,9 +121,47 @@ default_configuration :: proc() -> Configuration {
 	}
 }
 
-@(private)
+// Naturally unsigned observables normalize a window of values. Signed
+// observables normalize magnitude and preserve sign.
 is_unsigned :: proc(observable: Observable) -> bool {
 	return observable == .Concentration || observable == .Activity
+}
+
+// Activity and total rate combine both species.
+uses_species :: proc(observable: Observable) -> bool {
+	return observable != .Activity && observable != .Total_Rate
+}
+
+// The FP64 concentration of the selected species at the selected reference.
+// The shader receives it split into FP32 parts, so it must lie within the
+// FP32 range. An equilibrium that does not exist for the rates is a problem
+// until the rates change.
+reference_concentration :: proc(config: Configuration, rates: rds.Feed_Kill_Rates) -> (value: f64, problem: cstring) {
+	switch config.reference {
+	case .Explicit:
+		value = config.explicit_reference
+	case .Trivial_Equilibrium:
+		value = 1 if config.species == .A else 0
+	case .Higher_B_Equilibrium, .Lower_B_Equilibrium:
+		A, B, exists := rds.nontrivial_equilibrium(rates, config.reference == .Higher_B_Equilibrium)
+		if !exists do return 0, "The selected homogeneous equilibrium does not exist for the current f and k."
+		value = A if config.species == .A else B
+	case:
+		return 0, "Select a reference concentration or a specific equilibrium."
+	}
+	if !(-math.F32_MAX <= value && value <= math.F32_MAX) {
+		return 0, "The reference concentration must lie within ±3.4028235e38, the FP32 range."
+	}
+	return value, nil
+}
+
+// A geometric confidence midpoint is the gradient magnitude or curvedness at
+// which confidence is one half.
+validate_confidence_midpoint :: proc(midpoint: f32) -> (problem: cstring) {
+	if !(math.F32_MIN <= midpoint && midpoint <= math.F32_MAX) {
+		return "The midpoint must be finite and at least 1.1754944e-38, the smallest normal FP32 value."
+	}
+	return nil
 }
 
 Viewport :: struct {
@@ -206,32 +244,43 @@ automatic_factor :: proc(observable: Observable, pixel_size: [2]i32, dims: [2]in
 	return 1
 }
 
-@(private)
-normalization_span :: proc(observable: Observable, n: Normalization) -> (f32, bool) {
-	if math.is_nan(n.lower) || math.is_inf(n.lower) || math.is_nan(n.upper) || math.is_inf(n.upper) do return 0, false
+// The span of the transformed limits that the shader divides by, or the
+// reason the limits cannot normalize the observable.
+normalization_span :: proc(observable: Observable, n: Normalization) -> (span: f32, problem: cstring) {
+	if math.is_nan(n.lower) || math.is_inf(n.lower) || math.is_nan(n.upper) || math.is_inf(n.upper) {
+		return 0, "Normalization limits must be finite."
+	}
 
 	lower, upper := f64(n.lower), f64(n.upper)
-	span: f32
 	switch n.transform {
 	case .Linear:
 		if is_unsigned(observable) {
-			if upper <= lower || upper - lower > math.F32_MAX do return 0, false
+			if upper <= lower do return 0, "The maximum must exceed the minimum."
+			if upper - lower > math.F32_MAX do return 0, "The range from minimum to maximum exceeds the FP32 range."
 			span = f32(upper - lower)
 		} else {
 			span = n.upper
+			if span < math.F32_MIN {
+				return 0, "The magnitude limit must be at least 1.1754944e-38, the smallest normal FP32 value."
+			}
 		}
 	case .Logarithmic:
-		if n.lower < math.F32_MIN || n.upper <= n.lower do return 0, false
+		if n.lower < math.F32_MIN do return 0, "The floor must be at least 1.1754944e-38, the smallest normal FP32 value."
+		if n.upper <= n.lower do return 0, "The ceiling must exceed the floor."
 		span = f32(math.log1p((upper - lower) / lower) / math.LN2)
 	case .Asinh:
-		if n.lower < math.F32_MIN || n.upper < math.F32_MIN do return 0, false
+		if n.lower < math.F32_MIN {
+			return 0, "The soft knee must be at least 1.1754944e-38, the smallest normal FP32 value."
+		}
+		if n.upper < math.F32_MIN do return 0, "The ceiling must be at least 1.1754944e-38, the smallest normal FP32 value."
 		// The shader uses the normalized linear limit when the entire range
 		// is close to zero relative to the knee.
 		span = max(math.F32_MIN, f32(math.asinh(upper / lower)))
 	case:
-		return 0, false
+		return 0, "Invalid normalization transform."
 	}
-	return span, span >= math.F32_MIN && span <= math.F32_MAX
+	if !(span >= math.F32_MIN && span <= math.F32_MAX) do return 0, "The normalization range is too narrow for FP32."
+	return span, nil
 }
 
 // Generate the requested field from the borrowed, current state of sim.
@@ -283,8 +332,8 @@ update :: proc(
 	   (config.species != .A && config.species != .B) {
 		return "Invalid mathematical observable."
 	}
-	span, valid := normalization_span(config.observable, config.normalization)
-	if !valid do return "Invalid visualization normalization limits."
+	span, problem := normalization_span(config.observable, config.normalization)
+	if problem != nil do return problem
 
 	midpoint: f32 = 1
 	#partial switch config.observable {
@@ -294,24 +343,14 @@ update :: proc(
 		midpoint = config.curvedness_midpoint
 	case:
 	}
-	if !(math.F32_MIN <= midpoint && midpoint <= math.F32_MAX) do return "Invalid geometry confidence midpoint."
+	problem = validate_confidence_midpoint(midpoint)
+	if problem != nil do return problem
 
 	reference: [2]f32
 	if config.observable == .Deviation {
 		value: f64
-		switch config.reference {
-		case .Explicit:
-			value = config.explicit_reference
-		case .Trivial_Equilibrium:
-			value = 1 if config.species == .A else 0
-		case .Higher_B_Equilibrium, .Lower_B_Equilibrium:
-			A, B, exists := rds.nontrivial_equilibrium(rates, config.reference == .Higher_B_Equilibrium)
-			if !exists do return "The selected homogeneous equilibrium is unavailable."
-			value = A if config.species == .A else B
-		case:
-			return "Select a reference concentration or a specific equilibrium."
-		}
-		if !(-math.F32_MAX <= value && value <= math.F32_MAX) do return "Invalid reference concentration."
+		value, problem = reference_concentration(config, rates)
+		if problem != nil do return problem
 		reference = {f32(value), f32(value - f64(f32(value)))}
 	}
 

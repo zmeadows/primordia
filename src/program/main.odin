@@ -72,15 +72,15 @@ Runtime_Statistics :: struct {
 
 STATISTICS_INTERVAL_SECONDS :: 0.5
 
-// The width giving the simulation viewport the grid's aspect ratio at the window
-// height, bounded by the primary monitor's work area when GLFW reports one.
-// Within a narrower window, the renderer letterboxes the grid.
+// The width giving the viewport between the sidebars the grid's aspect ratio at
+// the window height, bounded by the primary monitor's work area when GLFW
+// reports one. Within a narrower window, the renderer letterboxes the grid.
 window_width_for_grid :: proc(dims: [2]int) -> i32 {
 	viewport_width := max(1, math.round(WINDOW_HEIGHT * f64(dims[0]) / f64(dims[1])))
-	width := min(SIDEBAR_WIDTH + viewport_width, MAX_WINDOW_WIDTH)
+	width := min(2 * SIDEBAR_WIDTH + viewport_width, MAX_WINDOW_WIDTH)
 	if monitor := glfw.GetPrimaryMonitor(); monitor != nil {
 		_, _, work_width, _ := glfw.GetMonitorWorkarea(monitor)
-		if work_width > SIDEBAR_WIDTH do width = min(width, f64(work_width))
+		if work_width > 2 * SIDEBAR_WIDTH do width = min(width, f64(work_width))
 	}
 	return i32(width)
 }
@@ -92,7 +92,7 @@ main :: proc() {
 run :: proc() -> bool {
 	// The window starts at the width of a square grid. The first preview
 	// requests the width of the startup grid if it differs.
-	requested_window_width: i32 = SIDEBAR_WIDTH + WINDOW_HEIGHT
+	requested_window_width: i32 = 2 * SIDEBAR_WIDTH + WINDOW_HEIGHT
 	window := graphics.context_create(visible = true, width = requested_window_width, height = WINDOW_HEIGHT)
 	if window == nil do return false
 	defer graphics.context_destroy(window)
@@ -104,7 +104,7 @@ run :: proc() -> bool {
 	if !visual_ok do return false
 	defer visualization.destroy(&visual)
 	appearance: visualization.Appearance
-	visualization_error: cstring
+	visualization_sidebar: Visualization_Sidebar
 
 	key_presses: Key_Presses
 	glfw.SetWindowUserPointer(window, &key_presses)
@@ -192,17 +192,7 @@ run :: proc() -> bool {
 
 		gui_begin_frame()
 		statistics.simulated_time = f64(sim_steps) * f64(dt)
-		gui_sidebar(
-			&gui,
-			&preset,
-			&settings,
-			&phase,
-			simulation_error,
-			statistics,
-			&visual.config,
-			&appearance,
-			visualization_error,
-		)
+		gui_simulation_sidebar(&gui, &preset, &settings, &phase, simulation_error, statistics)
 
 		// Bring the simulation in line with this frame's settings and phase
 		// before integrating or drawing it. Replace it when the settings change,
@@ -284,19 +274,34 @@ run :: proc() -> bool {
 			interval_completed_steps = 0
 		}
 
-		// ImGui lays out the sidebar in window coordinates, which differ from
-		// framebuffer pixels on scaled outputs. The simulation takes the rest of
-		// the framebuffer, whatever size the compositor gave the window.
+		// ImGui lays out the sidebars in window coordinates, which differ from
+		// framebuffer pixels on scaled outputs. The simulation takes the region
+		// of the framebuffer between them, whatever size the compositor gave
+		// the window. Rounding gives the first pixel whose center either
+		// sidebar leaves uncovered. A window too narrow for the sidebars leaves
+		// no viewport, which releases the field.
 		sidebar_pixels := i32(math.round(SIDEBAR_WIDTH * f64(imgui.GetIO().DisplayFramebufferScale.x)))
 		viewport: visualization.Viewport
 		if sim_created {
 			region := visualization.Viewport {
 				{sidebar_pixels, 0},
-				{framebuffer_width - sidebar_pixels, framebuffer_height},
+				{framebuffer_width - 2 * sidebar_pixels, framebuffer_height},
 			}
 			viewport = visualization.fit_viewport(region, {sim.width_logical, sim.height_logical})
 		}
-		visualization_error = visualization.update(&visual, &sim, sim_settings.fk, viewport.size)
+		visualization_error := visualization.update(&visual, &sim, sim_settings.fk, viewport.size)
+
+		// The sidebar reports the field just updated, which mathematical edits
+		// change at the next update. Appearance edits apply to this draw.
+		sample_factor := visual.sample_factor if visual.field_valid else 0
+		gui_visualization_sidebar(
+			&visualization_sidebar,
+			&visual.config,
+			&appearance,
+			sim_settings.fk,
+			visualization_error,
+			sample_factor,
+		)
 
 		gl.ClearColor(0.114, 0.125, 0.129, 1)
 		gl.Clear(gl.COLOR_BUFFER_BIT)
