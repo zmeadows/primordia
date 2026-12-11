@@ -48,7 +48,7 @@ preset_settings :: proc(preset: Preset) -> Settings {
 			scientific = {
 				interpretation = .Magnitude,
 				distribution = .Continuous,
-				palette = .Grayscale,
+				palette = .Inferno,
 				bands = 8,
 				levels = 8,
 				thickness = 1,
