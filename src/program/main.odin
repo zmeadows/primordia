@@ -400,8 +400,8 @@ run :: proc() -> bool {
 			)
 		}
 
-		dropdown_end_frame()
 		gui_render()
+		dropdown_end_frame(escape)
 		glfw.SwapBuffers(window)
 		// Keep this frame's GUI and GL geometry on the same window size.
 		if requested_width > 0 {

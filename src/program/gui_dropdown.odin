@@ -34,10 +34,14 @@ dropdown_frame: struct {
 	window_focused: bool,
 	clicked:        bool,
 	escape_pending: bool,
+	dismissal:      struct {
+		combo_id, popup_id: imgui.ID,
+	},
 }
 
 dropdown_clear_focus :: proc() {
 	dropdown_focus = {}
+	dropdown_frame.dismissal = {}
 }
 
 dropdown_arrow_event :: proc "contextless" (arrow: ^Dropdown_Arrow, action, mods: i32) {
@@ -72,8 +76,20 @@ dropdown_escape_pending :: proc() -> bool {
 	return dropdown_frame.escape_pending
 }
 
-dropdown_end_frame :: proc() {
-	if !dropdown_focus.seen do dropdown_clear_focus()
+// ImGui finalizes outside-click dismissal during Render's EndFrame.
+dropdown_end_frame :: proc(escape_pressed: bool) {
+	if !dropdown_focus.seen do dropdown_focus = {}
+	dismissal := dropdown_frame.dismissal
+	dropdown_frame.dismissal = {}
+	if dismissal.combo_id != 0 &&
+	   !escape_pressed &&
+	   !dropdown_frame.escape_pending &&
+	   !imgui.IsPopupOpenID(dismissal.popup_id, imgui.PopupFlags_AnyPopupLevel) {
+		dropdown_focus = {
+			id = dismissal.combo_id,
+		}
+	}
+
 	// ImGui may defer the Escape press behind a mouse event. Keep it
 	// reserved through delivery, even if an active widget owned the key.
 	if !dropdown_frame.escape_pending do return
@@ -136,17 +152,29 @@ dropdown_selectable :: proc(
 
 dropdown_end :: proc(combo: Dropdown) {
 	in_popup := dropdown_frame.clicked && imgui.IsWindowHovered(imgui.HoveredFlags_AllowWhenBlockedByActiveItem)
+	popup_to_check: imgui.ID
+	if dropdown_frame.window_focused && dropdown_frame.clicked && !in_popup {
+		popup_id := imgui.GetCurrentWindowRead().PopupId
+		if imgui.IsPopupOpenID(popup_id, imgui.PopupFlags_AnyPopupLevel) do popup_to_check = popup_id
+	}
 	imgui.EndCombo()
 	dropdown_keep_focus(combo.id, in_popup)
+	if popup_to_check != 0 && dropdown_item_available(combo.id) {
+		dropdown_frame.dismissal.combo_id = combo.id
+		dropdown_frame.dismissal.popup_id = popup_to_check
+	}
+}
+
+@(private = "file")
+dropdown_item_available :: proc(id: imgui.ID) -> bool {
+	return imgui.GetItemID() == id && imgui.IsItemVisible() && .Disabled not_in imgui.GetItemFlags()
 }
 
 @(private = "file")
 dropdown_keep_focus :: proc(id: imgui.ID, click_in_popup := false) -> bool {
 	if dropdown_focus.id != id do return false
 	hover_flags :: imgui.HoveredFlags_AllowWhenBlockedByPopup | imgui.HoveredFlags_AllowWhenBlockedByActiveItem
-	if imgui.GetItemID() != id ||
-	   !imgui.IsItemVisible() ||
-	   .Disabled in imgui.GetItemFlags() ||
+	if !dropdown_item_available(id) ||
 	   (dropdown_frame.clicked && !click_in_popup && !imgui.IsItemHovered(hover_flags)) {
 		dropdown_clear_focus()
 		return false
