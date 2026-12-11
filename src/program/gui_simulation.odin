@@ -3,7 +3,6 @@ package program
 import "core:c/libc"
 import "core:fmt"
 import "core:math"
-import "core:math/rand"
 import gl "vendor:OpenGL"
 import stbi "vendor:stb/image"
 
@@ -74,6 +73,7 @@ gui_simulation_sidebar :: proc(
 	preset: ^rds.Pattern_Preset,
 	settings: ^rds.Reaction_Diffusion_Settings,
 	phase: ^Phase,
+	restart: ^Restart,
 	simulation_error: cstring,
 ) {
 	defer imgui.End()
@@ -240,9 +240,10 @@ gui_simulation_sidebar :: proc(
 		randomize_width := imgui.CalcTextSize("Randomize").x + 2 * style.FramePadding.x
 		imgui.SetNextItemWidth(imgui.GetContentRegionAvail().x - randomize_width - style.ItemSpacing.x)
 		imgui.InputScalar("##seed", .U64, &settings.seed)
-		imgui.SameLine()
-		if imgui.Button("Randomize") do settings.seed = rand.uint64()
 		imgui.EndDisabled()
+		imgui.SameLine()
+		if imgui.Button("Randomize") do restart^ = .New_Seed
+		imgui.SetItemTooltip("Restart with a new random seed (Shift+R).")
 	}
 
 	imgui.Spacing()
@@ -258,7 +259,7 @@ gui_simulation_sidebar :: proc(
 		if imgui.Button("Start Simulation", {FILL, button_height}) do phase^ = .Running
 		imgui.PopStyleColor(3)
 		imgui.EndDisabled()
-		imgui.TextDisabled("Space or Enter starts, R randomizes.")
+		imgui.TextDisabled("Space starts.")
 	case .Running:
 		if imgui.Button("Pause", {FILL, button_height}) do phase^ = .Paused
 		if imgui.Button("Return to Configuration", {FILL, 0}) do phase^ = .Configuring
@@ -268,6 +269,7 @@ gui_simulation_sidebar :: proc(
 		if imgui.Button("Return to Configuration", {FILL, 0}) do phase^ = .Configuring
 		imgui.TextDisabled("Space resumes, Esc returns.")
 	}
+	imgui.TextDisabled("R restarts with the same seed.\nShift+R restarts with a new seed.")
 }
 
 // An FP64 field showing the shortest decimal that parses back to its value.

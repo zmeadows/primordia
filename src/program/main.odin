@@ -1,7 +1,6 @@
 package program
 
 import "core:fmt"
-import "core:math"
 import "core:math/rand"
 import "core:os"
 import "core:time"
@@ -30,46 +29,52 @@ Phase :: enum {
 
 STARTUP_PRESET :: rds.Pattern_Preset.Kappa_Coral_Maze
 
-// The widest window requested, within the X11 limit of 32767 and common OpenGL
-// viewport limits, for when no monitor work area bounds it more tightly.
-MAX_WINDOW_WIDTH :: 16384
+Restart :: enum {
+	None,
+	Same_Seed,
+	New_Seed,
+}
 
 // Input received since the last frame. Shortcuts ignore repeats; dropdown
 // cycling uses the native arrow repeats. A key acts at most once per frame.
 Key_Presses :: struct {
-	space, enter, escape, r: bool,
-	zoom_in, zoom_out, fit:  bool,
-	focus_lost:              bool,
-	dropdown:                Dropdown_Input,
+	space, escape, export_image, fullscreen: bool,
+	zoom_in, zoom_out, fit:                  bool,
+	restart:                                 Restart,
+	focus_lost:                              bool,
+	dropdown:                                Dropdown_Input,
 }
 
-key_callback :: proc "c" (window: glfw.WindowHandle, key, scancode, action, mods: i32) {
+key_callback :: proc "c" (window: glfw.WindowHandle, key, scancode, action, modifiers: i32) {
 	if action != glfw.PRESS && action != glfw.REPEAT do return
 
 	presses := (^Key_Presses)(glfw.GetWindowUserPointer(window))
 	if key == glfw.KEY_UP || key == glfw.KEY_DOWN {
 		arrow := &presses.dropdown.up if key == glfw.KEY_UP else &presses.dropdown.down
-		dropdown_arrow_event(arrow, action, mods)
+		dropdown_arrow_event(arrow, action, modifiers)
 		return
 	}
 	if action != glfw.PRESS do return
 
-	navigation_mods_allowed := mods & (glfw.MOD_CONTROL | glfw.MOD_ALT | glfw.MOD_SUPER) == 0
+	mods := modifiers & (glfw.MOD_SHIFT | glfw.MOD_CONTROL | glfw.MOD_ALT | glfw.MOD_SUPER)
 	switch key {
 	case glfw.KEY_SPACE:
-		presses.space = true
-	case glfw.KEY_ENTER, glfw.KEY_KP_ENTER:
-		presses.enter = true
+		if mods == 0 do presses.space = true
 	case glfw.KEY_ESCAPE:
-		presses.escape = true
+		if mods == 0 do presses.escape = true
 	case glfw.KEY_R:
-		presses.r = true
+		if mods == glfw.MOD_SHIFT do presses.restart = .New_Seed
+		if mods == 0 && presses.restart == .None do presses.restart = .Same_Seed
+	case glfw.KEY_S:
+		if mods == glfw.MOD_CONTROL do presses.export_image = true
+	case glfw.KEY_F11:
+		if mods == 0 do presses.fullscreen = true
 	case glfw.KEY_EQUAL, glfw.KEY_KP_ADD:
-		if navigation_mods_allowed do presses.zoom_in = true
+		if mods == 0 || mods == glfw.MOD_SHIFT do presses.zoom_in = true
 	case glfw.KEY_MINUS, glfw.KEY_KP_SUBTRACT:
-		if navigation_mods_allowed do presses.zoom_out = true
+		if mods == 0 || mods == glfw.MOD_SHIFT do presses.zoom_out = true
 	case glfw.KEY_PERIOD:
-		if navigation_mods_allowed && mods & glfw.MOD_SHIFT == 0 do presses.fit = true
+		if mods == 0 do presses.fit = true
 	}
 }
 
@@ -99,18 +104,6 @@ Runtime_Statistics :: struct {
 }
 
 STATISTICS_INTERVAL_SECONDS :: 0.5
-
-// Request enough room between the sidebars for the controls and for the
-// fitted grid, up to the available width of the primary monitor.
-window_width_for_grid :: proc(dims: [2]int, content_height: f64) -> i32 {
-	central_width := max(MIN_CENTRAL_WIDTH, math.round(content_height * f64(dims.x) / f64(dims.y)))
-	width := min(2 * SIDEBAR_WIDTH + central_width, MAX_WINDOW_WIDTH)
-	if monitor := glfw.GetPrimaryMonitor(); monitor != nil {
-		_, _, work_width, _ := glfw.GetMonitorWorkarea(monitor)
-		if work_width > 0 do width = min(width, f64(work_width))
-	}
-	return i32(width)
-}
 
 main :: proc() {
 	if !run() do os.exit(1)
@@ -153,6 +146,8 @@ run :: proc() -> bool {
 	phase := Phase.Configuring
 	previous_phase := phase
 	navigation: Viewport_Navigation
+	windowed: Windowed_Geometry
+	previous_geometry: [4]i32
 
 	// The simulation, if any, was created from sim_settings. It is zero, with
 	// an error to report, when creation failed. The zero settings never match
@@ -172,33 +167,42 @@ run :: proc() -> bool {
 	defer integration_schedule_destroy(&schedule)
 	previous_tick := time.tick_now()
 
-	// The numerical rates count the steps whose completion a frame observed,
-	// at most one frame after it occurred, and the real time between frames.
+	// FPS measures application frames. The numerical rates measure only
+	// completed work within an uninterrupted run of the current simulation.
 	statistics: Runtime_Statistics
-	interval_start := previous_tick
+	fps_interval_start := previous_tick
 	interval_frames := 0
+	rate_interval_start := previous_tick
 	interval_completed_steps := 0
 
 	for !glfw.WindowShouldClose(window) {
 		free_all(context.temp_allocator)
 		glfw.PollEvents()
 
+		window_width, window_height := glfw.GetWindowSize(window)
+		framebuffer_width, framebuffer_height := glfw.GetFramebufferSize(window)
 		focus_lost := key_presses.focus_lost
+		window_focused := !focus_lost && glfw.GetWindowAttrib(window, glfw.FOCUSED) != 0
 		escape := key_presses.escape
 		if dropdown_cancel_before_frame(escape, focus_lost) do key_presses.escape = false
 		if navigation.gesture != .None && (escape || focus_lost) {
 			cancel_viewport_gesture(&navigation)
 			key_presses.escape = false
 		}
+		geometry := [4]i32{window_width, window_height, framebuffer_width, framebuffer_height}
+		if geometry != previous_geometry {
+			// Keep any pan already applied and release the drag's old geometry.
+			navigation.gesture = .None
+			previous_geometry = geometry
+		}
 
-		// Use ImGui's capture state before NewFrame updates it. A widget can
-		// become active after the capture flag is computed. Keys are also ignored
-		// while a dropdown or the export dialog is open, so that an Escape meant
-		// to close it cannot discard the simulation. Without keyboard navigation,
-		// ImGui closes dropdowns only by clicking.
+		// Honor the GUI state in which events arrived. Give a simultaneous
+		// mouse press priority, including one ImGui delivers in a later frame.
 		keys := Key_Presses{}
-		if !gui_captures_keyboard() && export_dialog.stage == .Closed do keys = key_presses
 		dropdown_input := key_presses.dropdown
+		if window_focused && !dropdown_input.clicked && !gui_captures_keyboard() && export_dialog.stage == .Closed {
+			keys = key_presses
+		}
 		key_presses = {}
 		if (dropdown_input.up != .None || dropdown_input.down != .None) &&
 		   glfw.GetKey(window, glfw.KEY_UP) == glfw.PRESS &&
@@ -206,24 +210,8 @@ run :: proc() -> bool {
 			dropdown_input.up, dropdown_input.down = .None, .None
 		}
 
-		// Space starts, pauses and resumes. Enter only starts, and only
-		// Escape discards an evolved simulation. The preview exists only if
-		// the settings are valid.
-		switch phase {
-		case .Configuring:
-			if (keys.space || keys.enter) && sim_created do phase = .Running
-			if keys.r do settings.seed = rand.uint64()
-		case .Running:
-			if keys.space do phase = .Paused
-			if keys.escape do phase = .Configuring
-		case .Paused:
-			if keys.space do phase = .Running
-			if keys.escape do phase = .Configuring
-		}
-
 		// A minimized window has nothing to show. Sleep until the next event
-		// and pause the simulation rather than spinning.
-		framebuffer_width, framebuffer_height := glfw.GetFramebufferSize(window)
+		// and suspend integration rather than spinning.
 		minimized := glfw.GetWindowAttrib(window, glfw.ICONIFIED) != 0
 		if minimized || framebuffer_width == 0 || framebuffer_height == 0 {
 			dropdown_clear_focus()
@@ -247,20 +235,32 @@ run :: proc() -> bool {
 		}
 
 		gui_begin_frame()
-		window_focused := !focus_lost && glfw.GetWindowAttrib(window, glfw.FOCUSED) != 0
 		dropdown_begin_frame(dropdown_input, window_focused)
 		layout := gui_layout({framebuffer_width, framebuffer_height})
-		statistics.simulated_time = f64(sim_steps) * f64(dt)
-		displayed_statistics := statistics
+		phase_before_gui := phase
+		restart := Restart.None
 		if layout.footer_y > 0 {
-			gui_simulation_sidebar(&gui, layout, &preset, &settings, &phase, simulation_error)
+			gui_simulation_sidebar(&gui, layout, &preset, &settings, &phase, &restart, simulation_error)
 		}
-		// Exporting pauses a running simulation, which then stays paused.
-		if gui_export_footer(layout, sim_created) {
-			if phase == .Running do phase = .Paused
-			export_dialog_open(&export_dialog)
-		}
+		open_export := gui_export_footer(layout, sim_created)
+		if gui_captures_keyboard() do keys = {}
 
+		// An explicit GUI action wins. For simultaneous shortcuts, returning
+		// to configuration, restarting, and playback take priority over export.
+		if phase == phase_before_gui && restart == .None && !open_export && navigation.gesture == .None {
+			if keys.escape {
+				phase = .Configuring
+			} else if keys.restart != .None {
+				restart = keys.restart
+			} else if keys.space && sim_created {
+				phase = .Paused if phase == .Running else .Running
+			} else {
+				open_export = keys.export_image
+			}
+		}
+		if restart == .New_Seed do settings.seed = rand.uint64()
+
+		fullscreen := glfw.GetWindowMonitor(window) != nil
 		previous_dims := sim_settings.dims
 		grid := [2]f64{f64(settings.dims.x), f64(settings.dims.y)}
 		requested_width: i32
@@ -270,7 +270,9 @@ run :: proc() -> bool {
 			if rds.valid_grid_dimensions(settings.dims) &&
 			   (!rds.valid_grid_dimensions(previous_dims) ||
 					   grid.x / grid.y != f64(previous_dims.x) / f64(previous_dims.y)) {
-				requested_width = window_width_for_grid(settings.dims, f64(layout.central_content_height))
+				height := f32(windowed.size.y) if fullscreen else layout.sidebar_height
+				content_height := max(0, height - layout.bar_height)
+				requested_width = window_width_for_grid(settings.dims, f64(content_height))
 			}
 		}
 
@@ -279,12 +281,14 @@ run :: proc() -> bool {
 		// coalescing a frame's edits, and regenerate the initial state on
 		// returning to configuration. An edit committed by clicking Start thus
 		// applies before the simulation runs.
-		if settings != sim_settings || (phase == .Configuring && sim_steps > 0) {
+		recreated := restart != .None || settings != sim_settings || (phase == .Configuring && sim_steps > 0)
+		if recreated {
 			visualization.invalidate(&visual)
 			rds_gpu.sim_destroy(&sim)
 			sim, sim_created = rds_gpu.sim_create(settings)
 			sim_settings = settings
 			sim_steps = 0
+			schedule.step_seconds = 0
 			simulation_error = nil
 			if sim_created {
 				// Forward Euler with the nine-point stencil is stable for diffusion alone
@@ -296,21 +300,30 @@ run :: proc() -> bool {
 				// diffusion. It was tested on the presets and guarantees neither nonlinear
 				// stability nor accuracy.
 				dt = 1 / (1 + max(sim.D_A, sim.D_B))
-				schedule.step_seconds = 0 // A new grid has a new cost.
 			} else {
 				simulation_error = explain_simulation_failure(settings)
 			}
 		}
 		// Clicking Start can commit an invalid edit in the same frame.
 		if !sim_created do phase = .Configuring
+		// Open on the state selected by this frame's edits. Exporting pauses
+		// a running simulation, which then stays paused.
+		if open_export && sim_created && export_dialog.stage == .Closed {
+			if phase == .Running do phase = .Paused
+			export_dialog_open(&export_dialog)
+			keys.fullscreen = false
+		}
 
+		// All submitted steps shown here have completed. The next batch may
+		// still be in flight when the top bar is drawn.
+		statistics.simulated_time = f64(sim_steps) * f64(dt)
 		// Real time is credited only between frames that both run the
 		// simulation, so time spent configuring, paused or creating the
-		// simulation is never owed. Starting or resuming sets the origin here.
+		// simulation is never owed. Start, resume and restart set the origin here.
 		now := time.tick_now()
 		frame_seconds := time.duration_seconds(time.tick_diff(previous_tick, now))
 		previous_tick = now
-		started := phase == .Running && previous_phase != .Running
+		started := phase == .Running && (previous_phase != .Running || recreated)
 		if phase == .Running && !started {
 			steps := integration_batch_submit(&schedule, &sim, dt, frame_seconds)
 			sim_steps += steps
@@ -320,28 +333,27 @@ run :: proc() -> bool {
 		}
 		previous_phase = phase
 
-		// A frame ends an interval at the time it measured above. Starting or
-		// resuming begins a new interval, so that intervals ending while
-		// running were spent running.
 		interval_frames += 1
-		if phase == .Running do interval_completed_steps += completed_steps
-		if phase != .Running do statistics.rates_measured = false
-		if started {
-			interval_start = now
+		if seconds := time.duration_seconds(time.tick_diff(fps_interval_start, now));
+		   seconds >= STATISTICS_INTERVAL_SECONDS {
+			statistics.frames_per_second = f64(interval_frames) / seconds
+			fps_interval_start = now
 			interval_frames = 0
-			interval_completed_steps = 0
 		}
-		if interval_seconds := time.duration_seconds(time.tick_diff(interval_start, now));
-		   interval_seconds >= STATISTICS_INTERVAL_SECONDS {
-			statistics.frames_per_second = f64(interval_frames) / interval_seconds
-			if phase == .Running {
-				statistics.rates_measured = true
-				statistics.mcups = f64(interval_completed_steps) * f64(sim.N_logical) / interval_seconds / 1e6
-				statistics.simulated_time_per_second = f64(interval_completed_steps) * f64(dt) / interval_seconds
-			}
-			interval_start = now
-			interval_frames = 0
+		if phase != .Running || started {
+			statistics.rates_measured = false
+			rate_interval_start = now
 			interval_completed_steps = 0
+		} else {
+			interval_completed_steps += completed_steps
+			if seconds := time.duration_seconds(time.tick_diff(rate_interval_start, now));
+			   seconds >= STATISTICS_INTERVAL_SECONDS {
+				statistics.rates_measured = true
+				statistics.mcups = f64(interval_completed_steps) * f64(sim.N_logical) / seconds / 1e6
+				statistics.simulated_time_per_second = f64(interval_completed_steps) * f64(dt) / seconds
+				rate_interval_start = now
+				interval_completed_steps = 0
+			}
 		}
 
 		viewport: Simulation_Viewport
@@ -350,7 +362,7 @@ run :: proc() -> bool {
 		}
 		accept_navigation := !escape && window_focused && export_dialog.stage == .Closed
 		gui_navigate_viewport(&navigation, viewport, grid, accept_navigation, keys)
-		gui_top_bar(layout, &navigation.camera, grid, displayed_statistics, gui.bold_font)
+		gui_top_bar(layout, &navigation.camera, grid, statistics, gui.bold_font)
 
 		visualization_error := visualization.update(
 			&visual,
@@ -404,9 +416,26 @@ run :: proc() -> bool {
 		dropdown_end_frame(escape)
 		glfw.SwapBuffers(window)
 		// Keep this frame's GUI and GL geometry on the same window size.
-		if requested_width > 0 {
-			width, height := glfw.GetWindowSize(window)
-			if width != requested_width do glfw.SetWindowSize(window, requested_width, height)
+		if fullscreen {
+			if requested_width > 0 {
+				windowed.grid_width = requested_width if requested_width != windowed.size.x else 0
+			}
+		} else {
+			// Sway can configure the pre-fullscreen size after GLFW requests
+			// the updated size on exit. Apply the grid's width once in response.
+			if requested_width == 0 &&
+			   windowed.grid_width > 0 &&
+			   window_width == windowed.size.x &&
+			   window_height == windowed.size.y {
+				requested_width = windowed.grid_width
+			}
+			if requested_width > 0 {
+				windowed.grid_width = 0
+				if window_width != requested_width do glfw.SetWindowSize(window, requested_width, window_height)
+			}
+		}
+		if keys.fullscreen && toggle_fullscreen(window, &windowed) {
+			navigation.gesture = .None
 		}
 	}
 

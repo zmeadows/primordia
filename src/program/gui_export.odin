@@ -224,7 +224,7 @@ gui_export_footer :: proc(layout: Gui_Layout, simulation_available: bool) -> (op
 	imgui.EndDisabled()
 	if imgui.IsItemHovered(hovered) {
 		if simulation_available {
-			imgui.SetTooltip("Save the visualization as a high-resolution PNG.")
+			imgui.SetTooltip("Open image export (Ctrl+S).")
 		} else {
 			imgui.SetTooltip("Export needs a valid simulation. Correct the settings above.")
 		}
