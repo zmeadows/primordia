@@ -85,8 +85,12 @@ ffmpeg_start :: proc(
 	if executable == nil do return "Video export needs the optional ffmpeg executable in PATH."
 
 	// Explicit packed to planar conversion at source precision, then
-	// full-range sRGB to limited BT.709 SDR. '+' forbids pixel format
+	// full-range RGB to limited BT.709 YCbCr. '+' forbids pixel format
 	// substitution and implicit conversions. Keep raw frame timestamps.
+	// Keep and signal the sRGB transfer instead of converting it. Players
+	// and editors commonly show SDR code values as they are. Converting
+	// to BT.709 (BT.1886 in zimg) made shadows up to 12 levels lighter
+	// than the PNG in mpv and Kdenlive.
 	#assert(ODIN_ENDIAN == .Little)
 	raw, planar, yuv := "rgb24", "gbrp", "yuv420p"
 	codec, tag, crf, b_frames := "libx264", "avc1", "16", "3"
@@ -98,7 +102,7 @@ ffmpeg_start :: proc(
 		if frames < 3 do b_frames = "0"
 	}
 	filter := fmt.ctprintf(
-		"scale=iw:ih,format=%s,zscale=pin=709:tin=iec61966-2-1:min=gbr:rin=full:p=709:t=709:m=709:r=limited:chromal=left:dither=ordered,format=%s,setsar=1",
+		"scale=iw:ih,format=%s,zscale=pin=709:tin=iec61966-2-1:min=gbr:rin=full:p=709:t=iec61966-2-1:m=709:r=limited:chromal=left:dither=ordered,format=%s,setsar=1",
 		planar,
 		yuv,
 	)
@@ -142,7 +146,7 @@ ffmpeg_start :: proc(
 		"-colorspace",
 		"bt709",
 		"-color_trc",
-		"bt709",
+		"iec61966-2-1",
 		"-color_primaries",
 		"bt709",
 		"-fps_mode",

@@ -266,7 +266,7 @@ gui_video_configuration :: proc(
 	if support != nil && dialog.check.checked do error_text(support)
 
 	section("File")
-	row_label("Format", "Square pixels, constant frame rate and BT.709 color. No audio.")
+	row_label("Format", "Square pixels, constant frame rate, sRGB color in BT.709 YCbCr. No audio.")
 	imgui.TextUnformatted("MP4")
 	file_issue, exists, create := gui_export_file(&dialog.file, ".mp4")
 	imgui.EndChild()
