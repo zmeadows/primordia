@@ -102,7 +102,9 @@ ffmpeg_start :: proc(
 		planar,
 		yuv,
 	)
-	args := [?]cstring {
+	args := make([dynamic]cstring, context.temp_allocator)
+	append(
+		&args,
 		"ffmpeg",
 		"-nostdin",
 		"-hide_banner",
@@ -145,13 +147,11 @@ ffmpeg_start :: proc(
 		"bt709",
 		"-fps_mode",
 		"passthrough",
-		"-f",
-		"mp4",
-		"-fd",
-		"1",
-		"fd:",
-		nil,
-	}
+	)
+	// x265 logs its banner and statistics regardless of -v, ahead of the
+	// cause of a failure in the retained diagnostics. Keep its warnings.
+	if profile == .HEVC do append(&args, "-x265-params", "log-level=warning")
+	append(&args, "-f", "mp4", "-fd", "1", "fd:", nil)
 	env := posix.environ
 
 	// just run pins the application. Restore the launcher's allowed mask
@@ -191,7 +191,7 @@ ffmpeg_start :: proc(
 				if linux.setpriority(.PROCESS, 0, 0) != nil do linux.exit_group(125)
 			}
 		}
-		linux.execve(executable, raw_data(&args), env)
+		linux.execve(executable, raw_data(args), env)
 		linux.exit_group(127)
 	}
 	enc.pid, enc.socket = pid, pair[0]
