@@ -1,6 +1,6 @@
 # Primordia — Video export
 
-Status: initial implementation plan; Phase 1 not started.
+Phase 1 is implemented locally and awaits independent review. Phase 2 remains unauthorized.
 
 ## 1. Objective and workflow
 
@@ -251,9 +251,30 @@ Update this section concisely in place at each phase boundary. Include baseline/
 
 | Phase | Implementation status | Independent review |
 | --- | --- | --- |
-| 1 — Shared foundations | Not started | Pending |
+| 1 — Shared foundations | Implemented in `0d9a986` | Pending |
 | 2 — Complete video export | Not started | Pending |
 | 3 — Qualification and closeout | Not started | Pending |
+
+### Phase 1 implementation and evidence — 2026-12-12
+
+Local `main` started at `804fa17f1d5ef4014fe9f58281030945d4af575c` with only this plan untracked. Commit `cd74055` tracked it. Implementation `0d9a98626058565fdf5bdf91d6794b9794faffd1` left a clean tree before this record. No push, new dependency, permanent tests, benchmark changes or material change to the agreed design. File publication stays PNG-specific until Phase 2.
+
+**Design decisions**
+
+- `Simulation_Instance` owns applied settings, GPU state, nominal FP32 dt, timer, schedule and completed clock. Submission leaves time and steps unchanged until query completion. Interactive time remains completed steps × dt. Cloning requires a completed source and copies the clock and current concentrations, with fresh scheduling resources and no wall-time debt. GPU creation and cloning share allocation. A direct RG32F copy avoids regeneration and host staging. As in benchmark restoration, use all barriers after shader stores because no individual bit explicitly names `CopyImageSubData`. Verify on other drivers. Scratch and adaptive caches start fresh.
+- `advance_toward_time` submits at most one measured-cost batch. Complete and repeat with the same absolute target until reached. Nominal steps are counted from the last logical endpoint to avoid summation drift. Snap a multiple within dt × 2⁻²⁴, otherwise round the final interval once to FP32. An isolated short interval still needs a normal step. Reject backward, nonfinite, subnormal or unresolvable advances. Requiring target × FP64 epsilon ≤ tolerance limits advancing targets to 2²⁸ nominal timesteps from zero. Phase 2 should surface this limit in validation. Logical time reaches the requested FP64 target on completion. Realized durations can differ, FP32 concentrations can stall and changing frame targets changes the Euler partition.
+- `Export_Target` owns color storage and FBO and borrows one engine exclusively. PNG reuses the paused viewport engine to avoid duplicate field storage, releasing the field before encoding. Supply a dedicated engine when interleaving viewport work. Each render invalidates the field, retaining allocations and shader programs. Draw bindings follow ordinary visualization conventions. Framebuffer, viewport, pixel pack buffer, row layout and byte order are restored.
+- Shared options and controls cover region, resolution and explicit sampling. Grid Scale rounds each visible extent independently and rejects out-of-range results before conversion. Presets use the shorter axis, including conventional 854 × 480 and its transpose. PNG retains 4K, 2 × 2 and 16-bit defaults.
+
+**Validation**
+
+Odin dev-2026-12-nightly `709b1cf`, RX 6900 XT, OpenGL 4.6, Mesa 25.0.7-2+deb13u1 radeonsi. `just fmt`, `just check`, `just build`, `just build-debug`, `just test rds_cpu` (9/9), `just test rds_gpu` (7/7) and `git diff --check` passed. Temporary hidden-context programs and instrumented source copies were removed.
+
+- Baseline and implementation matched on 14 synthetic frame durations with controlled step costs, stalls and fractional carry. Identical step counts, carry, times and final FP32 fields after 214 steps on seeded 109 × 73 Alpha, t = 125.9526914358139. Clones matched bulk state, parameters and storage bytes with distinct resources across Euler, fixed and adaptive allocations. Independent evolution and destruction preserved the source. Regeneration with the applied seed reproduced the initial field.
+- Eight successive targets included nominal multiples, ±1e−12 near boundaries, a 1e−10 interval and 101 steps in 34 batches capped at three. Completed endpoints and separate Euler replay matched. Summing step arguments using the final dt uniform per batch gave 65.306917430692522 versus logical 65.306917427027031, worst interval difference 1.49e−8. Another 80 targets matched in step count and final state with caps of one and sixteen. Zero-distance completed immediately. Backward, nonfinite, subnormal and extreme inputs failed without submission.
+- Compared 12 decoded 223 × 149 PNGs with contours, full and fractional current views, RGB8/RGB16 and 1×/2×/4× per axis. Initial cold comparisons differed by up to one channel level. Repeating the unchanged baseline also varied by up to two 16-bit levels. After six passes all 12 matched exactly in debug and release comparisons, excluding timestamp metadata. Warm native-endian RGB16 readback matched decoded top-down pixels. Cold variation remains unexplained.
+- Repeated renders kept field, color and FBO names stable across simulation changes and texture reuse. Checked nondefault pack state, draw framebuffer and viewport. Injected texture storage, query creation and readback errors exercised partial cleanup, state restoration and retry. Checked odd Custom sizes, fractional and extreme scales, all tiers, portrait, ultrawide, unfamiliar ratios and sampled limits (16,384 texture axis).
+- Scripted hidden ImGui run with synthetic 20 ms ticks exercised a feed edit, Start, measured rates, pause/resume, R/Shift+R, zoom, Ctrl+S, blocked modal shortcuts, dropdown cycling, Escape, multiplier rejection and both Custom axes. With an empty executable search path, Current View at 1.2× zoom and 0.625 scale saved 133 × 133 RGB16 with matching seed and 93 completed steps. Clicking Export Image to commit an edit in configuration saved a 2160² preview with f = 0.039 at step zero. No visible desktop, real presentation timing, other drivers, physical VRAM exhaustion or video behavior qualified.
 
 ### Open decisions / limitations at initialization
 
