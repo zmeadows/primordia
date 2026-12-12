@@ -37,11 +37,11 @@ Restart :: enum {
 // Input received since the last frame. Shortcuts ignore repeats; dropdown
 // cycling uses the native arrow repeats. A key acts at most once per frame.
 Key_Presses :: struct {
-	space, escape, export_image, fullscreen: bool,
-	zoom_in, zoom_out, fit:                  bool,
-	restart:                                 Restart,
-	focus_lost:                              bool,
-	dropdown:                                Dropdown_Input,
+	space, escape, backspace, export_image, fullscreen: bool,
+	zoom_in, zoom_out, fit:                             bool,
+	restart:                                            Restart,
+	focus_lost:                                         bool,
+	dropdown:                                           Dropdown_Input,
 }
 
 key_callback :: proc "c" (window: glfw.WindowHandle, key, scancode, action, modifiers: i32) {
@@ -61,6 +61,8 @@ key_callback :: proc "c" (window: glfw.WindowHandle, key, scancode, action, modi
 		if mods == 0 do presses.space = true
 	case glfw.KEY_ESCAPE:
 		if mods == 0 do presses.escape = true
+	case glfw.KEY_BACKSPACE:
+		if mods == 0 do presses.backspace = true
 	case glfw.KEY_R:
 		if mods == glfw.MOD_SHIFT do presses.restart = .New_Seed
 		if mods == 0 && presses.restart == .None do presses.restart = .Same_Seed
@@ -247,7 +249,7 @@ run :: proc() -> bool {
 		// An explicit GUI action wins. For simultaneous shortcuts, returning
 		// to configuration, restarting, and playback take priority over export.
 		if phase == phase_before_gui && restart == .None && !open_image && !open_video && navigation.gesture == .None {
-			if keys.escape {
+			if keys.backspace {
 				phase = .Configuring
 			} else if keys.restart != .None {
 				restart = keys.restart

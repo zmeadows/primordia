@@ -263,11 +263,11 @@ gui_simulation_sidebar :: proc(
 	case .Running:
 		if imgui.Button("Pause", {FILL, button_height}) do phase^ = .Paused
 		if imgui.Button("Return to Configuration", {FILL, 0}) do phase^ = .Configuring
-		imgui.TextDisabled("Space pauses, Esc returns.")
+		imgui.TextDisabled("Space pauses, Backspace returns.")
 	case .Paused:
 		if imgui.Button("Resume", {FILL, button_height}) do phase^ = .Running
 		if imgui.Button("Return to Configuration", {FILL, 0}) do phase^ = .Configuring
-		imgui.TextDisabled("Space resumes, Esc returns.")
+		imgui.TextDisabled("Space resumes, Backspace returns.")
 	}
 	imgui.TextDisabled("R restarts with the same seed.\nShift+R restarts with a new seed.")
 }
