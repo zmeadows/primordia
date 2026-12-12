@@ -37,6 +37,24 @@ Initial_Condition :: struct {
 	init: rds.InitCond_Apply_Fn,
 }
 
+Simulation_Field :: enum {
+	None,
+	F,
+	K,
+	R,
+	S,
+	Seed,
+	Width,
+	Height,
+}
+
+// A rejected edit's field and reason, until the next edit of a numeric field or
+// a preset load. A rejected edit leaves the settings unchanged.
+Simulation_Feedback :: struct {
+	field:   Simulation_Field,
+	problem: cstring,
+}
+
 initial_conditions :: proc() -> [9]Initial_Condition {
 	return {
 		{"Pearson Square", rds.apply_pearson_square},
@@ -151,12 +169,14 @@ gui_simulation_sidebar :: proc(
 	if _, picked := choice_combo("##preset", preset, PATTERN_PRESET_NAMES, {}); picked {
 		settings^ = rds.pattern_preset_settings(preset^)
 		preset_loaded = true
+		gui.simulation_feedback = {}
 	}
 	modified := settings^ != rds.pattern_preset_settings(preset^)
 	imgui.BeginDisabled(!modified)
 	if imgui.Button("Restore Preset") {
 		settings^ = rds.pattern_preset_settings(preset^)
 		preset_loaded = true
+		gui.simulation_feedback = {}
 	}
 	imgui.EndDisabled()
 	if modified {
@@ -168,18 +188,18 @@ gui_simulation_sidebar :: proc(
 	if primary_section("Reaction", gui.bold_font) {
 		imgui.BeginDisabled(configuration_disabled)
 		symbol_label("f", "Feed rate")
-		input_decimal("##f", &settings.fk.f, 0.0001, 0.00001)
+		input_decimal("##f", .F, &settings.fk.f, 0.0001, 0.00001, &gui.simulation_feedback)
 		symbol_label("k", "Kill rate")
-		input_decimal("##k", &settings.fk.k, 0.0001, 0.00001)
+		input_decimal("##k", .K, &settings.fk.k, 0.0001, 0.00001, &gui.simulation_feedback)
 		imgui.EndDisabled()
 	}
 
 	if primary_section("Diffusion", gui.bold_font) {
 		imgui.BeginDisabled(configuration_disabled)
 		symbol_label("r", "Diffusion ratio D_A / D_B")
-		input_decimal("##r", &settings.diffusion.r, 0.1, 0.01)
+		input_decimal("##r", .R, &settings.diffusion.r, 0.1, 0.01, &gui.simulation_feedback)
 		symbol_label("s", "Diffusion scale, with D_A = s²")
-		input_decimal("##s", &settings.diffusion.s, 0.1, 0.01)
+		input_decimal("##s", .S, &settings.diffusion.s, 0.1, 0.01, &gui.simulation_feedback)
 		imgui.Checkbox("Auto-scale with resolution", &gui.auto_scale_diffusion)
 		imgui.SetItemTooltip(
 			"Adjust s when changing grid dimensions to preserve physical domain area.\nDisable to change domain size instead.",
@@ -189,7 +209,7 @@ gui_simulation_sidebar :: proc(
 
 	if primary_section("Grid", gui.bold_font) {
 		imgui.BeginDisabled(configuration_disabled)
-		gui_grid(&settings.dims)
+		gui_grid(&settings.dims, &gui.simulation_feedback)
 		imgui.EndDisabled()
 	}
 
@@ -239,11 +259,21 @@ gui_simulation_sidebar :: proc(
 		imgui.SameLine()
 		randomize_width := imgui.CalcTextSize("Randomize").x + 2 * style.FramePadding.x
 		imgui.SetNextItemWidth(imgui.GetContentRegionAvail().x - randomize_width - style.ItemSpacing.x)
-		imgui.InputScalar("##seed", .U64, &settings.seed)
+		applied, seed, problem := whole_number_field(
+			"##seed",
+			settings.seed,
+			max(u64),
+			"Seeds are limited to 18446744073709551615.",
+		)
+		if applied {
+			gui.simulation_feedback = {.Seed, problem}
+			if problem == nil do settings.seed = seed
+		}
 		imgui.EndDisabled()
 		imgui.SameLine()
 		if imgui.Button("Randomize") do restart^ = .New_Seed
 		imgui.SetItemTooltip("Restart with a new random seed (Shift+R).")
+		show_simulation_feedback(gui.simulation_feedback, .Seed)
 	}
 
 	imgui.Spacing()
@@ -272,35 +302,45 @@ gui_simulation_sidebar :: proc(
 	imgui.TextDisabled("R restarts with the same seed.\nShift+R restarts with a new seed.")
 }
 
-// An FP64 field showing the shortest decimal that parses back to its value.
-// ImGui parses the displayed text again when a field loses focus, so a shorter
-// display format would round the value merely by clicking the field. The step
-// buttons add in decimal through add_decimal, by the fine step while Shift is
-// held. Values are neither clamped nor validated here.
-//
-// ImGui silently keeps the value when it cannot parse the text, so a step
-// pressed by the click that ends such an edit is not applied, rather than
-// stepping from a value the edit appeared to replace. Text that parses to the
-// current value is indistinguishable and also blocks that step. InputScalar
-// marks its item edited only when the value changes, so whether the text
-// changed comes from ImGui's internal item status.
-input_decimal :: proc(label: cstring, value: ^f64, step, fine_step: f64) {
-	_, value_digits, _ := shortest_decimal(value^)
-	format := fmt.ctprintf("%%.%dg", value_digits)
-
-	before := value^
+// An FP64 field whose text and steps propose a value the same way, through
+// numeric_field and add_decimal, stepping by the fine step while Shift is held.
+// A rejected proposal is reported under the field and leaves the value
+// unchanged. Values are otherwise neither clamped nor validated here; the model
+// validates them when the simulation is created.
+input_decimal :: proc(
+	label: cstring,
+	field: Simulation_Field,
+	value: ^f64,
+	step, fine_step: f64,
+	feedback: ^Simulation_Feedback,
+) {
 	imgui.SetNextItemWidth(step_field_width())
-	imgui.InputScalar(label, .Double, value, format = format, flags = {.CharsScientific})
-	text_applied := .EditedInternal in imgui.GetCurrentContext().LastItemData.StatusFlags
-	rejected := text_applied && value^ == before
+	applied, result, problem := numeric_field(label, value^, single = false)
+	if applied {
+		feedback^ = {field, problem}
+		if problem == nil do value^ = result
+	}
 
 	description := fmt.ctprintf(
 		"Step by %s, or by %s with Shift.",
 		format_number(step, single = false),
 		format_number(fine_step, single = false),
 	)
-	direction, fine := step_buttons(description, rejected)
-	if direction != 0 do value^ = add_decimal(value^, f64(direction) * (fine_step if fine else step))
+	direction, fine := step_buttons(description, applied && problem != nil)
+	if direction != 0 {
+		result, problem = number_in_range(
+			add_decimal(value^, f64(direction) * (fine_step if fine else step)),
+			single = false,
+		)
+		feedback^ = {field, problem}
+		if problem == nil do value^ = result
+	}
+	show_simulation_feedback(feedback^, field)
+}
+
+show_simulation_feedback :: proc(feedback: Simulation_Feedback, field: Simulation_Field) {
+	if feedback.problem == nil || feedback.field != field do return
+	error_text(fmt.ctprintf("Not applied. %s", feedback.problem))
 }
 
 // value + step, rounded to the decimal places of value or step, so that

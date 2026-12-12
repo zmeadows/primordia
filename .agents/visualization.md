@@ -56,10 +56,16 @@
   two stages first appear together on the next frame. The sidebar reports
   errors and effective sampling from the completed update. Equilibrium
   rates come from the live simulation.
-- Numeric fields use `InputText` with `LiveEditOnInputText` off, which applies
-  text only on Enter or loss of focus. `InputScalar` was unsuitable: its
-  `sscanf` parse silently takes a numeric prefix (`1.2.3` as 1.2, `1e` as 1)
-  and silently discards unparsable text. Noto Sans lacks ∂, ∇, − and ≤.
+- Every numeric text field in the application, including the simulation
+  sidebar, seed, grid and export dialogs, uses `InputText` with
+  `LiveEditOnInputText` off, which applies text only on Enter or loss of
+  focus, through `numeric_field` or `whole_number_field`. `InputScalar` was
+  unsuitable: its `sscanf` parse silently takes a numeric prefix (`1.2.3` as
+  1.2, `1e` as 1, `0x10` as 10), reads `1,5` as 1.5 through
+  `LocalizeDecimalPoint`, wraps `-1` to 2^64-1 and saturates overflow for
+  U64, and silently discards unparsable text. Its 64-byte buffer also
+  truncated a long pasted number into another number. `strconv.parse_int`
+  accepts signs and `_` separators (`1_024`). Noto Sans lacks ∂, ∇, − and ≤.
 - ImGui character filters also change text silently, typed or pasted:
   `CharsScientific` and `CharsNoBlank` read `1e−3` (Unicode minus) as 1e3 and
   `1 2` as 12, and single-line fields drop pasted control characters other
@@ -73,9 +79,7 @@
   the button runs; one submitted later applies it afterwards from
   `DeactivatedItemData`, which holds one item. `ClearActiveID` on the button
   in that frame overwrote it and silently lost the later field's text, so a
-  press that ends a text edit ignores its hold instead. `InputScalar` marks
-  its item edited only when the value changes; `EditedInternal` still shows
-  that its text changed.
+  press that ends a text edit ignores its hold instead.
 - ImGui truncates an overflowing insertion before the UTF-8 character that
   straddles the buffer's end (`STB_TEXTEDIT_INSERTCHARS`), so a full buffer
   does not mark truncated text: a 126-byte number followed by a pasted `−`
@@ -134,8 +138,13 @@ Obtain approval before launching or terminating a compositor (see `AGENTS.md`).
   GUI. ImGui delays tooltips in real time, so wait about 150 uncapped frames.
 - `imgui_glfw.KeyCallback` delivers synthetic keys to both ImGui and the
   application's chained callback. `AddInputCharactersUTF8` replaced width
-  and f text but failed to replace the 20-digit seed text in this harness.
-  The cause was unresolved.
+  and f text but failed to replace the 20-digit seed text in this harness
+  while the seed was an `InputScalar`; the cause was unresolved. The
+  `InputText` seed field replaced it in a headless harness.
+- Widgets can also be driven without any window: an ImGui context with the
+  default font and `RendererHasTextures` set runs `NewFrame` and `Render`
+  without a backend, and a temporary `@(test)` file in `src/program`, run
+  with `odin test src/program`, reaches the package's widget procedures.
 
 ## Interactive integration
 

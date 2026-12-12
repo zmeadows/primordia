@@ -2,7 +2,6 @@ package program
 
 import "core:fmt"
 import "core:math"
-import "core:strconv"
 
 import "primordia:rds"
 
@@ -53,7 +52,7 @@ grid_dimensions_for_target :: proc(ratio: [2]int, longest: int, portrait: bool) 
 	return dims.yx if portrait else dims, true
 }
 
-gui_grid :: proc(dims: ^[2]int) {
+gui_grid :: proc(dims: ^[2]int, feedback: ^Simulation_Feedback) {
 	style := imgui.GetStyle()
 	preview_width: f32 = 108
 	controls_width := imgui.GetContentRegionAvail().x - preview_width - style.ItemSpacing.x
@@ -71,26 +70,33 @@ gui_grid :: proc(dims: ^[2]int) {
 	imgui.SetCursorPosY(controls_origin.y + 2 * label_and_combo_height)
 	times_width := imgui.CalcTextSize("×").x
 	input_width := (controls_width - times_width - 2 * style.ItemSpacing.x) / 2
-	input_dimension :: proc(label, tooltip: cstring, value: ^int, width: f32) {
-		buffer: [64]u8
-		text := cstring(raw_data(buffer[:]))
-		fmt.bprintf(buffer[:len(buffer) - 1], "%d", value^)
-
+	// The model validates the dimensions; the fields accept any whole number
+	// that an int holds.
+	input_dimension :: proc(
+		label, tooltip: cstring,
+		field: Simulation_Field,
+		value: ^int,
+		width: f32,
+		feedback: ^Simulation_Feedback,
+	) {
 		imgui.SetNextItemWidth(width)
-		imgui.PushItemFlag({.LiveEditOnInputText}, false)
-		applied := imgui.InputText(label, text, len(buffer), {.AutoSelectAll})
-		imgui.PopItemFlag()
+		applied, result, problem := whole_number_field(
+			label,
+			u64(value^),
+			u64(max(int)),
+			"Each axis is limited to 9223372036854775807 cells.",
+		)
 		imgui.SetItemTooltip("%s", tooltip)
-		// A truncated UTF-8 paste can leave up to three unused bytes.
-		if applied && len(text) < len(buffer) - 4 {
-			if parsed, ok := strconv.parse_int(string(text), 10); ok do value^ = parsed
+		if applied {
+			feedback^ = {field, problem}
+			if problem == nil do value^ = int(result)
 		}
 	}
-	input_dimension("##width", "Width in cells", &dims.x, input_width)
+	input_dimension("##width", "Width in cells", .Width, &dims.x, input_width, feedback)
 	imgui.SameLine()
 	imgui.TextUnformatted("×")
 	imgui.SameLine()
-	input_dimension("##height", "Height in cells", &dims.y, input_width)
+	input_dimension("##height", "Height in cells", .Height, &dims.y, input_width, feedback)
 
 	imgui.SetCursorPos(controls_origin)
 	imgui.TextUnformatted("Aspect ratio")
@@ -236,4 +242,7 @@ gui_grid :: proc(dims: ^[2]int) {
 	imgui.PopTextWrapPos()
 	imgui.PopFont()
 	imgui.EndGroup()
+
+	show_simulation_feedback(feedback^, .Width)
+	show_simulation_feedback(feedback^, .Height)
 }

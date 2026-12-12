@@ -551,6 +551,45 @@ numeric_field :: proc(
 	return true, result, problem
 }
 
+// A field for a whole number from 0 to maximum, applied and truncation-checked
+// like numeric_field. Only decimal digits, optionally surrounded by spaces, are
+// accepted: no sign, separator or prefix. Returns true when text was applied,
+// with its value or the reason it was rejected, too_large for a number beyond
+// maximum. Reasons outlive the frame.
+whole_number_field :: proc(
+	label: cstring,
+	value, maximum: u64,
+	too_large: cstring,
+) -> (
+	applied: bool,
+	result: u64,
+	problem: cstring,
+) {
+	MAX_LENGTH :: 24
+	CAPACITY :: 32
+	#assert(CAPACITY - 1 - 3 > MAX_LENGTH)
+
+	buffer: [CAPACITY]u8
+	fmt.bprintf(buffer[:CAPACITY - 1], "%d", value)
+	text := cstring(raw_data(buffer[:]))
+
+	imgui.PushItemFlag({.LiveEditOnInputText}, false)
+	applied = imgui.InputText(label, text, CAPACITY, {.AutoSelectAll})
+	imgui.PopItemFlag()
+	if !applied do return false, 0, nil
+
+	digits := strings.trim(string(text), " ")
+	if len(text) > MAX_LENGTH || digits == "" || strings.trim_left(digits, "0123456789") != "" {
+		return true, 0, "Enter a whole number."
+	}
+	for c in transmute([]u8)digits {
+		digit := u64(c - '0')
+		if result > maximum / 10 || (result == maximum / 10 && digit > maximum % 10) do return true, 0, too_large
+		result = 10 * result + digit
+	}
+	return true, result, nil
+}
+
 // ImGui drops pasted control characters other than line breaks, which it
 // pastes into a single-line field as spaces, so that a pasted "1<Tab>2" would
 // read as 12 before any character filter or callback could see it. This

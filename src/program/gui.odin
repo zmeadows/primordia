@@ -73,6 +73,7 @@ Gui :: struct {
 	auto_scale_diffusion:  bool,
 	scale_reference_cells: int,
 	scale_reference_s:     f64,
+	simulation_feedback:   Simulation_Feedback,
 }
 
 // Call with the window's OpenGL context current and application callbacks installed.

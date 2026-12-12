@@ -574,17 +574,18 @@ gui_export_resolution :: proc(
 		}
 		label: cstring = "##width" if axis == 0 else "##height"
 		imgui.SetNextItemWidth(input_width)
-		applied, value, issue := input_count(
+		applied, value, issue := whole_number_field(
 			label,
-			dims[axis],
-			int(max(i32)),
+			u64(dims[axis]),
+			u64(max(i32)),
 			"Dimensions are limited to 2147483647 pixels.",
 		)
+		if applied && issue == nil && value < 1 do issue = "Enter at least 1."
 		field := Export_Field.Width if axis == 0 else Export_Field.Height
 		if applied && custom {
 			options.feedback_field, options.feedback = field, issue
 			if issue == nil {
-				options.custom_axis, options.custom_length = axis, value
+				options.custom_axis, options.custom_length = axis, int(value)
 				dims, problem = export_dimensions(options, .Custom, grid, region)
 			}
 		}
@@ -630,10 +631,15 @@ gui_export_configuration :: proc(
 		"Pixels per inch, stored in the PNG. It sets the printed size, not the pixel dimensions or the rendering.",
 	)
 	imgui.SetNextItemWidth(5 * imgui.GetFontSize())
-	if applied, value, problem := input_count("##ppi", dialog.ppi, MAX_PPI, "PNG stores at most 54546084 PPI.");
-	   applied {
+	if applied, value, problem := whole_number_field(
+		"##ppi",
+		u64(dialog.ppi),
+		u64(MAX_PPI),
+		"PNG stores at most 54546084 PPI.",
+	); applied {
+		if problem == nil && value < 1 do problem = "Enter at least 1."
 		options.feedback_field, options.feedback = .Density, problem
-		if problem == nil do dialog.ppi = value
+		if problem == nil do dialog.ppi = int(value)
 	}
 	imgui.SameLine()
 	imgui.TextUnformatted("PPI")
@@ -846,44 +852,4 @@ export_directory_status :: proc(directory: string) -> (problem, notice: cstring,
 		return "The directory does not exist.", nil, false
 	}
 	return fmt.ctprintf("The directory is inaccessible: %s.", os.error_string(err)), nil, false
-}
-
-// A field for a whole number from 1 to maximum that applies its text only on
-// Enter or on losing focus. Returns true when text was applied, with its
-// value or the reason it was rejected, which outlives the frame. Characters
-// are not filtered, so that malformed text is rejected rather than read as
-// another number.
-@(private = "file")
-input_count :: proc(
-	label: cstring,
-	value, maximum: int,
-	too_large: cstring,
-) -> (
-	applied: bool,
-	result: int,
-	problem: cstring,
-) {
-	MAX_LENGTH :: 24
-	CAPACITY :: 32
-	#assert(CAPACITY - 1 - 3 > MAX_LENGTH)
-	buffer: [CAPACITY]u8
-	fmt.bprintf(buffer[:CAPACITY - 1], "%d", value)
-	text := cstring(raw_data(buffer[:]))
-
-	imgui.PushItemFlag({.LiveEditOnInputText}, false)
-	applied = imgui.InputText(label, text, CAPACITY, {.AutoSelectAll})
-	imgui.PopItemFlag()
-	if !applied do return false, 0, nil
-
-	digits := strings.trim(string(text), " ")
-	if len(text) > MAX_LENGTH || digits == "" || strings.trim_left(digits, "0123456789") != "" {
-		return true, 0, "Enter a whole number."
-	}
-	for c in transmute([]u8)digits {
-		digit := int(c - '0')
-		if result > (maximum - digit) / 10 do return true, 0, too_large
-		result = 10 * result + digit
-	}
-	if result < 1 do return true, 0, "Enter at least 1."
-	return true, result, nil
 }
