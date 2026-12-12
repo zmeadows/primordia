@@ -112,6 +112,15 @@ color_setting :: proc(id: cstring, color: ^[3]f32) {
 	if !imgui.BeginPopup(id) do return
 	defer imgui.EndPopup()
 
+	// Escape cancels like Cancel, unless it is meant for an active picker
+	// field, which it reverts.
+	if imgui.IsKeyPressed(.Escape, false) && !imgui.IsAnyItemActive() {
+		color^ = color_edit.original.rgb
+		color_edit = {}
+		imgui.CloseCurrentPopup()
+		return
+	}
+
 	rgba := [4]f32{color.r, color.g, color.b, 1}
 	flags := imgui.ColorEditFlags{.NoAlpha, .NoLabel} + imgui.ColorEditFlags_DisplayMask_
 	if imgui.ColorPicker4("##picker", &rgba, flags, &color_edit.original[0]) do color^ = rgba.rgb
@@ -129,8 +138,8 @@ color_setting :: proc(id: cstring, color: ^[3]f32) {
 	}
 }
 
-// Clicking outside the picker or pressing Escape cancels the edit. The click
-// may also hide the swatch, so call this every frame, not only beside it.
+// Clicking outside the picker cancels the edit. The click may also hide the
+// swatch, so call this every frame, not only beside it.
 color_edit_resolve :: proc() {
 	if color_edit.color == nil || imgui.IsPopupOpenID(color_edit.popup, {}) do return
 	color_edit.color^ = color_edit.original.rgb

@@ -105,6 +105,14 @@ dropdown_begin :: proc(label, preview: cstring, flags: imgui.ComboFlags = {}) ->
 	if combo.open {
 		if dropdown_focus.id != combo.id do dropdown_clear_focus()
 		dropdown_focus.repeat_step = 0
+		// ImGui closes popups on Escape only with keyboard navigation, which
+		// the app leaves off. Keep focus on the combo, as a selection does.
+		if imgui.IsKeyPressed(.Escape, false) && !imgui.IsAnyItemActive() {
+			imgui.CloseCurrentPopup()
+			if dropdown_frame.window_focused do dropdown_focus = {
+				id = combo.id,
+			}
+		}
 		return
 	}
 
