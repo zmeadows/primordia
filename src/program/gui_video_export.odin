@@ -35,6 +35,9 @@ Video_Dialog :: struct {
 	file:                 Export_File_Fields,
 	check:                FFmpeg_Check,
 	edit_issue:           cstring,
+	// Previous frame's overflow. The settings always reserve the scrollbar
+	// gutter so their width never shifts; the grab is hidden when nothing scrolls.
+	settings_overflow:    bool,
 }
 
 video_dialog_create :: proc() -> (dialog: Video_Dialog) {
@@ -171,7 +174,14 @@ gui_video_configuration :: proc(
 	// Keep validation and actions visible while the settings scroll.
 	height := max(1, imgui.GetContentRegionAvail().y - imgui.GetFrameHeightWithSpacing() - 3.5 * font)
 	if imgui.GetContentRegionAvail().x < 23 * font do imgui.SetNextWindowContentSize({23 * font, 0})
+	if !dialog.settings_overflow {
+		imgui.PushStyleColorImVec4(.ScrollbarGrab, {0, 0, 0, 0})
+		imgui.PushStyleColorImVec4(.ScrollbarGrabHovered, {0, 0, 0, 0})
+		imgui.PushStyleColorImVec4(.ScrollbarGrabActive, {0, 0, 0, 0})
+	}
 	imgui.BeginChild("Settings", {0, height}, {}, {.HorizontalScrollbar, .AlwaysVerticalScrollbar})
+	if !dialog.settings_overflow do imgui.PopStyleColor(3)
+	dialog.settings_overflow = imgui.GetScrollMaxY() > 0
 	options := &dialog.options
 	grid := sim.settings.dims
 	region := gui_export_composition(options, grid, camera_view)
