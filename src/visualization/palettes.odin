@@ -98,6 +98,8 @@ Palette_Info :: struct {
 	samples:        [][3]f32, // sRGB
 }
 
+// Not @(rodata): Odin requires constant initialization there, and slices of
+// global arrays are not constant.
 @(private)
 PALETTES := [Palette]Palette_Info {
 	.Fake_Parula = {"Fake Parula", .Bids, .Sequential, FAKE_PARULA[:]},

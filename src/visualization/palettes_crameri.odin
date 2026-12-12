@@ -1,6 +1,40 @@
 package visualization
 
-// Original sRGB samples. See PALETTE-SOURCES.md.
+// Scientific colour maps by Fabio Crameri.
+//
+// Source: Scientific colour maps 9.0.0, https://doi.org/10.5281/zenodo.24343380
+// The tables are the root RGB tables of the original non-cyclic palettes in
+// `ScientificColourMaps9.zip`; the catalog classifications follow the
+// accompanying upstream classifications.
+//
+// The tables retain the upstream sRGB decimal values, sample counts and order.
+// Primordia evaluates the palettes in FP32 after decoding the samples to
+// linear light.
+
+/*
+MIT License
+
+Copyright (c) 2026, Fabio Crameri
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+*/
+
 @(rodata, private)
 ACTON := [?][3]f32 {
 	{0.149398, 0.049588, 0.249199},
