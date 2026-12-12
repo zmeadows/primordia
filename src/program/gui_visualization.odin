@@ -117,6 +117,7 @@ gui_visualization_sidebar :: proc(
 	sample_factor: i32,
 	bold_font: ^imgui.Font,
 ) {
+	color_edit_resolve()
 	defer imgui.End()
 	if !sidebar_begin("Visualization", {SIDEBAR_WIDTH + layout.central_width, 0}, layout.sidebar_height) do return
 

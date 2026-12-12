@@ -74,7 +74,7 @@ gui_scientific_shader :: proc(settings: ^visualization.Scientific_Settings, obse
 		row_label("Line thickness", "Width in framebuffer pixels.")
 		imgui.SliderFloat("##thickness", &settings.thickness, 0.5, 4, "%.2f px", {.NoInput})
 		row_label("Line color", "The contour color before confidence blending.")
-		imgui.ColorEdit3("##line", &settings.line_color, {.NoInputs, .NoOptions})
+		color_setting("##line", &settings.line_color)
 	}
 
 	if contours_only || interpretation != .Confidence {
@@ -85,12 +85,56 @@ gui_scientific_shader :: proc(settings: ^visualization.Scientific_Settings, obse
 		}
 		if contours_only {
 			row_label("Background", "The uniform color beneath the contours.")
-			imgui.ColorEdit3("##background", &settings.background, {.NoInputs, .NoOptions})
+			color_setting("##background", &settings.background)
 		} else if settings.blend_by_confidence {
 			row_label("Neutral color", "The color at zero mathematical confidence.")
-			imgui.ColorEdit3("##background", &settings.background, {.NoInputs, .NoOptions})
+			color_setting("##background", &settings.background)
 		}
 	}
+}
+
+// The color being edited in the open picker popup. Edits apply live; the
+// original is restored unless the picker is closed with Done.
+@(private = "file")
+color_edit: struct {
+	color:    ^[3]f32,
+	popup:    imgui.ID,
+	original: [4]f32,
+}
+
+@(private = "file")
+color_setting :: proc(id: cstring, color: ^[3]f32) {
+	if imgui.ColorButton(id, {color.r, color.g, color.b, 1}, {.NoAlpha}) {
+		// The settings outlive the GUI frames that use the picker.
+		color_edit = {(^[3]f32)(rawptr(color)), imgui.GetID(id), {color.r, color.g, color.b, 1}}
+		imgui.OpenPopup(id)
+	}
+	if !imgui.BeginPopup(id) do return
+	defer imgui.EndPopup()
+
+	rgba := [4]f32{color.r, color.g, color.b, 1}
+	flags := imgui.ColorEditFlags{.NoAlpha, .NoLabel} + imgui.ColorEditFlags_DisplayMask_
+	if imgui.ColorPicker4("##picker", &rgba, flags, &color_edit.original[0]) do color^ = rgba.rgb
+
+	width := dialog_buttons({"Cancel", "Done"})
+	if imgui.Button("Cancel", {width, 0}) {
+		color^ = color_edit.original.rgb
+		color_edit = {}
+		imgui.CloseCurrentPopup()
+	}
+	imgui.SameLine()
+	if accent_button("Done", width) {
+		color_edit = {}
+		imgui.CloseCurrentPopup()
+	}
+}
+
+// Clicking outside the picker or pressing Escape cancels the edit. The click
+// may also hide the swatch, so call this every frame, not only beside it.
+color_edit_resolve :: proc() {
+	if color_edit.color == nil || imgui.IsPopupOpenID(color_edit.popup, {}) do return
+	color_edit.color^ = color_edit.original.rgb
+	color_edit = {}
 }
 
 gui_palette :: proc(palette: ^visualization.Palette) {
