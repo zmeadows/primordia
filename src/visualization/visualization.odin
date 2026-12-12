@@ -311,6 +311,26 @@ release_field :: proc(engine: ^Engine) {
 	engine.field, engine.field_size, engine.field_valid = 0, {}, false
 }
 
+@(private)
+ensure_field :: proc(engine: ^Engine, size: [2]i32) -> cstring {
+	if engine.field_size != size {
+		// Delete before allocating to avoid retaining alternative sample grids.
+		// GL keeps storage alive while already submitted work is using it.
+		release_field(engine)
+		engine.field_size = size
+		gl.impl_CreateTextures(gl.TEXTURE_2D, 1, &engine.field)
+		if engine.field != 0 do gl.impl_TextureStorage2D(engine.field, 1, gl.RG32F, size.x, size.y)
+		if err := gl.impl_GetError(); err != gl.NO_ERROR {
+			fmt.eprintfln("OpenGL error %#x allocating a %dx%d visualization field", err, size.x, size.y)
+			if engine.field != 0 do gl.DeleteTextures(1, &engine.field)
+			engine.field = 0
+		}
+	}
+	// Retry a failed allocation when the requested sample dimensions change.
+	if engine.field == 0 do return "Could not allocate the visualization field."
+	return nil
+}
+
 // Generate the requested field from the borrowed, current state of sim.
 // A positive viewport requires a live simulation, its canonical rates and
 // a positive region within the simulation domain.
@@ -361,21 +381,7 @@ update :: proc(
 	parameters, problem := field_parameters(config, rates)
 	if problem != nil do return problem
 
-	if engine.field_size != size {
-		// Delete before allocating to avoid retaining alternative sample grids.
-		// GL keeps storage alive while already submitted work is using it.
-		if engine.field != 0 do gl.DeleteTextures(1, &engine.field)
-		engine.field, engine.field_size = 0, size
-		gl.impl_CreateTextures(gl.TEXTURE_2D, 1, &engine.field)
-		if engine.field != 0 do gl.impl_TextureStorage2D(engine.field, 1, gl.RG32F, size.x, size.y)
-		if err := gl.impl_GetError(); err != gl.NO_ERROR {
-			fmt.eprintfln("OpenGL error %#x allocating a %dx%d visualization field", err, size.x, size.y)
-			if engine.field != 0 do gl.DeleteTextures(1, &engine.field)
-			engine.field = 0
-		}
-	}
-	// Retry a failed allocation when the requested sample dimensions change.
-	if engine.field == 0 do return "Could not allocate the visualization field."
+	if problem = ensure_field(engine, size); problem != nil do return problem
 
 	program := engine.compute
 	gl.UseProgram(program)

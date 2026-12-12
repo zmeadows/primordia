@@ -42,14 +42,15 @@ EXPORT_REGION_DESCRIPTIONS := [Export_Region]cstring {
 
 // A tier sets the shorter side, so the 16:9 tiers have the familiar video
 // dimensions and 43:18 has 3440 × 1440 at QHD. The longer side follows the
-// grid's aspect ratio, which both regions share. Native has one pixel per
-// cell of the region on each axis.
+// grid's aspect ratio, which both regions share.
 Export_Resolution :: enum {
-	Native,
+	Grid_Scale,
+	Tier_480p,
 	Tier_720p,
 	Full_HD,
 	QHD,
 	UHD_4K,
+	Tier_5K,
 	UHD_8K,
 	UHD_16K,
 	Custom,
@@ -57,19 +58,21 @@ Export_Resolution :: enum {
 
 Export_Tier :: struct {
 	short_side: int,
-	name:       cstring, // shown only for 16:9, the ratio the names describe
+	name:       cstring, // widescreen or its transpose
 }
 
 @(rodata)
 EXPORT_TIERS := [Export_Resolution]Export_Tier {
-	.Native    = {},
-	.Tier_720p = {720, "720p"},
-	.Full_HD   = {1080, "Full HD"},
-	.QHD       = {1440, "QHD"},
-	.UHD_4K    = {2160, "4K"},
-	.UHD_8K    = {4320, "8K"},
-	.UHD_16K   = {8640, "16K"},
-	.Custom    = {},
+	.Grid_Scale = {},
+	.Tier_480p  = {480, "480p SD"},
+	.Tier_720p  = {720, "720p HD"},
+	.Full_HD    = {1080, "Full HD"},
+	.QHD        = {1440, "QHD"},
+	.UHD_4K     = {2160, "4K UHD"},
+	.Tier_5K    = {2880, "5K"},
+	.UHD_8K     = {4320, "8K UHD"},
+	.UHD_16K    = {8640, "16K"},
+	.Custom     = {},
 }
 
 @(rodata)
@@ -100,6 +103,7 @@ COMPRESSION_DESCRIPTIONS := [PNG_Compression]cstring {
 
 Export_Field :: enum {
 	None,
+	Multiplier,
 	Width,
 	Height,
 	Density,
@@ -111,24 +115,29 @@ Export_Field :: enum {
 EXPORT_PROGRESS_FRAMES :: 3
 
 // Settings persist for the session. The custom dimension entered last is
-// authoritative, and the other follows the aspect ratio. Text buffers keep
-// headroom beyond the longest accepted text, since ImGui truncates an
-// overflowing insertion without marking it.
+// authoritative, and the other follows the aspect ratio.
+Export_Options :: struct {
+	region:         Export_Region,
+	resolution:     Export_Resolution,
+	custom_axis:    int, // 0 for width, 1 for height
+	custom_length:  int,
+	grid_scale:     f64,
+	sampling:       visualization.Sampling,
+	feedback_field: Export_Field, // a rejected edit's field and reason, until the next edit
+	feedback:       cstring,
+}
+
+// Text buffers keep headroom beyond the longest accepted text, since
+// ImGui truncates an overflowing insertion without marking it.
 Image_Export_Dialog :: struct {
 	stage:            Export_Stage,
-	region:           Export_Region,
-	resolution:       Export_Resolution,
-	custom_axis:      int, // 0 for width, 1 for height
-	custom_length:    int,
+	options:          Export_Options,
 	ppi:              int,
-	sampling:         visualization.Sampling,
 	depth:            visualization.Color_Depth,
 	compression:      PNG_Compression,
 	embed_simulation: bool,
 	directory:        [PATH_MAX + 8]u8,
 	stem:             [NAME_MAX + 8]u8,
-	feedback_field:   Export_Field, // a rejected edit's field and reason, until the next edit
-	feedback:         cstring,
 	request:          Image_Export_Request,
 	drawn_stage:      Export_Stage, // the stage of the previous frame's dialog
 	path:             [PATH_MAX + NAME_MAX + 8]u8,
@@ -137,10 +146,13 @@ Image_Export_Dialog :: struct {
 }
 
 export_dialog_create :: proc() -> (dialog: Image_Export_Dialog) {
-	dialog.region = .Entire_Simulation
-	dialog.resolution = .UHD_4K
+	dialog.options = {
+		region     = .Entire_Simulation,
+		resolution = .UHD_4K,
+		grid_scale = 1,
+		sampling   = .X2,
+	}
 	dialog.ppi = 300
-	dialog.sampling = .X2
 	dialog.depth = .Sixteen
 	dialog.compression = .Balanced
 	dialog.embed_simulation = true
@@ -151,7 +163,7 @@ export_dialog_create :: proc() -> (dialog: Image_Export_Dialog) {
 // Opens the dialog and suggests the next numbered file name in its directory.
 export_dialog_open :: proc(dialog: ^Image_Export_Dialog) {
 	dialog.stage = .Configuring
-	dialog.feedback_field, dialog.feedback = .None, nil
+	dialog.options.feedback_field, dialog.options.feedback = .None, nil
 	suggest_stem(dialog)
 }
 
@@ -238,30 +250,42 @@ gui_export_footer :: proc(layout: Gui_Layout, simulation_available: bool) -> (op
 	return open
 }
 
-// The output dimensions for a resolution, given the grid and the region.
-@(private = "file")
+// Scale in visible cells, rounding each axis independently as for the
+// original one-pixel-per-cell output. Check before narrowing to GL sizes.
 export_dimensions :: proc(
-	dialog: ^Image_Export_Dialog,
+	options: ^Export_Options,
 	resolution: Export_Resolution,
 	grid: [2]int,
 	region: visualization.Visible_Region,
 ) -> (
 	dims: [2]int,
+	problem: cstring,
 ) {
 	switch resolution {
-	case .Native:
-		return {max(1, int(math.round(region.size.x))), max(1, int(math.round(region.size.y)))}
+	case .Grid_Scale:
+		for length, axis in region.size {
+			pixels := math.round(length * options.grid_scale)
+			if !(pixels >= 1 && pixels <= f64(max(i32))) {
+				return {}, "Grid Scale must give 1 to 2147483647 pixels on each axis."
+			}
+			dims[axis] = int(pixels)
+		}
 	case .Custom:
-		axis := dialog.custom_axis
-		dims[axis] = dialog.custom_length
-		dims[1 - axis] = scale_length(dialog.custom_length, grid[1 - axis], grid[axis])
-	case .Tier_720p, .Full_HD, .QHD, .UHD_4K, .UHD_8K, .UHD_16K:
+		axis := options.custom_axis
+		dims[axis] = options.custom_length
+		dims[1 - axis] = scale_length(options.custom_length, grid[1 - axis], grid[axis])
+	case .Tier_480p, .Tier_720p, .Full_HD, .QHD, .UHD_4K, .Tier_5K, .UHD_8K, .UHD_16K:
 		short_axis := 1 if grid.x >= grid.y else 0
 		short_side := EXPORT_TIERS[resolution].short_side
 		dims[short_axis] = short_side
 		dims[1 - short_axis] = scale_length(short_side, grid[1 - short_axis], grid[short_axis])
+		// Conventional widescreen SD rounds the long side to 854.
+		landscape := grid if grid.x >= grid.y else grid.yx
+		if resolution == .Tier_480p && landscape / math.gcd(grid.x, grid.y) == {16, 9} {
+			dims[1 - short_axis] = 854
+		}
 	}
-	return dims
+	return dims, nil
 }
 
 // length * numerator / denominator, rounded half up, at least one. Derived
@@ -282,15 +306,23 @@ aspect_label :: proc(grid: [2]int) -> cstring {
 @(private = "file")
 resolution_label :: proc(resolution: Export_Resolution, dims: [2]int, grid: [2]int) -> cstring {
 	#partial switch resolution {
-	case .Native:
-		return fmt.ctprintf("Native — %d × %d", dims.x, dims.y)
+	case .Grid_Scale:
+		if dims.x == 0 do return "Grid Scale"
+		return fmt.ctprintf("Grid Scale — %d × %d", dims.x, dims.y)
 	case .Custom:
 		return "Custom"
 	}
 	reduced := grid / math.gcd(grid.x, grid.y)
+	name: cstring
 	if reduced == {16, 9} || reduced == {9, 16} {
-		return fmt.ctprintf("%s — %d × %d", EXPORT_TIERS[resolution].name, dims.x, dims.y)
+		name = EXPORT_TIERS[resolution].name
+	} else if reduced == {43, 18} && resolution == .QHD {
+		name = "UWQHD"
+	} else if reduced == {6, 13} || reduced == {9, 20} {
+		if resolution == .Full_HD do name = "FHD+"
+		if resolution == .QHD do name = "QHD+"
 	}
+	if name != nil do return fmt.ctprintf("%s — %d × %d", name, dims.x, dims.y)
 	return fmt.ctprintf("%d × %d", dims.x, dims.y)
 }
 
@@ -430,6 +462,130 @@ gui_export_dialog :: proc(
 	if dialog.stage == .Closed do imgui.CloseCurrentPopup()
 }
 
+gui_export_composition :: proc(
+	options: ^Export_Options,
+	grid: [2]int,
+	camera_view: visualization.Visible_Region,
+) -> visualization.Visible_Region {
+	section("Composition")
+	row_label("Region", "The part of the simulation domain to render.")
+	choice_combo("##region", &options.region, EXPORT_REGION_NAMES, EXPORT_REGION_DESCRIPTIONS)
+	region := camera_view
+	if options.region == .Entire_Simulation do region = {{0, 0}, {f64(grid.x), f64(grid.y)}}
+	row_label("Aspect ratio", "The simulation grid's aspect ratio, which both regions share.")
+	imgui.TextUnformatted(aspect_label(grid))
+
+	return region
+}
+
+gui_export_resolution :: proc(
+	options: ^Export_Options,
+	grid: [2]int,
+	region: visualization.Visible_Region,
+) -> (
+	dims: [2]int,
+	problem: cstring,
+) {
+	section("Resolution")
+	dims, problem = export_dimensions(options, options.resolution, grid, region)
+	row_label(
+		"Preset",
+		"Tiers set the shorter side; the longer side follows the aspect ratio. Grid Scale multiplies the visible region in cells.",
+	)
+	resolution_combo := dropdown_begin(
+		"##resolution",
+		resolution_label(options.resolution, dims, grid),
+		{.HeightLargest},
+	)
+	next_resolution := options.resolution
+	if resolution_combo.open {
+		for resolution in Export_Resolution {
+			selected := resolution == options.resolution
+			candidate, _ := export_dimensions(options, resolution, grid, region)
+			if dropdown_selectable(resolution_combo, resolution_label(resolution, candidate, grid), selected) {
+				next_resolution = resolution
+			}
+			if selected do imgui.SetItemDefaultFocus()
+		}
+		dropdown_end(resolution_combo)
+	} else if resolution_combo.step != 0 {
+		next_resolution = dropdown_cycle_enum(options.resolution, resolution_combo.step)
+	}
+	if next_resolution != options.resolution {
+		options.feedback_field, options.feedback = .None, nil
+		if next_resolution == .Custom {
+			// Start from the shorter side, falling back to the grid when
+			// the multiplier cannot produce valid dimensions.
+			if problem != nil do dims = grid
+			options.custom_axis = 1 if dims.x >= dims.y else 0
+			options.custom_length = dims[options.custom_axis]
+		}
+		options.resolution = next_resolution
+		dims, problem = export_dimensions(options, next_resolution, grid, region)
+	}
+
+	if options.resolution == .Grid_Scale {
+		row_label(
+			"Grid multiplier",
+			"Pixels per visible cell. Use 1 for the original grid scale or a fraction to downsample.",
+		)
+		if applied, value, issue := numeric_field("##grid_scale", options.grid_scale, false); applied {
+			if issue == nil && value <= 0 do issue = "Enter a positive grid multiplier."
+			options.feedback_field, options.feedback = .Multiplier, issue
+			if issue == nil do options.grid_scale = value
+			dims, problem = export_dimensions(options, options.resolution, grid, region)
+		}
+		show_export_feedback(options, .Multiplier)
+		if problem != nil do return {}, problem
+	}
+
+	row_label(
+		"Dimensions",
+		"Output pixels, independent of the grid and the window. Choose Custom to enter either dimension; the other follows the aspect ratio.",
+	)
+	custom := options.resolution == .Custom
+	times_width := imgui.CalcTextSize("×").x
+	input_width := (imgui.GetContentRegionAvail().x - times_width - 2 * imgui.GetStyle().ItemSpacing.x) / 2
+	imgui.BeginDisabled(!custom)
+	for axis in 0 ..< 2 {
+		if axis == 1 {
+			imgui.SameLine()
+			imgui.TextUnformatted("×")
+			imgui.SameLine()
+		}
+		label: cstring = "##width" if axis == 0 else "##height"
+		imgui.SetNextItemWidth(input_width)
+		applied, value, issue := input_count(
+			label,
+			dims[axis],
+			int(max(i32)),
+			"Dimensions are limited to 2147483647 pixels.",
+		)
+		field := Export_Field.Width if axis == 0 else Export_Field.Height
+		if applied && custom {
+			options.feedback_field, options.feedback = field, issue
+			if issue == nil {
+				options.custom_axis, options.custom_length = axis, value
+				dims, problem = export_dimensions(options, .Custom, grid, region)
+			}
+		}
+	}
+	imgui.EndDisabled()
+	show_export_feedback(options, .Width)
+	show_export_feedback(options, .Height)
+
+	return dims, problem
+}
+
+gui_export_sampling :: proc(options: ^Export_Options) {
+	row_label(
+		"Sampling",
+		"Field samples per output pixel, averaged in linear light. Independent of the view's sampling.",
+	)
+	// Export always uses explicit sampling, after Automatic in the view list.
+	sampling_combo("##export_sampling", &options.sampling, SAMPLING_CHOICES[1:])
+}
+
 @(private = "file")
 gui_export_configuration :: proc(
 	dialog: ^Image_Export_Dialog,
@@ -448,81 +604,9 @@ gui_export_configuration :: proc(
 
 	dialog_heading(bold_font, "Export Image")
 
-	section("Composition")
-	row_label("Region", "The part of the simulation domain to render.")
-	choice_combo("##region", &dialog.region, EXPORT_REGION_NAMES, EXPORT_REGION_DESCRIPTIONS)
-	region := camera_view
-	if dialog.region == .Entire_Simulation do region = {{0, 0}, {f64(grid.x), f64(grid.y)}}
-	row_label("Aspect ratio", "The simulation grid's aspect ratio, which both regions share.")
-	imgui.TextUnformatted(aspect_label(grid))
-
-	section("Resolution")
-	dims := export_dimensions(dialog, dialog.resolution, grid, region)
-	row_label(
-		"Preset",
-		"Tiers set the shorter side; the longer side follows the aspect ratio. Native has one pixel per simulation cell.",
-	)
-	resolution_combo := dropdown_begin(
-		"##resolution",
-		resolution_label(dialog.resolution, dims, grid),
-		{.HeightLargest},
-	)
-	next_resolution := dialog.resolution
-	if resolution_combo.open {
-		for resolution in Export_Resolution {
-			selected := resolution == dialog.resolution
-			candidate := export_dimensions(dialog, resolution, grid, region)
-			if dropdown_selectable(resolution_combo, resolution_label(resolution, candidate, grid), selected) {
-				next_resolution = resolution
-			}
-			if selected do imgui.SetItemDefaultFocus()
-		}
-		dropdown_end(resolution_combo)
-	} else if resolution_combo.step != 0 {
-		next_resolution = dropdown_cycle_enum(dialog.resolution, resolution_combo.step)
-	}
-	if next_resolution != dialog.resolution {
-		if next_resolution == .Custom {
-			// Keep the current dimensions, entered on the shorter axis.
-			dialog.custom_axis = 1 if dims.x >= dims.y else 0
-			dialog.custom_length = dims[dialog.custom_axis]
-		}
-		dialog.resolution = next_resolution
-		dims = export_dimensions(dialog, next_resolution, grid, region)
-	}
-
-	row_label(
-		"Dimensions",
-		"Output pixels, independent of the grid and the window. Choose Custom to enter either dimension; the other follows the aspect ratio.",
-	)
-	custom := dialog.resolution == .Custom
-	times_width := imgui.CalcTextSize("×").x
-	input_width := (imgui.GetContentRegionAvail().x - times_width - 2 * style.ItemSpacing.x) / 2
-	imgui.BeginDisabled(!custom)
-	for axis in 0 ..< 2 {
-		if axis == 1 {
-			imgui.SameLine()
-			imgui.TextUnformatted("×")
-			imgui.SameLine()
-		}
-		label: cstring = "##width" if axis == 0 else "##height"
-		imgui.SetNextItemWidth(input_width)
-		applied, value, problem := input_count(
-			label,
-			dims[axis],
-			int(max(i32)),
-			"Dimensions are limited to 2147483647 pixels.",
-		)
-		field := Export_Field.Width if axis == 0 else Export_Field.Height
-		if applied && custom {
-			dialog.feedback_field, dialog.feedback = field, problem
-			if problem == nil do dialog.custom_axis, dialog.custom_length = axis, value
-		}
-	}
-	imgui.EndDisabled()
-	dims = export_dimensions(dialog, dialog.resolution, grid, region)
-	show_export_feedback(dialog, .Width)
-	show_export_feedback(dialog, .Height)
+	options := &dialog.options
+	region := gui_export_composition(options, grid, camera_view)
+	dims, resolution_problem := gui_export_resolution(options, grid, region)
 
 	row_label(
 		"Print density",
@@ -531,25 +615,22 @@ gui_export_configuration :: proc(
 	imgui.SetNextItemWidth(5 * imgui.GetFontSize())
 	if applied, value, problem := input_count("##ppi", dialog.ppi, MAX_PPI, "PNG stores at most 54546084 PPI.");
 	   applied {
-		dialog.feedback_field, dialog.feedback = .Density, problem
+		options.feedback_field, options.feedback = .Density, problem
 		if problem == nil do dialog.ppi = value
 	}
 	imgui.SameLine()
 	imgui.TextUnformatted("PPI")
-	show_export_feedback(dialog, .Density)
-	inches := [2]f64{f64(dims.x), f64(dims.y)} / f64(dialog.ppi)
-	value_column()
-	imgui.TextDisabledUnformatted(fmt.ctprintf("%.2f × %.2f in", inches.x, inches.y))
-	value_column()
-	imgui.TextDisabledUnformatted(fmt.ctprintf("%.2f × %.2f cm", 2.54 * inches.x, 2.54 * inches.y))
+	show_export_feedback(options, .Density)
+	if resolution_problem == nil {
+		inches := [2]f64{f64(dims.x), f64(dims.y)} / f64(dialog.ppi)
+		value_column()
+		imgui.TextDisabledUnformatted(fmt.ctprintf("%.2f × %.2f in", inches.x, inches.y))
+		value_column()
+		imgui.TextDisabledUnformatted(fmt.ctprintf("%.2f × %.2f cm", 2.54 * inches.x, 2.54 * inches.y))
+	}
 
 	section("Quality")
-	row_label(
-		"Sampling",
-		"Field samples per output pixel, averaged in linear light. Independent of the view's sampling.",
-	)
-	// Export always uses explicit sampling, after Automatic in the view list.
-	sampling_combo("##export_sampling", &dialog.sampling, SAMPLING_CHOICES[1:])
+	gui_export_sampling(options)
 	row_label("Bit depth", "Bits per color channel. The image is opaque RGB without alpha.")
 	choice_combo("##depth", &dialog.depth, COLOR_DEPTH_NAMES, COLOR_DEPTH_DESCRIPTIONS)
 	row_label("Compression", "Lossless at every setting; only file size and encoding time differ.")
@@ -605,19 +686,21 @@ gui_export_configuration :: proc(
 		"Store the preset, grid, f, k, r, s, initial condition, seed, simulated time and step count in the PNG. Standard metadata is always stored.",
 	)
 
-	section("Summary")
-	sample_bytes := 8 * int(dialog.sampling) * int(dialog.sampling)
-	channel_bytes := 1 if dialog.depth == .Eight else 2
-	pixel_count := f64(dims.x) * f64(dims.y)
-	row_label("Image", "Output megapixels.")
-	imgui.TextUnformatted(fmt.ctprintf("%.2f MP", pixel_count / 1e6))
-	row_label("Color data", "The uncompressed RGB image in memory. The file is smaller.")
-	imgui.TextUnformatted(format_byte_estimate(pixel_count * f64(3 * channel_bytes)))
-	row_label(
-		"Sample field",
-		"The GPU allocation for the visualization field, separate from the image. Total memory use is higher, and available memory is not checked.",
-	)
-	imgui.TextUnformatted(format_byte_estimate(pixel_count * f64(sample_bytes)))
+	if resolution_problem == nil {
+		section("Summary")
+		sample_bytes := 8 * int(options.sampling) * int(options.sampling)
+		channel_bytes := 1 if dialog.depth == .Eight else 2
+		pixel_count := f64(dims.x) * f64(dims.y)
+		row_label("Image", "Output megapixels.")
+		imgui.TextUnformatted(fmt.ctprintf("%.2f MP", pixel_count / 1e6))
+		row_label("Color data", "The uncompressed RGB image in memory. The file is smaller.")
+		imgui.TextUnformatted(format_byte_estimate(pixel_count * f64(3 * channel_bytes)))
+		row_label(
+			"Sample field",
+			"The GPU allocation for the visualization field, separate from the image. Total memory use is higher, and available memory is not checked.",
+		)
+		imgui.TextUnformatted(format_byte_estimate(pixel_count * f64(sample_bytes)))
+	}
 
 	// The first problem that prevents exporting, in the order of the controls.
 	problem: cstring
@@ -625,12 +708,14 @@ gui_export_configuration :: proc(
 		problem = "There is no valid simulation to export."
 	} else if view_size.x <= 0 || view_size.y <= 0 {
 		problem = "Enlarge the window to show the simulation. Line widths in the image scale from the view."
+	} else if resolution_problem != nil {
+		problem = resolution_problem
 	} else if problem = visualization.export_problem(
 		visual,
 		provenance.settings.fk,
 		settings.field,
 		dims,
-		dialog.sampling,
+		options.sampling,
 	); problem == nil {
 		problem = png_problem(dims, dialog.depth)
 	}
@@ -654,7 +739,7 @@ gui_export_configuration :: proc(
 			create_directory = create_directory,
 			region           = region,
 			settings         = settings,
-			sampling         = dialog.sampling,
+			sampling         = options.sampling,
 			pixel_scale      = f32(pixel_scale),
 			size             = dims,
 			depth            = dialog.depth,
@@ -694,9 +779,9 @@ gui_export_configuration :: proc(
 }
 
 @(private = "file")
-show_export_feedback :: proc(dialog: ^Image_Export_Dialog, field: Export_Field) {
-	if dialog.feedback == nil || dialog.feedback_field != field do return
-	error_text(fmt.ctprintf("Not applied. %s", dialog.feedback))
+show_export_feedback :: proc(options: ^Export_Options, field: Export_Field) {
+	if options.feedback == nil || options.feedback_field != field do return
+	error_text(fmt.ctprintf("Not applied. %s", options.feedback))
 }
 
 // An estimate of one allocation in binary units.

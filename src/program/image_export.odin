@@ -155,25 +155,38 @@ export_image :: proc(
 		channels = 3,
 		depth    = 8 * channel_bytes,
 	}
-	byte_count := 3 * channel_bytes * img.width * img.height
-	err: runtime.Allocator_Error
-	img.pixels, err = non_zero_make([dynamic]u8, byte_count)
-	if err != nil do return fmt.tprintf("Could not allocate %s for the image.", format_bytes(byte_count))
 	defer delete(img.pixels)
 
-	problem := visualization.export_render(
-		visual,
-		sim,
-		request.provenance.settings.fk,
-		request.region,
-		request.settings,
-		request.sampling,
-		request.pixel_scale,
-		request.size,
-		request.depth,
-		img.pixels[:],
-	)
-	if problem != nil do return string(problem)
+	// Release the offscreen allocations before encoding the PNG.
+	{
+		rates := request.provenance.settings.fk
+		target, problem := visualization.export_create(
+			visual,
+			rates,
+			request.settings.field,
+			request.size,
+			request.sampling,
+			request.depth,
+		)
+		if problem != nil do return string(problem)
+		defer visualization.export_destroy(&target)
+
+		byte_count := 3 * channel_bytes * img.width * img.height
+		err: runtime.Allocator_Error
+		img.pixels, err = non_zero_make([dynamic]u8, byte_count)
+		if err != nil do return fmt.tprintf("Could not allocate %s for the image.", format_bytes(byte_count))
+
+		problem = visualization.export_render(
+			&target,
+			sim,
+			rates,
+			request.region,
+			request.settings,
+			request.pixel_scale,
+			img.pixels[:],
+		)
+		if problem != nil do return string(problem)
+	}
 
 	encoded: [dynamic]u8
 	defer delete(encoded)

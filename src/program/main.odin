@@ -7,7 +7,6 @@ import "core:time"
 
 import "primordia:graphics"
 import "primordia:rds"
-import rds_gpu "primordia:rds/gpu"
 import "primordia:visualization"
 
 import gl "vendor:OpenGL"
@@ -149,22 +148,12 @@ run :: proc() -> bool {
 	windowed: Windowed_Geometry
 	previous_geometry: [4]i32
 
-	// The simulation, if any, was created from sim_settings. It is zero, with
-	// an error to report, when creation failed. The zero settings never match
-	// the editable settings, so the first frame creates the preview.
-	sim: rds_gpu.Reaction_Diffusion_Sim
+	// Retain the attempted settings even on failure, so we only retry on
+	// edit or restart. The zero settings force creation on the first frame.
+	sim: Simulation_Instance
+	defer simulation_destroy(&sim)
 	sim_created := false
-	defer rds_gpu.sim_destroy(&sim)
-	sim_settings: rds.Reaction_Diffusion_Settings
 	simulation_error: cstring
-
-	// Steps submitted to the simulation since its creation. Each frame waits
-	// for the previous frame's steps, so all of them have completed when the
-	// top bar shows the simulated time.
-	dt: f32
-	sim_steps := 0
-	schedule := integration_schedule_create() or_return
-	defer integration_schedule_destroy(&schedule)
 	previous_tick := time.tick_now()
 
 	// FPS measures application frames. The numerical rates measure only
@@ -224,13 +213,13 @@ run :: proc() -> bool {
 		// Waiting here for the previous frame's integration, before this frame
 		// can change the simulation, also bounds the work left on the GPU after
 		// a pause, a return to configuration or a request to close.
-		completed_steps := integration_batch_complete(&schedule)
+		completed_steps := integration_batch_complete(&sim)
 
 		// Exporting blocks the application once its progress dialog is on
 		// screen. The simulation is paused or configuring, so no batch is in
 		// flight, and keys pressed meanwhile are discarded.
 		if export_dialog.stage == .Exporting && export_dialog.progress_frames >= EXPORT_PROGRESS_FRAMES {
-			export_dialog_run(&export_dialog, &visual, &sim)
+			export_dialog_run(&export_dialog, &visual, &sim.gpu)
 			key_presses = {}
 		}
 
@@ -261,7 +250,7 @@ run :: proc() -> bool {
 		if restart == .New_Seed do settings.seed = rand.uint64()
 
 		fullscreen := glfw.GetWindowMonitor(window) != nil
-		previous_dims := sim_settings.dims
+		previous_dims := sim.settings.dims
 		grid := [2]f64{f64(settings.dims.x), f64(settings.dims.y)}
 		requested_width: i32
 		if settings.dims != previous_dims {
@@ -281,26 +270,14 @@ run :: proc() -> bool {
 		// coalescing a frame's edits, and regenerate the initial state on
 		// returning to configuration. An edit committed by clicking Start thus
 		// applies before the simulation runs.
-		recreated := restart != .None || settings != sim_settings || (phase == .Configuring && sim_steps > 0)
+		recreated := restart != .None || settings != sim.settings || (phase == .Configuring && sim.steps > 0)
 		if recreated {
 			visualization.invalidate(&visual)
-			rds_gpu.sim_destroy(&sim)
-			sim, sim_created = rds_gpu.sim_create(settings)
-			sim_settings = settings
-			sim_steps = 0
-			schedule.step_seconds = 0
+			simulation_destroy(&sim)
+			sim, sim_created = simulation_create(settings)
 			simulation_error = nil
-			if sim_created {
-				// Forward Euler with the nine-point stencil is stable for diffusion alone
-				// up to dt = 1.25 / D, where D is the larger diffusion coefficient. The
-				// reaction rates, up to about 1 for concentrations in [0, 1], narrow this
-				// when D is small: dt = 1 diverged at D = 1 with zero feed and kill rates.
-				// This keeps the linearized step stable for reaction rates up to 2 + 0.4 D,
-				// tends to 80% of the diffusion bound as D grows, and needs no floor without
-				// diffusion. It was tested on the presets and guarantees neither nonlinear
-				// stability nor accuracy.
-				dt = 1 / (1 + max(sim.D_A, sim.D_B))
-			} else {
+			if !sim_created {
+				sim.settings = settings
 				simulation_error = explain_simulation_failure(settings)
 			}
 		}
@@ -316,7 +293,7 @@ run :: proc() -> bool {
 
 		// All submitted steps shown here have completed. The next batch may
 		// still be in flight when the top bar is drawn.
-		statistics.simulated_time = f64(sim_steps) * f64(dt)
+		statistics.simulated_time = simulated_time(&sim)
 		// Real time is credited only between frames that both run the
 		// simulation, so time spent configuring, paused or creating the
 		// simulation is never owed. Start, resume and restart set the origin here.
@@ -325,11 +302,9 @@ run :: proc() -> bool {
 		previous_tick = now
 		started := phase == .Running && (previous_phase != .Running || recreated)
 		if phase == .Running && !started {
-			steps := integration_batch_submit(&schedule, &sim, dt, frame_seconds)
-			sim_steps += steps
-			if steps > 0 do visualization.invalidate(&visual)
+			if advance_interactive(&sim, frame_seconds) > 0 do visualization.invalidate(&visual)
 		} else {
-			schedule.owed_steps = 0
+			sim.schedule.owed_steps = 0
 		}
 		previous_phase = phase
 
@@ -349,8 +324,8 @@ run :: proc() -> bool {
 			if seconds := time.duration_seconds(time.tick_diff(rate_interval_start, now));
 			   seconds >= STATISTICS_INTERVAL_SECONDS {
 				statistics.rates_measured = true
-				statistics.mcups = f64(interval_completed_steps) * f64(sim.N_logical) / seconds / 1e6
-				statistics.simulated_time_per_second = f64(interval_completed_steps) * f64(dt) / seconds
+				statistics.mcups = f64(interval_completed_steps) * f64(sim.gpu.N_logical) / seconds / 1e6
+				statistics.simulated_time_per_second = f64(interval_completed_steps) * f64(sim.dt) / seconds
 				rate_interval_start = now
 				interval_completed_steps = 0
 			}
@@ -366,8 +341,8 @@ run :: proc() -> bool {
 
 		visualization_error := visualization.update(
 			&visual,
-			&sim,
-			sim_settings.fk,
+			&sim.gpu,
+			sim.settings.fk,
 			viewport.framebuffer.size,
 			camera_region(navigation.camera, grid),
 			visualization_settings.field,
@@ -385,7 +360,7 @@ run :: proc() -> bool {
 				&visualization_preset,
 				&visualization_settings,
 				&sampling,
-				sim_settings.fk,
+				sim.settings.fk,
 				visualization_error,
 				sample_factor,
 				gui.bold_font,
@@ -395,10 +370,10 @@ run :: proc() -> bool {
 		if export_dialog.stage != .Closed {
 			provenance := Simulation_Provenance {
 				preset          = preset,
-				preset_modified = sim_settings != rds.pattern_preset_settings(preset),
-				settings        = sim_settings,
-				steps           = sim_steps,
-				simulated_time  = f64(sim_steps) * f64(dt),
+				preset_modified = sim.settings != rds.pattern_preset_settings(preset),
+				settings        = sim.settings,
+				steps           = sim.steps,
+				simulated_time  = simulated_time(&sim),
 			}
 			gui_export_dialog(
 				&export_dialog,

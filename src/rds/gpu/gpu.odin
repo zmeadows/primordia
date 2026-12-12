@@ -94,6 +94,46 @@ sim_create :: proc(
 
 	if !rds.apply_initial_condition(settings, A, B) do return {}, false
 
+	defer if !ok do sim_destroy(&sim)
+	if !allocate_resources(&sim, rkc2_capability) do return {}, false
+	if !pack_and_upload(&sim, A, B) do return {}, false
+	return sim, true
+}
+
+// Copies the current concentrations and model parameters on the GPU. Scratch
+// storage and any adaptive controller start fresh. This is a state copy, not
+// a checkpoint of an adaptive integration history.
+@(require_results)
+sim_clone :: proc(source: ^Reaction_Diffusion_Sim) -> (result: Reaction_Diffusion_Sim, ok: bool) {
+	sim := Reaction_Diffusion_Sim {
+		width_logical  = source.width_logical,
+		height_logical = source.height_logical,
+		N_logical      = source.N_logical,
+		D_A            = source.D_A,
+		D_B            = source.D_B,
+		f              = source.f,
+		k              = source.k,
+	}
+	capability := RKC2_Capability.None
+	if source.rkc2.stage_program != 0 do capability = .Fixed
+	if source.rkc2.adaptive_stage_program != 0 do capability = .Adaptive
+	defer if !ok do sim_destroy(&sim)
+	if !allocate_resources(&sim, capability) do return {}, false
+
+	// As in benchmark restoration, use all barriers after shader stores.
+	// No individual barrier bit explicitly names CopyImageSubData.
+	W, H := i32(sim.width_logical), i32(sim.height_logical)
+	src, dst := source.storage.current, sim.storage.current
+	gl.MemoryBarrier(gl.ALL_BARRIER_BITS)
+	gl.impl_CopyImageSubData(src, gl.TEXTURE_2D, 0, 0, 0, 0, dst, gl.TEXTURE_2D, 0, 0, 0, 0, W, H, 1)
+	if !gl_succeeded("copying simulation concentrations") do return {}, false
+	return sim, true
+}
+
+// The caller owns even a partial allocation and supplies the initial state.
+@(private)
+allocate_resources :: proc(sim: ^Reaction_Diffusion_Sim, rkc2_capability: RKC2_Capability) -> bool {
+	W, H := sim.width_logical, sim.height_logical
 	// The binding's debug wrappers consume GL errors. Check the underlying
 	// calls directly so allocation and transfer failures reach the caller.
 	texture_count := 2
@@ -103,32 +143,29 @@ sim_create :: proc(
 	sim.storage.current = textures[0]
 	sim.storage.scratch = {textures[1], textures[2], textures[3]}
 	sim.rkc2.base_rhs = textures[4]
-	defer if !ok do sim_destroy(&sim)
-	if !gl_succeeded("creating simulation textures") do return {}, false
+	if !gl_succeeded("creating simulation textures") do return false
 
 	for texture in textures[:texture_count] {
 		gl.impl_TextureStorage2D(texture, 1, gl.RG32F, i32(W), i32(H))
-		if !gl_succeeded("allocating RG32F storage") do return {}, false
+		if !gl_succeeded("allocating RG32F storage") do return false
 	}
 
-	if !pack_and_upload(&sim, A, B) do return {}, false
-
 	sim.euler_program = graphics.compute_program_create(EULER_SOURCE)
-	if sim.euler_program == 0 do return {}, false
+	if sim.euler_program == 0 do return false
 
-	if rkc2_capability != .None && !rkc2_resources_create(&sim.rkc2, rkc2_capability, W, H) do return {}, false
+	if rkc2_capability != .None && !rkc2_resources_create(&sim.rkc2, rkc2_capability, W, H) do return false
 
 	// A sampler object overrides the sampling state of whichever texture is
 	// bound to its unit, so the integrator controls wrapping and filtering.
 	gl.impl_CreateSamplers(1, &sim.sampler)
-	if !gl_succeeded("creating the simulation sampler") do return {}, false
+	if !gl_succeeded("creating the simulation sampler") do return false
 	gl.impl_SamplerParameteri(sim.sampler, gl.TEXTURE_WRAP_S, gl.REPEAT)
 	gl.impl_SamplerParameteri(sim.sampler, gl.TEXTURE_WRAP_T, gl.REPEAT)
 	gl.impl_SamplerParameteri(sim.sampler, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
 	gl.impl_SamplerParameteri(sim.sampler, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
-	if !gl_succeeded("configuring the simulation sampler") do return {}, false
+	if !gl_succeeded("configuring the simulation sampler") do return false
 
-	return sim, true
+	return true
 }
 
 // Deletes all simulation resources and clears the owner. A zero simulation owns nothing.
