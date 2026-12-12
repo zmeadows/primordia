@@ -152,6 +152,9 @@ run :: proc() -> bool {
 	// edit or restart. The zero settings force creation on the first frame.
 	sim: Simulation_Instance
 	defer simulation_destroy(&sim)
+	video := video_dialog_create()
+	defer video_dialog_shutdown(&video, &sim)
+	uncapped := false
 	sim_created := false
 	simulation_error: cstring
 	previous_tick := time.tick_now()
@@ -167,6 +170,8 @@ run :: proc() -> bool {
 	for !glfw.WindowShouldClose(window) {
 		free_all(context.temp_allocator)
 		glfw.PollEvents()
+		if glfw.WindowShouldClose(window) do break
+		export_open := export_dialog.stage != .Closed || video.job.stage != .Closed
 
 		window_width, window_height := glfw.GetWindowSize(window)
 		framebuffer_width, framebuffer_height := glfw.GetFramebufferSize(window)
@@ -189,7 +194,7 @@ run :: proc() -> bool {
 		// mouse press priority, including one ImGui delivers in a later frame.
 		keys := Key_Presses{}
 		dropdown_input := key_presses.dropdown
-		if window_focused && !dropdown_input.clicked && !gui_captures_keyboard() && export_dialog.stage == .Closed {
+		if window_focused && !dropdown_input.clicked && !gui_captures_keyboard() && !export_open {
 			keys = key_presses
 		}
 		key_presses = {}
@@ -199,13 +204,18 @@ run :: proc() -> bool {
 			dropdown_input.up, dropdown_input.down = .None, .None
 		}
 
-		// A minimized window has nothing to show. Sleep until the next event
-		// and suspend integration rather than spinning.
+		// Suspend interactive playback without a drawable surface. Offline
+		// work still has its own simulation, clock and offscreen target.
 		minimized := glfw.GetWindowAttrib(window, glfw.ICONIFIED) != 0
 		if minimized || framebuffer_width == 0 || framebuffer_height == 0 {
 			dropdown_clear_focus()
 			cancel_viewport_gesture(&navigation)
-			glfw.WaitEvents()
+			if video_active(&video.job) || video.check.encoder.pid != 0 {
+				video_dialog_update(&video, &sim)
+				if !video_active(&video.job) do glfw.WaitEventsTimeout(0.015)
+			} else {
+				glfw.WaitEvents()
+			}
 			previous_tick = time.tick_now()
 			continue
 		}
@@ -215,7 +225,7 @@ run :: proc() -> bool {
 		// a pause, a return to configuration or a request to close.
 		completed_steps := integration_batch_complete(&sim)
 
-		// Exporting blocks the application once its progress dialog is on
+		// PNG export blocks the application once its progress dialog is on
 		// screen. The simulation is paused or configuring, so no batch is in
 		// flight, and keys pressed meanwhile are discarded.
 		if export_dialog.stage == .Exporting && export_dialog.progress_frames >= EXPORT_PROGRESS_FRAMES {
@@ -231,12 +241,12 @@ run :: proc() -> bool {
 		if layout.footer_y > 0 {
 			gui_simulation_sidebar(&gui, layout, &preset, &settings, &phase, &restart, simulation_error)
 		}
-		open_export := gui_export_footer(layout, sim_created)
+		open_image, open_video := gui_export_footer(layout, sim_created)
 		if gui_captures_keyboard() do keys = {}
 
 		// An explicit GUI action wins. For simultaneous shortcuts, returning
 		// to configuration, restarting, and playback take priority over export.
-		if phase == phase_before_gui && restart == .None && !open_export && navigation.gesture == .None {
+		if phase == phase_before_gui && restart == .None && !open_image && !open_video && navigation.gesture == .None {
 			if keys.escape {
 				phase = .Configuring
 			} else if keys.restart != .None {
@@ -244,7 +254,7 @@ run :: proc() -> bool {
 			} else if keys.space && sim_created {
 				phase = .Paused if phase == .Running else .Running
 			} else {
-				open_export = keys.export_image
+				open_image = keys.export_image
 			}
 		}
 		if restart == .New_Seed do settings.seed = rand.uint64()
@@ -285,9 +295,14 @@ run :: proc() -> bool {
 		if !sim_created do phase = .Configuring
 		// Open on the state selected by this frame's edits. Exporting pauses
 		// a running simulation, which then stays paused.
-		if open_export && sim_created && export_dialog.stage == .Closed {
+		if (open_image || open_video) && sim_created && !export_open {
 			if phase == .Running do phase = .Paused
-			export_dialog_open(&export_dialog)
+			export_open = true
+			if open_video {
+				video_dialog_open(&video, simulated_time(&sim))
+			} else {
+				export_dialog_open(&export_dialog)
+			}
 			keys.fullscreen = false
 		}
 
@@ -335,7 +350,7 @@ run :: proc() -> bool {
 		if sim_created {
 			viewport = simulation_viewport(layout, settings.dims)
 		}
-		accept_navigation := !escape && window_focused && export_dialog.stage == .Closed
+		accept_navigation := !escape && window_focused && !export_open
 		gui_navigate_viewport(&navigation, viewport, grid, accept_navigation, keys)
 		gui_top_bar(layout, &navigation.camera, grid, statistics, gui.bold_font)
 
@@ -385,11 +400,28 @@ run :: proc() -> bool {
 				visualization_settings,
 				gui.bold_font,
 			)
+		} else if video.job.stage != .Closed {
+			gui_video_dialog(
+				&video,
+				&sim,
+				&visual,
+				camera_region(navigation.camera, grid),
+				viewport.framebuffer.size,
+				visualization_settings,
+				gui.bold_font,
+			)
 		}
 
 		gui_render()
 		dropdown_end_frame(escape)
+		// On Wayland even a hidden window can block in a synchronized swap.
+		// Pace export presentations by the work budget, independent of vsync.
+		if active := video_active(&video.job); active != uncapped {
+			uncapped = active
+			glfw.SwapInterval(0 if uncapped else 1)
+		}
 		glfw.SwapBuffers(window)
+		video_dialog_update(&video, &sim)
 		// Keep this frame's GUI and GL geometry on the same window size.
 		if fullscreen {
 			if requested_width > 0 {

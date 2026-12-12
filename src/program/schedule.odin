@@ -97,6 +97,48 @@ advance_interactive :: proc(sim: ^Simulation_Instance, frame_seconds: f64) -> (s
 	return steps
 }
 
+// The clock must resolve the endpoint snapping tolerance. This limits
+// absolute targets to 2^28 nominal timesteps, including a requested range's
+// exclusive end. Subnormals can compare equal to zero in this environment.
+@(private = "file")
+target_clock_problem :: proc(dt, target: f64) -> cstring {
+	if !(target >= 0 && target <= max(f64)) || (target == 0 && transmute(u64)target << 1 != 0) {
+		return "Simulated times must be finite, representable and nonnegative."
+	}
+	if !(dt >= math.F32_MIN && target * math.F64_EPSILON <= target_tolerance(dt)) {
+		return fmt.ctprintf(
+			"The integration clock supports times up to %.12g at this timestep.",
+			target_tolerance(dt) / math.F64_EPSILON,
+		)
+	}
+	return nil
+}
+
+@(private = "file")
+target_tolerance :: proc(dt: f64) -> f64 {
+	return dt * (math.F32_EPSILON / 2)
+}
+
+// Preflight equally spaced, indexed targets over [start, end). Before
+// the completed time, advancement starts from the initial conditions.
+// Allow rounding in division, multiplication and addition at both ends
+// of each interval without walking a potentially enormous target list.
+target_range_problem :: proc(sim: ^Simulation_Instance, start, end: f64, count: int) -> cstring {
+	dt := f64(sim.dt)
+	if issue := target_clock_problem(dt, start); issue != nil do return issue
+	if issue := target_clock_problem(dt, end); issue != nil do return issue
+	if end <= start do return "End time must be later than start time."
+	now := simulated_time(sim)
+	origin := now if start >= now else 0
+	if start > origin && start - origin < math.F32_MIN {
+		return "The advance to the start time is too small for an FP32 step."
+	}
+	if count > 1 && (end - start) / f64(count) < math.F32_MIN + 4 * math.F64_EPSILON * end {
+		return "The simulated time between targets is too small. Increase the span or use fewer frames."
+	}
+	return nil
+}
+
 // Submit at most one batch. Complete it and repeat with the same target
 // until reached. Only then does the GPU state represent that logical time.
 // Partitioning at different targets changes the Euler trajectory. Even a
@@ -106,21 +148,14 @@ advance_toward_time :: proc(sim: ^Simulation_Instance, target: f64) -> (reached:
 	assert(sim.schedule.batch_steps == 0)
 	now := simulated_time(sim)
 	dt := f64(sim.dt)
-	// Subnormals can compare equal to zero in the application environment.
-	if !(target >= now && target <= max(f64)) || (target == 0 && transmute(u64)target << 1 != 0) {
-		return false, "Target time must be finite, representable and at or after the completed time."
-	}
+	if issue := target_clock_problem(dt, target); issue != nil do return false, issue
+	if target < now do return false, "Target time precedes the completed time."
 	if target == now do return true, nil
 
 	// Resolve the interval from its anchor, independent of batch boundaries.
 	// Snap within half an FP32 relative epsilon of a nominal step, including
 	// just above a multiple where a spurious residual would otherwise follow.
-	// Require FP64 clock resolution at least this fine before converting counts.
-	// This limits absolute targets to 2^28 nominal timesteps.
-	tolerance := dt * (math.F32_EPSILON / 2)
-	if !(dt >= math.F32_MIN && target * math.F64_EPSILON <= tolerance) {
-		return false, "Target time or timestep exceeds the integration clock's resolution."
-	}
+	tolerance := target_tolerance(dt)
 	span := target - sim.anchor_time
 	full := int(math.floor(span / dt))
 	tail := span - f64(full) * dt

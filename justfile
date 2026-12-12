@@ -36,7 +36,8 @@ export bench_flags := ""
 run *extra: _build-imgui
     mkdir -p build
     odin build src/program {{common_flags}} {{release_flags}} -out:build/primordia "$@"
-    @renice --priority "$default_nice" -p "$$" >/dev/null && \
+    @export PRIMORDIA_LAUNCHER_PID={{just_pid()}} && \
+        renice --priority "$default_nice" -p "$$" >/dev/null && \
         exec taskset -c "$default_cpu" build/primordia
 
 # Run the debug application; optional compiler flags follow the recipe name.

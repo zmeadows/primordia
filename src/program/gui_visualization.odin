@@ -442,13 +442,22 @@ show_feedback :: proc(sidebar: ^Visualization_Sidebar, field: Numeric_Field) {
 // valid UTF-8, where that start is at most 3 bytes back, so truncated text
 // holds at least CAPACITY - 1 - 3 bytes. The buffer's headroom beyond
 // MAX_LENGTH makes that too long, so truncated text is rejected.
-numeric_field :: proc(label: cstring, value: f64, single: bool) -> (applied: bool, result: f64, problem: cstring) {
+numeric_field :: proc(
+	label: cstring,
+	value: f64,
+	single: bool,
+	minimum_digits: i32 = 1,
+) -> (
+	applied: bool,
+	result: f64,
+	problem: cstring,
+) {
 	MAX_LENGTH :: 126
 	CAPACITY :: 132
 	#assert(CAPACITY - 1 - 3 > MAX_LENGTH)
 
 	buffer: [CAPACITY]u8
-	copy(buffer[:CAPACITY - 1], string(format_number(value, single)))
+	copy(buffer[:CAPACITY - 1], string(format_number(value, single, minimum_digits)))
 	text := cstring(raw_data(buffer[:]))
 
 	imgui.PushItemFlag({.LiveEditOnInputText}, false)
@@ -481,12 +490,12 @@ get_clipboard_text :: proc "c" (ctx: ^imgui.Context) -> cstring {
 	return pasted
 }
 
-// The shortest %g text, of at most 17 significant digits, that parse_number
+// The first %g text, through 17 significant digits, that parse_number
 // reads back as value, so that applying it unedited never changes the value.
-format_number :: proc(value: f64, single: bool) -> cstring {
+format_number :: proc(value: f64, single: bool, minimum_digits: i32 = 1) -> cstring {
 	buffer: [32]u8
 	text := cstring(raw_data(buffer[:]))
-	for digits in i32(1) ..= 17 {
+	for digits in minimum_digits ..= 17 {
 		libc.snprintf(raw_data(buffer[:]), len(buffer), "%.*g", digits, value)
 		parsed := libc.strtod(text, nil)
 		matches := f32(parsed) == f32(value) if single else parsed == value

@@ -9,19 +9,11 @@ import "core:hash"
 import "core:image"
 import "core:image/png"
 import "core:os"
-import "core:strings"
 import "core:time"
 
 import "primordia:rds"
 import rds_gpu "primordia:rds/gpu"
 import "primordia:visualization"
-
-// The default destination, within the home directory. The application
-// creates only this directory if it is missing.
-DEFAULT_EXPORT_DIRECTORY :: "Pictures/Primordia"
-EXPORT_STEM_PREFIX :: "primordia_"
-NAME_MAX :: 255 // bytes in a Linux file name
-PATH_MAX :: 4096 // bytes in a Linux path, including the terminating null
 
 // The largest density whose pixels per meter fit the PNG pHYs chunk.
 MAX_PPI :: (int(max(i32)) * 254 + 126) / 10000
@@ -51,19 +43,17 @@ Simulation_Provenance :: struct {
 
 // The strings refer to storage that must outlive the export.
 Image_Export_Request :: struct {
-	directory, path:  string, // an absolute directory, and the file to write in it
-	create_directory: bool,
-	replace:          bool, // replacing an existing file at path was confirmed
-	region:           visualization.Visible_Region,
-	settings:         visualization.Settings,
-	sampling:         visualization.Sampling,
-	pixel_scale:      f32,
-	size:             [2]int,
-	depth:            visualization.Color_Depth,
-	compression:      PNG_Compression,
-	ppi:              int,
-	provenance:       Simulation_Provenance,
-	embed_simulation: bool,
+	using destination: Export_Destination,
+	region:            visualization.Visible_Region,
+	settings:          visualization.Settings,
+	sampling:          visualization.Sampling,
+	pixel_scale:       f32,
+	size:              [2]int,
+	depth:             visualization.Color_Depth,
+	compression:       PNG_Compression,
+	ppi:               int,
+	provenance:        Simulation_Provenance,
+	embed_simulation:  bool,
 }
 
 // The reason the PNG encoder cannot encode an RGB image of size pixels, or nil.
@@ -83,58 +73,6 @@ png_problem :: proc(size: [2]int, depth: visualization.Color_Depth) -> cstring {
 		return "The image is too large for the PNG encoder's output buffer."
 	}
 	return nil
-}
-
-// The stem following the highest index N of the directory's primordia_N.png
-// files. Indices are decimal digit strings compared and incremented as text,
-// so none can overflow. Gaps are not filled. An unreadable or missing
-// directory suggests primordia_1.
-next_export_stem :: proc(directory: string, allocator: runtime.Allocator) -> string {
-	highest := "0"
-	entries, err := os.read_all_directory_by_path(directory, context.temp_allocator)
-	if err == nil {
-		for entry in entries {
-			name := entry.name
-			if !strings.has_prefix(name, EXPORT_STEM_PREFIX) || !strings.has_suffix(name, ".png") do continue
-			digits := name[len(EXPORT_STEM_PREFIX):len(name) - len(".png")]
-			if len(digits) == 0 || strings.trim_left(digits, "0123456789") != "" do continue
-
-			digits = strings.trim_left(digits, "0")
-			if digits == "" do digits = "0"
-			if len(digits) > len(highest) || (len(digits) == len(highest) && digits > highest) do highest = digits
-		}
-	}
-
-	// A leading zero absorbs the carry out of the most significant digit.
-	next := make([]u8, len(highest) + 1, context.temp_allocator)
-	next[0] = '0'
-	copy(next[1:], highest)
-	i := len(next) - 1
-	for next[i] == '9' {
-		next[i] = '0'
-		i -= 1
-	}
-	next[i] += 1
-	digits := string(next[1:]) if next[0] == '0' else string(next)
-	return strings.concatenate({EXPORT_STEM_PREFIX, digits}, allocator)
-}
-
-// The reason a stem cannot name a PNG file directly within a directory, or
-// nil. The appended .png extension rules out the names . and ..
-export_stem_problem :: proc(stem: string) -> cstring {
-	if stem == "" do return "Enter a file name."
-	if strings.contains_rune(stem, '/') do return "The file name cannot contain /."
-	if len(stem) + len(".png") > NAME_MAX do return "The file name is too long."
-	return nil
-}
-
-// The default export directory, or an empty string without a home directory.
-// Paths are used as given, without shell expansion.
-default_export_directory :: proc(allocator: runtime.Allocator) -> string {
-	home, found := os.lookup_env("HOME", context.temp_allocator)
-	if !found || !os.is_absolute_path(home) do return ""
-	directory, _ := os.join_path({home, DEFAULT_EXPORT_DIRECTORY}, allocator)
-	return directory
 }
 
 // Renders, encodes and saves the requested image. Returns an empty string
@@ -311,48 +249,21 @@ append_text :: proc(chunks: ^[dynamic]u8, keyword, text: string) {
 
 // Writes the encoded PNG, with the metadata chunks after its header chunk, to
 // a temporary file in the destination directory and commits it only when it
-// is complete. A confirmed replacement renames the file over the destination.
-// Otherwise a hard link creates the destination and fails if a file appeared
-// there since the check, so that no file is replaced without confirmation;
-// filesystems without hard links, such as FAT, are unsupported.
+// is complete.
 @(private = "file")
 save_png :: proc(request: Image_Export_Request, encoded, metadata: []u8) -> (failure: string) {
 	// The encoder writes the signature and then the 13-byte IHDR chunk.
 	HEADER_END :: 8 + 4 + 4 + 13 + 4
 	assert(len(encoded) > HEADER_END && string(encoded[12:16]) == "IHDR")
 
-	if request.create_directory {
-		if err := os.make_directory_all(request.directory); err != nil && err != .Exist {
-			return fmt.tprintf("Could not create the directory %s: %s.", request.directory, os.error_string(err))
-		}
-	}
-
-	file, err := os.create_temp_file(request.directory, ".primordia-export-*.tmp")
-	if err != nil {
-		return fmt.tprintf("Could not create a file in %s: %s.", request.directory, os.error_string(err))
-	}
-	temporary := strings.clone(os.name(file), context.temp_allocator)
-	renamed := false
-	defer if !renamed do os.remove(temporary)
-
-	_, err = os.write(file, encoded[:HEADER_END])
+	file, problem := export_file_create(request.destination)
+	if problem != "" do return problem
+	_, err := os.write(file, encoded[:HEADER_END])
 	if err == nil do _, err = os.write(file, metadata)
 	if err == nil do _, err = os.write(file, encoded[HEADER_END:])
-	if err == nil do err = os.sync(file)
-	close_error := os.close(file)
-	if err == nil do err = close_error
-	if err != nil do return fmt.tprintf("Could not write the image in %s: %s.", request.directory, os.error_string(err))
-
-	if request.replace {
-		err = os.rename(temporary, request.path)
-		if err != nil do return fmt.tprintf("Could not replace %s: %s.", request.path, os.error_string(err))
-		renamed = true
-		return ""
-	}
-	err = os.link(temporary, request.path)
-	if err == .Exist do return fmt.tprintf("A file named %s appeared during the export. It was not replaced.", request.path)
-	if err != nil do return fmt.tprintf("Could not create %s: %s.", request.path, os.error_string(err))
-	return ""
+	result := export_file_close(file, request.destination, err == nil)
+	if err != nil do return fmt.tprintf("Could not write the image: %s. %s", os.error_string(err), result)
+	return result
 }
 
 // A byte count in binary units, such as 47.5 MiB.

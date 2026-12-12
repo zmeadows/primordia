@@ -129,6 +129,12 @@ Export_Options :: struct {
 
 // Text buffers keep headroom beyond the longest accepted text, since
 // ImGui truncates an overflowing insertion without marking it.
+Export_File_Fields :: struct {
+	directory: [PATH_MAX + 8]u8,
+	stem:      [NAME_MAX + 8]u8,
+	accepted:  [PATH_MAX]u8,
+}
+
 Image_Export_Dialog :: struct {
 	stage:            Export_Stage,
 	options:          Export_Options,
@@ -136,11 +142,9 @@ Image_Export_Dialog :: struct {
 	depth:            visualization.Color_Depth,
 	compression:      PNG_Compression,
 	embed_simulation: bool,
-	directory:        [PATH_MAX + 8]u8,
-	stem:             [NAME_MAX + 8]u8,
+	file:             Export_File_Fields,
 	request:          Image_Export_Request,
 	drawn_stage:      Export_Stage, // the stage of the previous frame's dialog
-	path:             [PATH_MAX + NAME_MAX + 8]u8,
 	progress_frames:  int,
 	failure:          [8192]u8,
 }
@@ -156,7 +160,7 @@ export_dialog_create :: proc() -> (dialog: Image_Export_Dialog) {
 	dialog.depth = .Sixteen
 	dialog.compression = .Balanced
 	dialog.embed_simulation = true
-	copy(dialog.directory[:len(dialog.directory) - 1], default_export_directory(context.temp_allocator))
+	copy(dialog.file.directory[:len(dialog.file.directory) - 1], default_export_directory(context.temp_allocator))
 	return dialog
 }
 
@@ -164,13 +168,12 @@ export_dialog_create :: proc() -> (dialog: Image_Export_Dialog) {
 export_dialog_open :: proc(dialog: ^Image_Export_Dialog) {
 	dialog.stage = .Configuring
 	dialog.options.feedback_field, dialog.options.feedback = .None, nil
-	suggest_stem(dialog)
+	suggest_stem(&dialog.file, ".png")
 }
 
-@(private = "file")
-suggest_stem :: proc(dialog: ^Image_Export_Dialog) {
+suggest_stem :: proc(dialog: ^Export_File_Fields, extension: string) {
 	dialog.stem = {}
-	stem := next_export_stem(buffer_text(dialog.directory[:]), context.temp_allocator)
+	stem := next_export_stem(buffer_text(dialog.directory[:]), extension, context.temp_allocator)
 	copy(dialog.stem[:len(dialog.stem) - 1], stem)
 }
 
@@ -216,13 +219,13 @@ export_dialog_run :: proc(
 }
 
 // The Export section at the bottom of the simulation sidebar, which does not
-// scroll with it. Returns true when Export Image is clicked.
-gui_export_footer :: proc(layout: Gui_Layout, simulation_available: bool) -> (open: bool) {
+// scroll with it. Only one dialog can be opened at a time.
+gui_export_footer :: proc(layout: Gui_Layout, simulation_available: bool) -> (image, video: bool) {
 	height := layout.sidebar_height - layout.footer_y
-	if height <= 0 do return false
+	if height <= 0 do return
 	defer imgui.End()
 	if !sidebar_begin("Simulation Export", {0, layout.footer_y}, height, {.NoScrollbar, .NoScrollWithMouse}) {
-		return false
+		return
 	}
 
 	imgui.PushStyleColorImVec4(.Text, SECTION_COLOR)
@@ -232,7 +235,7 @@ gui_export_footer :: proc(layout: Gui_Layout, simulation_available: bool) -> (op
 	hovered :: imgui.HoveredFlags_ForTooltip | imgui.HoveredFlags_AllowWhenDisabled
 
 	imgui.BeginDisabled(!simulation_available)
-	open = imgui.Button("Export Image", {width, 0})
+	image = imgui.Button("Export Image", {width, 0})
 	imgui.EndDisabled()
 	if imgui.IsItemHovered(hovered) {
 		if simulation_available {
@@ -243,11 +246,17 @@ gui_export_footer :: proc(layout: Gui_Layout, simulation_available: bool) -> (op
 	}
 
 	imgui.SameLine()
-	imgui.BeginDisabled()
-	imgui.Button("Export Video", {width, 0})
+	imgui.BeginDisabled(!simulation_available)
+	video = imgui.Button("Export Video", {width, 0})
 	imgui.EndDisabled()
-	if imgui.IsItemHovered(hovered) do imgui.SetTooltip("Video export is not available yet.")
-	return open
+	if imgui.IsItemHovered(hovered) {
+		if simulation_available {
+			imgui.SetTooltip("Export an independent simulation as an MP4 video.")
+		} else {
+			imgui.SetTooltip("Export needs a valid simulation. Correct the settings above.")
+		}
+	}
+	return
 }
 
 // Scale in visible cells, rounding each axis independently as for the
@@ -326,7 +335,6 @@ resolution_label :: proc(resolution: Export_Resolution, dims: [2]int, grid: [2]i
 	return fmt.ctprintf("%d × %d", dims.x, dims.y)
 }
 
-@(private = "file")
 dialog_heading :: proc(bold_font: ^imgui.Font, text: cstring) {
 	imgui.PushFontFloat(bold_font, 0)
 	imgui.TextUnformatted(text)
@@ -334,7 +342,6 @@ dialog_heading :: proc(bold_font: ^imgui.Font, text: cstring) {
 }
 
 // Places a row of buttons at the right edge, each at least a common width.
-@(private = "file")
 dialog_buttons :: proc(labels: []cstring) -> (width: f32) {
 	style := imgui.GetStyle()
 	width = 6 * imgui.GetFontSize()
@@ -345,7 +352,6 @@ dialog_buttons :: proc(labels: []cstring) -> (width: f32) {
 	return width
 }
 
-@(private = "file")
 accent_button :: proc(label: cstring, width: f32) -> bool {
 	imgui.PushStyleColorImVec4(.Button, ACCENT)
 	imgui.PushStyleColorImVec4(.ButtonHovered, ACCENT_HOVERED)
@@ -356,7 +362,6 @@ accent_button :: proc(label: cstring, width: f32) -> bool {
 
 // Escape answers the dialog unless it is meant for an active text field,
 // which it reverts, or a dropdown or a dialog stacked above this one.
-@(private = "file")
 dialog_escape :: proc() -> bool {
 	return(
 		!dropdown_escape_pending() &&
@@ -597,9 +602,7 @@ gui_export_configuration :: proc(
 	settings: visualization.Settings,
 	bold_font: ^imgui.Font,
 ) {
-	REPLACE_POPUP :: "##replace_export"
 	if dialog_escape() do dialog.stage = .Closed
-	style := imgui.GetStyle()
 	grid := provenance.settings.dims
 
 	dialog_heading(bold_font, "Export Image")
@@ -640,47 +643,7 @@ gui_export_configuration :: proc(
 	row_label("Format", "Lossless PNG with sRGB color, print density and creation time.")
 	imgui.TextUnformatted("PNG (lossless)")
 
-	row_label("Directory", "An absolute path. ~ and environment variables are not expanded.")
-	DIRECTORY_CAPACITY :: len(dialog.directory)
-	imgui.PushItemFlag({.LiveEditOnInputText}, false)
-	directory_applied := imgui.InputText("##directory", cstring(&dialog.directory[0]), DIRECTORY_CAPACITY)
-	imgui.PopItemFlag()
-	directory := buffer_text(dialog.directory[:])
-	if directory_applied && os.is_absolute_path(directory) && len(directory) < PATH_MAX {
-		// A clean path names the same directory and shows it plainly.
-		cleaned, _ := os.clean_path(directory, context.temp_allocator)
-		dialog.directory = {}
-		copy(dialog.directory[:DIRECTORY_CAPACITY - 1], cleaned)
-		directory = buffer_text(dialog.directory[:])
-		// A new directory has its own next index. A name the user entered is kept.
-		if is_suggested_stem(buffer_text(dialog.stem[:])) do suggest_stem(dialog)
-	}
-	directory_problem, directory_notice, create_directory := export_directory_status(directory)
-	if directory_problem != nil do error_text(directory_problem)
-	if directory_notice != nil do imgui.TextDisabledUnformatted(directory_notice)
-
-	row_label("File name", "The name of the image within the directory.")
-	extension_width := imgui.CalcTextSize(".png").x
-	imgui.SetNextItemWidth(imgui.GetContentRegionAvail().x - extension_width - style.ItemInnerSpacing.x)
-	imgui.InputText("##file_name", cstring(&dialog.stem[0]), len(dialog.stem))
-	imgui.SameLine(0, style.ItemInnerSpacing.x)
-	imgui.TextUnformatted(".png")
-	stem := buffer_text(dialog.stem[:])
-	stem_problem := export_stem_problem(stem)
-	destination_exists := false
-	if stem_problem == nil && directory_problem == nil {
-		path := fmt.tprintf("%s/%s.png", strings.trim_right(directory, "/"), stem)
-		if len(path) >= PATH_MAX do stem_problem = "The path is too long."
-		if info, err := os.lstat(path, context.temp_allocator); err == nil {
-			destination_exists = true
-			if info.type == .Directory do stem_problem = "A directory with this name exists."
-		}
-	}
-	if stem_problem != nil {
-		error_text(stem_problem)
-	} else if destination_exists {
-		imgui.TextDisabledUnformatted("A file with this name exists. Exporting asks before replacing it.")
-	}
+	file_problem, destination_exists, create_directory := gui_export_file(&dialog.file, ".png")
 	imgui.Checkbox("Embed simulation parameters", &dialog.embed_simulation)
 	tooltip(
 		"Store the preset, grid, f, k, r, s, initial condition, seed, simulated time and step count in the PNG. Standard metadata is always stored.",
@@ -719,8 +682,7 @@ gui_export_configuration :: proc(
 	); problem == nil {
 		problem = png_problem(dims, dialog.depth)
 	}
-	if problem == nil do problem = directory_problem
-	if problem == nil do problem = stem_problem
+	if problem == nil do problem = file_problem
 	if problem != nil do error_text(problem)
 
 	width := dialog_buttons({"Cancel", "Export PNG"})
@@ -728,15 +690,11 @@ gui_export_configuration :: proc(
 	imgui.SameLine()
 	imgui.BeginDisabled(problem != nil)
 	if accent_button("Export PNG", width) {
-		path := fmt.bprintf(dialog.path[:len(dialog.path) - 1], "%s/%s.png", strings.trim_right(directory, "/"), stem)
-		dialog.path[len(path)] = 0
 		// The longer side is the reference for both images, which share the
 		// view's aspect ratio. The full domain appears as at Fit to View.
 		pixel_scale := f64(max(dims.x, dims.y)) / f64(max(view_size.x, view_size.y))
 		dialog.request = {
-			directory        = directory,
-			path             = path,
-			create_directory = create_directory,
+			destination      = export_destination(&dialog.file, ".png", create_directory),
 			region           = region,
 			settings         = settings,
 			sampling         = options.sampling,
@@ -750,32 +708,94 @@ gui_export_configuration :: proc(
 		}
 		if destination_exists {
 			dropdown_clear_focus()
-			imgui.OpenPopup(REPLACE_POPUP)
+			imgui.OpenPopup("##replace_export")
 		} else {
 			dialog.stage, dialog.progress_frames = .Exporting, 0
 		}
 	}
 	imgui.EndDisabled()
 
+	if gui_confirm_replace(dialog.request.path, bold_font) {
+		dialog.request.replace = true
+		dialog.stage, dialog.progress_frames = .Exporting, 0
+	}
+}
+
+gui_export_file :: proc(
+	dialog: ^Export_File_Fields,
+	extension: cstring,
+) -> (
+	problem: cstring,
+	destination_exists, create: bool,
+) {
+	style := imgui.GetStyle()
+	row_label("Directory", "An absolute path. ~ and environment variables are not expanded.")
+	DIRECTORY_CAPACITY :: len(dialog.directory)
+	imgui.PushItemFlag({.LiveEditOnInputText}, false)
+	directory_applied := imgui.InputText("##directory", cstring(&dialog.directory[0]), DIRECTORY_CAPACITY)
+	imgui.PopItemFlag()
+	directory := buffer_text(dialog.directory[:])
+	if directory_applied && os.is_absolute_path(directory) && len(directory) < PATH_MAX {
+		// A clean path names the same directory and shows it plainly.
+		cleaned, _ := os.clean_path(directory, context.temp_allocator)
+		dialog.directory = {}
+		copy(dialog.directory[:DIRECTORY_CAPACITY - 1], cleaned)
+		directory = buffer_text(dialog.directory[:])
+		// A new directory has its own next index. A name the user entered is kept.
+		if is_suggested_stem(buffer_text(dialog.stem[:])) do suggest_stem(dialog, string(extension))
+	}
+	directory_problem, directory_notice, create_directory := export_directory_status(directory)
+	if directory_notice != nil do imgui.TextDisabledUnformatted(directory_notice)
+
+	row_label("File name", "The name of the file within the directory.")
+	extension_width := imgui.CalcTextSize(extension).x
+	imgui.SetNextItemWidth(imgui.GetContentRegionAvail().x - extension_width - style.ItemInnerSpacing.x)
+	imgui.InputText("##file_name", cstring(&dialog.stem[0]), len(dialog.stem))
+	imgui.SameLine(0, style.ItemInnerSpacing.x)
+	imgui.TextUnformatted(extension)
+	stem := buffer_text(dialog.stem[:])
+	stem_problem := export_stem_problem(stem, string(extension))
+	destination_exists = false
+	if stem_problem == nil && directory_problem == nil {
+		path := fmt.tprintf("%s/%s%s", strings.trim_right(directory, "/"), stem, extension)
+		if len(path) >= PATH_MAX do stem_problem = "The path is too long."
+		if info, err := os.lstat(path, context.temp_allocator); err == nil {
+			destination_exists = true
+			if info.type == .Directory do stem_problem = "A directory with this name exists."
+		}
+	}
+	if stem_problem == nil && destination_exists {
+		imgui.TextDisabledUnformatted("A file with this name exists. Exporting asks before replacing it.")
+	}
+	return directory_problem if directory_problem != nil else stem_problem, destination_exists, create_directory
+}
+
+export_destination :: proc(fields: ^Export_File_Fields, extension: string, create: bool) -> Export_Destination {
+	directory := strings.trim_right(buffer_text(fields.directory[:]), "/")
+	path := fmt.bprintf(fields.accepted[:], "%s/%s%s", directory, buffer_text(fields.stem[:]), extension)
+	return {directory = path[:max(1, len(directory))], path = path, create_directory = create}
+}
+
+gui_confirm_replace :: proc(path: string, bold_font: ^imgui.Font) -> (confirmed: bool) {
 	// Confirming a replacement keeps the configuration beneath it.
 	imgui.SetNextWindowPos(imgui.GetIO().DisplaySize / 2, .Always, {0.5, 0.5})
 	imgui.SetNextWindowSizeConstraints({26 * imgui.GetFontSize(), 0}, {26 * imgui.GetFontSize(), max(f32)})
 	replace_flags := imgui.WindowFlags{.NoTitleBar, .NoMove, .NoResize, .NoSavedSettings, .AlwaysAutoResize}
-	if imgui.BeginPopupModal(REPLACE_POPUP, nil, replace_flags) {
+	if imgui.BeginPopupModal("##replace_export", nil, replace_flags) {
 		dialog_heading(bold_font, "Replace existing file?")
 		imgui.Spacing()
-		imgui.TextWrappedUnformatted(fmt.ctprintf("%s", dialog.request.path))
-		imgui.TextDisabledUnformatted("The existing file is replaced only once the new image is complete.")
+		imgui.TextWrappedUnformatted(fmt.ctprintf("%s", path))
+		imgui.TextDisabledUnformatted("The existing file is replaced only once the new file is complete.")
 		buttons_width := dialog_buttons({"Cancel", "Replace"})
 		if imgui.Button("Cancel", {buttons_width, 0}) || dialog_escape() do imgui.CloseCurrentPopup()
 		imgui.SameLine()
 		if accent_button("Replace", buttons_width) {
-			dialog.request.replace = true
-			dialog.stage, dialog.progress_frames = .Exporting, 0
+			confirmed = true
 			imgui.CloseCurrentPopup()
 		}
 		imgui.EndPopup()
 	}
+	return
 }
 
 @(private = "file")
