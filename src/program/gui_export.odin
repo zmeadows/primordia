@@ -534,12 +534,26 @@ gui_export_resolution :: proc(
 			"Grid multiplier",
 			"Pixels per visible cell. Use 1 for the original grid scale or a fraction to downsample.",
 		)
-		if applied, value, issue := numeric_field("##grid_scale", options.grid_scale, false); applied {
+		// Entered text and steps propose a multiplier the same way.
+		propose_multiplier :: proc(options: ^Export_Options, value: f64, issue: cstring) {
+			issue := issue
 			if issue == nil && value <= 0 do issue = "Enter a positive grid multiplier."
 			options.feedback_field, options.feedback = .Multiplier, issue
 			if issue == nil do options.grid_scale = value
-			dims, problem = export_dimensions(options, options.resolution, grid, region)
 		}
+
+		imgui.SetNextItemWidth(step_field_width())
+		applied, value, issue := numeric_field("##grid_scale", options.grid_scale, false)
+		if applied do propose_multiplier(options, value, issue)
+		direction, fine := step_buttons(
+			"Multiply or divide by 2, or by 2^0.1 (about 1.072) with Shift.",
+			applied && options.feedback != nil,
+		)
+		if direction != 0 {
+			value, issue = number_in_range(scale_number(options.grid_scale, false, 2, direction, fine), single = false)
+			propose_multiplier(options, value, issue)
+		}
+		if applied || direction != 0 do dims, problem = export_dimensions(options, options.resolution, grid, region)
 		show_export_feedback(options, .Multiplier)
 		if problem != nil do return {}, problem
 	}

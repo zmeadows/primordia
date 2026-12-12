@@ -210,8 +210,13 @@ gui_video_configuration :: proc(
 			)
 		}
 		button_width := imgui.CalcTextSize("Use Current").x + 2 * imgui.GetStyle().FramePadding.x
-		if field < 2 do imgui.SetNextItemWidth(imgui.GetContentRegionAvail().x - button_width - imgui.GetStyle().ItemSpacing.x)
-		if applied, number, issue := numeric_field("##time", value^, false, 9); applied {
+		if field < 2 {
+			imgui.SetNextItemWidth(imgui.GetContentRegionAvail().x - button_width - imgui.GetStyle().ItemSpacing.x)
+		} else {
+			imgui.SetNextItemWidth(step_field_width())
+		}
+		applied, number, issue := numeric_field("##time", value^, false, 9)
+		if applied {
 			dialog.edit_issue = issue
 			if issue == nil do value^ = number
 		}
@@ -220,6 +225,17 @@ gui_video_configuration :: proc(
 			if imgui.Button("Use Current", {button_width, 0}) {
 				value^ = current
 				dialog.edit_issue = nil
+			}
+		} else {
+			// Timing validation reports an unusable duration, as for entered text.
+			direction, fine := step_buttons("Step by 1 s, or by 0.1 s with Shift.", applied && issue != nil)
+			if direction != 0 {
+				number, issue = number_in_range(
+					add_decimal(value^, f64(direction) * (0.1 if fine else 1)),
+					single = false,
+				)
+				dialog.edit_issue = issue
+				if issue == nil do value^ = number
 			}
 		}
 		imgui.PopID()

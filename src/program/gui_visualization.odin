@@ -196,9 +196,15 @@ gui_mathematical_field :: proc(
 		choice_combo("##reference", &config.reference, REFERENCE_NAMES, REFERENCE_DESCRIPTIONS)
 
 		if config.reference == .Explicit {
-			row_label("Concentration", "The reference concentration, in double precision.")
-			applied, value, problem := numeric_field("##explicit_reference", config.explicit_reference, single = false)
-			if applied {
+			// Entered text and steps propose a reference the same way.
+			propose_reference :: proc(
+				sidebar: ^Visualization_Sidebar,
+				config: ^visualization.Configuration,
+				rates: rds.Feed_Kill_Rates,
+				value: f64,
+				problem: cstring,
+			) {
+				problem := problem
 				if problem == nil {
 					candidate := config^
 					candidate.explicit_reference = value
@@ -206,8 +212,19 @@ gui_mathematical_field :: proc(
 				}
 				if problem == nil do config.explicit_reference = value
 				sidebar^ = {.Explicit_Reference, problem, problem != nil}
-				edited = true
 			}
+
+			stacked_label("Concentration", "The reference concentration, in double precision.")
+			imgui.SetNextItemWidth(step_field_width())
+			applied, value, problem := numeric_field("##explicit_reference", config.explicit_reference, single = false)
+			if applied do propose_reference(sidebar, config, rates, value, problem)
+			direction, fine := step_buttons("Step by 0.0001, or by 1e-05 with Shift.", applied && sidebar.rejected)
+			if direction != 0 {
+				step := f64(direction) * (0.00001 if fine else 0.0001)
+				value, problem = number_in_range(add_decimal(config.explicit_reference, step), single = false)
+				propose_reference(sidebar, config, rates, value, problem)
+			}
+			edited |= applied || direction != 0
 			show_feedback(sidebar, .Explicit_Reference)
 		} else {
 			// The field resolves the reference the same way from the same rates.
@@ -239,23 +256,26 @@ gui_mathematical_field :: proc(
 	switch n.transform {
 	case .Linear:
 		if unsigned {
-			row_label("Minimum", "Values at or below the minimum have zero intensity.")
+			stacked_label("Minimum", "Values at or below the minimum have zero intensity.")
 			edited |= edit_limit(sidebar, config, .Lower_Limit)
-			row_label("Maximum", "Values at or above the maximum have full intensity.")
+			stacked_label("Maximum", "Values at or above the maximum have full intensity.")
 			edited |= edit_limit(sidebar, config, .Upper_Limit)
 		} else {
-			row_label("Magnitude limit", "Values map linearly to [-1, 1]. Magnitudes at or above the limit saturate.")
+			stacked_label(
+				"Magnitude limit",
+				"Values map linearly to [-1, 1]. Magnitudes at or above the limit saturate.",
+			)
 			edited |= edit_limit(sidebar, config, .Upper_Limit)
 		}
 	case .Logarithmic:
-		row_label("Floor", "Magnitudes at or below the floor have zero intensity.")
+		stacked_label("Floor", "Magnitudes at or below the floor have zero intensity.")
 		edited |= edit_limit(sidebar, config, .Lower_Limit)
-		row_label("Ceiling", "Magnitudes at or above the ceiling have full intensity.")
+		stacked_label("Ceiling", "Magnitudes at or above the ceiling have full intensity.")
 		edited |= edit_limit(sidebar, config, .Upper_Limit)
 	case .Asinh:
-		row_label("Soft knee", "Smaller knees bring weaker values out of the linear regime and emphasize them.")
+		stacked_label("Soft knee", "Smaller knees bring weaker values out of the linear regime and emphasize them.")
 		edited |= edit_limit(sidebar, config, .Lower_Limit)
-		row_label("Ceiling", "Magnitudes at or above the ceiling have full intensity.")
+		stacked_label("Ceiling", "Magnitudes at or above the ceiling have full intensity.")
 		edited |= edit_limit(sidebar, config, .Upper_Limit)
 	}
 	defaults := visualization.default_normalization(config.observable, n.transform)
@@ -267,7 +287,7 @@ gui_mathematical_field :: proc(
 	#partial switch config.observable {
 	case .Curvature:
 		section("Confidence")
-		row_label(
+		stacked_label(
 			"Midpoint",
 			"The gradient magnitude, in concentration/cell, at which curvature confidence is one half. Increasing it suppresses more weakly defined contours.",
 		)
@@ -275,7 +295,7 @@ gui_mathematical_field :: proc(
 		imgui.TextDisabledUnformatted("Gradient magnitude, concentration/cell")
 	case .Shape_Index:
 		section("Confidence")
-		row_label(
+		stacked_label(
 			"Midpoint",
 			"The curvedness of the Hessian, in concentration/cell², at which shape confidence is one half. Increasing it suppresses more weakly defined shapes.",
 		)
@@ -296,6 +316,13 @@ row_label :: proc(label: cstring, description: cstring) {
 	tooltip(description)
 	imgui.SameLine(imgui.GetStyle().WindowPadding.x + LABEL_COLUMN_WIDTH * imgui.GetFontSize())
 	imgui.SetNextItemWidth(FILL)
+}
+
+// A label above a row whose field and step buttons span the sidebar, leaving
+// room for every significant digit of the field's value.
+stacked_label :: proc(label: cstring, description: cstring) {
+	imgui.TextUnformatted(label)
+	tooltip(description)
 }
 
 // A wrapped tooltip for the previous item.
@@ -340,11 +367,15 @@ sampling_combo :: proc(
 	if next >= 0 do sampling^ = choices[next].sampling
 }
 
-// Applies an edit of one normalization limit, returning true if the field
-// applied text. Ordered limits, of a linear window or a logarithmic range,
-// cannot cross. When an edit would cross them, the other limit moves to keep
-// the window's width or the range's ratio, so the range can be moved by
-// editing its limits in either order.
+// Edits one normalization limit, returning true if the field applied text or
+// a step. Ordered limits, of a linear window or a logarithmic range, cannot
+// cross. When an edit would cross them, the other limit moves to keep the
+// window's width or the range's ratio, so the range can be moved by editing
+// its limits in either order.
+//
+// Linear limits step by 1% of the observable's default window or magnitude
+// limit, independent of the current limits, so that the step suits the
+// observable's scale. Logarithmic and asinh limits step by powers of ten.
 edit_limit :: proc(
 	sidebar: ^Visualization_Sidebar,
 	config: ^visualization.Configuration,
@@ -352,13 +383,17 @@ edit_limit :: proc(
 ) -> (
 	applied: bool,
 ) {
-	n := config.normalization
-	lower := field == .Lower_Limit
-	label: cstring = "##lower" if lower else "##upper"
-	value: f64
-	problem: cstring
-	applied, value, problem = numeric_field(label, f64(n.lower if lower else n.upper), single = true)
-	if applied {
+	// Entered text and steps propose a limit the same way.
+	propose_limit :: proc(
+		sidebar: ^Visualization_Sidebar,
+		config: ^visualization.Configuration,
+		field: Numeric_Field,
+		value: f64,
+		problem: cstring,
+	) {
+		n := config.normalization
+		lower := field == .Lower_Limit
+		problem := problem
 		candidate := n
 		notice: cstring
 		if problem == nil {
@@ -399,18 +434,63 @@ edit_limit :: proc(
 			sidebar^ = {field, problem, true}
 		}
 	}
+
+	lower := field == .Lower_Limit
+	label: cstring = "##lower" if lower else "##upper"
+	limit := &config.normalization.lower if lower else &config.normalization.upper
+	value: f64
+	problem: cstring
+	imgui.SetNextItemWidth(step_field_width())
+	applied, value, problem = numeric_field(label, f64(limit^), single = true)
+	if applied do propose_limit(sidebar, config, field, value, problem)
+
+	linear := config.normalization.transform == .Linear
+	defaults := visualization.default_normalization(config.observable, .Linear)
+	width, _, _ := shortest_decimal(f64(defaults.upper - defaults.lower), single = true)
+	description: cstring = POWER_OF_TEN_STEPS
+	if linear {
+		description = fmt.ctprintf(
+			"Step by %s, or by %s with Shift.",
+			format_number(width / 100, single = false),
+			format_number(width / 1000, single = false),
+		)
+	}
+	direction, fine := step_buttons(description, applied && sidebar.rejected)
+	if direction != 0 {
+		candidate: f64
+		if linear {
+			candidate = add_decimal(f64(limit^), f64(direction) * width / (1000 if fine else 100), single = true)
+		} else {
+			candidate = scale_number(f64(limit^), true, 10, direction, fine)
+		}
+		value, problem = number_in_range(candidate, single = true)
+		propose_limit(sidebar, config, field, value, problem)
+		applied = true
+	}
 	show_feedback(sidebar, field)
 	return applied
 }
 
+POWER_OF_TEN_STEPS :: "Multiply or divide by 10, or by 10^0.1 (about 1.259) with Shift."
+
 edit_midpoint :: proc(sidebar: ^Visualization_Sidebar, midpoint: ^f32) -> (applied: bool) {
-	value: f64
-	problem: cstring
-	applied, value, problem = numeric_field("##midpoint", f64(midpoint^), single = true)
-	if applied {
+	propose_midpoint :: proc(sidebar: ^Visualization_Sidebar, midpoint: ^f32, value: f64, problem: cstring) {
+		problem := problem
 		if problem == nil do problem = visualization.validate_confidence_midpoint(f32(value))
 		if problem == nil do midpoint^ = f32(value)
 		sidebar^ = {.Confidence_Midpoint, problem, problem != nil}
+	}
+
+	value: f64
+	problem: cstring
+	imgui.SetNextItemWidth(step_field_width())
+	applied, value, problem = numeric_field("##midpoint", f64(midpoint^), single = true)
+	if applied do propose_midpoint(sidebar, midpoint, value, problem)
+	direction, fine := step_buttons(POWER_OF_TEN_STEPS, applied && sidebar.rejected)
+	if direction != 0 {
+		value, problem = number_in_range(scale_number(f64(midpoint^), true, 10, direction, fine), single = true)
+		propose_midpoint(sidebar, midpoint, value, problem)
+		applied = true
 	}
 	show_feedback(sidebar, .Confidence_Midpoint)
 	return applied
@@ -537,11 +617,78 @@ parse_number :: proc(text: cstring, single: bool) -> (value: f64, problem: cstri
 	end: [^]libc.char
 	value = libc.strtod(number, &end)
 	if end != ([^]libc.char)(number)[len(s):] do return 0, SYNTAX
-	if math.is_inf(value) || math.is_nan(value) do return 0, "The value exceeds the FP64 range."
-	if single {
-		rounded := f32(value)
-		if math.is_inf(rounded) do return 0, "The value exceeds the FP32 range of ±3.4028235e38."
-		value = f64(rounded)
-	}
-	return value, nil
+	return number_in_range(value, single)
 }
+
+// A value for a numeric field, rounded to FP32 for a single-precision field,
+// or the reason it is out of range. A stepped value meets the same check as
+// parsed text.
+number_in_range :: proc(value: f64, single: bool) -> (rounded: f64, problem: cstring) {
+	if math.is_inf(value) || math.is_nan(value) do return 0, "The value exceeds the FP64 range."
+	if !single do return value, nil
+	narrowed := f32(value)
+	if math.is_inf(narrowed) do return 0, "The value exceeds the FP32 range of ±3.4028235e38."
+	return f64(narrowed), nil
+}
+
+// Multiplies value by base for a positive direction or divides it otherwise,
+// by base^0.1 for a fine step. A single-precision value starts from its
+// shortest FP32 decimal, so that 3.5e-6 times 10 rounds to the FP32 value
+// nearest 3.5e-5 rather than to a neighbor. The result is not rounded.
+scale_number :: proc(value: f64, single: bool, base: f64, direction: int, fine: bool) -> f64 {
+	start, _, _ := shortest_decimal(value, single)
+	factor := math.pow(base, 0.1) if fine else base
+	return start * factor if direction > 0 else start / factor
+}
+
+// The width that leaves room for step_buttons after a field on this line.
+step_field_width :: proc() -> f32 {
+	return imgui.GetContentRegionAvail().x - 2 * (imgui.GetFrameHeight() + imgui.GetStyle().ItemInnerSpacing.x)
+}
+
+// Minus and plus buttons after the preceding item, on its line, which repeat
+// while held. Returns -1 or 1 for a press or repeat, with whether Shift asks
+// for a fine step, read on every repeat. The description serves as both
+// buttons' tooltip.
+//
+// Pass rejected when the item's own pending text was rejected in this frame.
+// A repeat button presses on mouse-down, and a text field submitted earlier in
+// the frame applies its text on that same click, so the caller resolves the
+// field's text before the step. A press that ends a rejected edit, or a text
+// edit in another item, only ends that edit, for as long as it is held: it
+// would otherwise step from a value the user did not see. A field submitted
+// later applies its text through ImGui's record of the item deactivated by the
+// press, which clearing the button's active ID would overwrite, so the hold is
+// ignored instead.
+step_buttons :: proc(description: cstring, rejected := false) -> (direction: int, fine: bool) {
+	field := imgui.GetItemID()
+	size := imgui.GetFrameHeight()
+	spacing := imgui.GetStyle().ItemInnerSpacing.x
+	imgui.PushIDInt(i32(field))
+	imgui.PushItemFlag({.ButtonRepeat}, true)
+	for sign in ([2]int{-1, 1}) {
+		imgui.SameLine(0, spacing)
+		pressed := imgui.Button("-" if sign < 0 else "+", {size, size})
+		tooltip(description)
+
+		id := imgui.GetItemID()
+		if imgui.IsItemActivated() {
+			previous := imgui.GetCurrentContext().ActiveIdPreviousFrame
+			ended_edit := rejected || (previous != 0 && previous != field)
+			if ended_edit {
+				ignored_step_hold = id
+			} else if ignored_step_hold == id {
+				ignored_step_hold = 0
+			}
+		}
+		if pressed && id != ignored_step_hold do direction = sign
+	}
+	imgui.PopItemFlag()
+	imgui.PopID()
+	return direction, imgui.GetIO().KeyShift
+}
+
+// The step button whose current hold ended a text edit. Each activation
+// replaces it, so a stale value is harmless.
+@(private = "file")
+ignored_step_hold: imgui.ID

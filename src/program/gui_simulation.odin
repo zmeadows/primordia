@@ -168,18 +168,18 @@ gui_simulation_sidebar :: proc(
 	if primary_section("Reaction", gui.bold_font) {
 		imgui.BeginDisabled(configuration_disabled)
 		symbol_label("f", "Feed rate")
-		input_decimal("##f", &settings.fk.f, 0.0001)
+		input_decimal("##f", &settings.fk.f, 0.0001, 0.00001)
 		symbol_label("k", "Kill rate")
-		input_decimal("##k", &settings.fk.k, 0.0001)
+		input_decimal("##k", &settings.fk.k, 0.0001, 0.00001)
 		imgui.EndDisabled()
 	}
 
 	if primary_section("Diffusion", gui.bold_font) {
 		imgui.BeginDisabled(configuration_disabled)
 		symbol_label("r", "Diffusion ratio D_A / D_B")
-		input_decimal("##r", &settings.diffusion.r, 0.1)
+		input_decimal("##r", &settings.diffusion.r, 0.1, 0.01)
 		symbol_label("s", "Diffusion scale, with D_A = s²")
-		input_decimal("##s", &settings.diffusion.s, 0.1)
+		input_decimal("##s", &settings.diffusion.s, 0.1, 0.01)
 		imgui.Checkbox("Auto-scale with resolution", &gui.auto_scale_diffusion)
 		imgui.SetItemTooltip(
 			"Adjust s when changing grid dimensions to preserve physical domain area.\nDisable to change domain size instead.",
@@ -275,47 +275,63 @@ gui_simulation_sidebar :: proc(
 // An FP64 field showing the shortest decimal that parses back to its value.
 // ImGui parses the displayed text again when a field loses focus, so a shorter
 // display format would round the value merely by clicking the field. The step
-// buttons add in decimal: the sum is rounded to the decimal places of the value
-// or the step, so 0.05 + 0.0001 gives 0.0501 rather than accumulating binary
-// representation error. Values are neither clamped nor validated here.
-input_decimal :: proc(label: cstring, value: ^f64, step: f64) {
-	value_digits, value_exponent := shortest_decimal(value^)
+// buttons add in decimal through add_decimal, by the fine step while Shift is
+// held. Values are neither clamped nor validated here.
+//
+// ImGui silently keeps the value when it cannot parse the text, so a step
+// pressed by the click that ends such an edit is not applied, rather than
+// stepping from a value the edit appeared to replace. Text that parses to the
+// current value is indistinguishable and also blocks that step. InputScalar
+// marks its item edited only when the value changes, so whether the text
+// changed comes from ImGui's internal item status.
+input_decimal :: proc(label: cstring, value: ^f64, step, fine_step: f64) {
+	_, value_digits, _ := shortest_decimal(value^)
 	format := fmt.ctprintf("%%.%dg", value_digits)
 
-	button_size := imgui.GetFrameHeight()
-	spacing := imgui.GetStyle().ItemInnerSpacing.x
-	imgui.SetNextItemWidth(imgui.GetContentRegionAvail().x - 2 * (button_size + spacing))
+	before := value^
+	imgui.SetNextItemWidth(step_field_width())
 	imgui.InputScalar(label, .Double, value, format = format, flags = {.CharsScientific})
+	text_applied := .EditedInternal in imgui.GetCurrentContext().LastItemData.StatusFlags
+	rejected := text_applied && value^ == before
 
-	imgui.PushID(label)
-	imgui.PushItemFlag({.ButtonRepeat}, true)
-	for direction, i in ([2]f64{-1, 1}) {
-		imgui.SameLine(0, spacing)
-		if !imgui.Button("-" if i == 0 else "+", {button_size, button_size}) do continue
+	description := fmt.ctprintf(
+		"Step by %s, or by %s with Shift.",
+		format_number(step, single = false),
+		format_number(fine_step, single = false),
+	)
+	direction, fine := step_buttons(description, rejected)
+	if direction != 0 do value^ = add_decimal(value^, f64(direction) * (fine_step if fine else step))
+}
 
-		step_digits, step_exponent := shortest_decimal(step)
-		places := max(int(value_digits) - 1 - value_exponent, int(step_digits) - 1 - step_exponent, 0)
-		sum := value^ + direction * step
-		_, sum_exponent := shortest_decimal(sum)
-		digits := i32(clamp(sum_exponent + places + 1, 1, 17))
+// value + step, rounded to the decimal places of value or step, so that
+// 0.05 + 0.0001 gives 0.0501 rather than accumulating binary representation
+// error. A single-precision value starts from its shortest FP32 decimal; the
+// caller rounds the result to FP32.
+add_decimal :: proc(value, step: f64, single := false) -> f64 {
+	start, value_digits, value_exponent := shortest_decimal(value, single)
+	_, step_digits, step_exponent := shortest_decimal(step)
+	places := max(int(value_digits) - 1 - value_exponent, int(step_digits) - 1 - step_exponent, 0)
+	sum := start + step
+	_, _, sum_exponent := shortest_decimal(sum)
+	digits := i32(clamp(sum_exponent + places + 1, 1, 17))
 
-		buffer: [32]u8
-		libc.snprintf(raw_data(buffer[:]), len(buffer), "%.*e", digits - 1, sum)
-		value^ = libc.strtod(cstring(raw_data(buffer[:])), nil)
-	}
-	imgui.PopItemFlag()
-	imgui.PopID()
+	buffer: [32]u8
+	libc.snprintf(raw_data(buffer[:]), len(buffer), "%.*e", digits - 1, sum)
+	return libc.strtod(cstring(raw_data(buffer[:])), nil)
 }
 
 // The fewest significant digits, at most 17, whose correctly rounded decimal
-// parses back to value, and the decimal exponent of that decimal. Uses the C
-// library that ImGui uses to format and parse its fields.
-shortest_decimal :: proc(value: f64) -> (digits: i32, exponent: int) {
+// parses back to value, or to its FP32 value for a single-precision value,
+// with that decimal and its exponent. Uses the C library that ImGui uses to
+// format and parse its fields.
+shortest_decimal :: proc(value: f64, single := false) -> (decimal: f64, digits: i32, exponent: int) {
 	buffer: [32]u8
 	text := cstring(raw_data(buffer[:]))
 	for digits = 1;; digits += 1 {
 		libc.snprintf(raw_data(buffer[:]), len(buffer), "%.*e", digits - 1, value)
-		if digits == 17 || libc.strtod(text, nil) == value do break
+		decimal = libc.strtod(text, nil)
+		matches := f32(decimal) == f32(value) if single else decimal == value
+		if digits == 17 || matches do break
 	}
 	for c, i in buffer {
 		if c == 'e' {
@@ -323,7 +339,7 @@ shortest_decimal :: proc(value: f64) -> (digits: i32, exponent: int) {
 			break
 		}
 	}
-	return digits, exponent
+	return decimal, digits, exponent
 }
 
 // Explains a failed simulation creation where the settings identify the cause.

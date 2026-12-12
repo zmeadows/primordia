@@ -49,8 +49,9 @@
   stages. Sampling stays separate from preset comparison and restoration.
   The visualization package remains the authority for observable classification
   and for accepting limits, midpoints and references; the sidebar adds only
-  text parsing and the policy that crossing ordered limits moves the other
-  limit, keeping a linear window's width or a logarithmic range's ratio.
+  text parsing, step buttons and the policy that crossing ordered limits
+  moves the other limit, keeping a linear window's width or a logarithmic
+  range's ratio. Stepped values take the same validation as entered text.
 - Field update and rendering take place before sidebar edits so a preset's
   two stages first appear together on the next frame. The sidebar reports
   errors and effective sampling from the completed update. Equilibrium
@@ -67,6 +68,14 @@
   characters as spaces, and `parse_number` checks the full syntax before
   `strtod`. This build stores characters beyond U+FFFF as U+FFFD, which the
   parser rejects.
+- Step buttons are ImGui repeat buttons, which press on mouse-down. A text
+  field submitted earlier in the frame applies its text on that click before
+  the button runs; one submitted later applies it afterwards from
+  `DeactivatedItemData`, which holds one item. `ClearActiveID` on the button
+  in that frame overwrote it and silently lost the later field's text, so a
+  press that ends a text edit ignores its hold instead. `InputScalar` marks
+  its item edited only when the value changes; `EditedInternal` still shows
+  that its text changed.
 - ImGui truncates an overflowing insertion before the UTF-8 character that
   straddles the buffer's end (`STB_TEXTEDIT_INSERTCHARS`), so a full buffer
   does not mark truncated text: a 126-byte number followed by a pasted `−`

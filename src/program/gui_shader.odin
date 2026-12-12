@@ -62,7 +62,11 @@ gui_scientific_shader :: proc(settings: ^visualization.Scientific_Settings, obse
 		imgui.Checkbox("Invert palette", &settings.invert_palette)
 		if settings.distribution == .Bands {
 			row_label("Band count", "The number of equal intervals across the normalized domain.")
+			imgui.SetNextItemWidth(step_field_width())
 			imgui.SliderInt("##bands", &settings.bands, 2, 32, flags = {.NoInput})
+			if direction, _ := step_buttons("Step by 1."); direction != 0 {
+				settings.bands = clamp(settings.bands + i32(direction), 2, 32)
+			}
 		}
 	}
 
@@ -70,9 +74,18 @@ gui_scientific_shader :: proc(settings: ^visualization.Scientific_Settings, obse
 	if !contours_only do imgui.Checkbox("Show contours", &settings.show_contours)
 	if contours_only || settings.show_contours {
 		row_label("Levels", "Evenly spaced interior levels of the normalized signal.")
+		imgui.SetNextItemWidth(step_field_width())
 		imgui.SliderInt("##levels", &settings.levels, 1, 20, flags = {.NoInput})
+		if direction, _ := step_buttons("Step by 1."); direction != 0 {
+			settings.levels = clamp(settings.levels + i32(direction), 1, 20)
+		}
 		row_label("Line thickness", "Width in framebuffer pixels.")
+		imgui.SetNextItemWidth(step_field_width())
 		imgui.SliderFloat("##thickness", &settings.thickness, 0.5, 4, "%.2f px", {.NoInput})
+		if direction, fine := step_buttons("Step by 0.1 px, or by 0.01 px with Shift."); direction != 0 {
+			thickness := add_decimal(f64(settings.thickness), f64(direction) * (0.01 if fine else 0.1), single = true)
+			settings.thickness = f32(clamp(thickness, 0.5, 4))
+		}
 		row_label("Line color", "The contour color before confidence blending.")
 		color_setting("##line", &settings.line_color)
 	}
