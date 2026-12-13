@@ -41,6 +41,9 @@
   a failed bind can leave another owner's image selected. Publish the field
   key only after dispatch and barriers pass. Shading failure leaves the
   mathematical cache usable.
+- Simulation identity and concentration changes are outside the field key.
+  The application invalidates on recreation and Euler submission. An export
+  invalidates before each render because its source can advance between frames.
 - Same-frame visualization can sample a successfully submitted Euler batch.
   Only successful timer retrieval credits its steps and endpoint. Failure
   retires the GPU owner and timer, since any earlier state may already be

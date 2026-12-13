@@ -56,6 +56,13 @@ publication. Redirecting the entered symlink cannot change the accepted
 pathname. Canonical directory components can still be renamed or replaced
 concurrently because the exporter holds no directory identity.
 
+Both formats write a temporary file in the resolved destination directory.
+Successful encoding, file sync and close precede atomic publication. Use
+`RENAME_NOREPLACE` unless the user confirmed replacement, so a competing
+writer cannot be overwritten by an unconfirmed export. File sync covers
+the contents. Crash durability of the renamed directory entry would also
+require a directory sync.
+
 Only the configured missing `~/Pictures/Primordia` can be created during
 export. Resolve its existing ancestor first and append the missing suffix
 without creating anything during validation. Filename suggestion checks the
@@ -77,10 +84,12 @@ allocation errors for the simulation description's supported field types.
 
 ## Graphics failures
 
-The job owns its simulation, timer and renderer independently of the
-viewport. Only a completed target can supply a frame. Both video and PNG
-require a submitted draw, successful readback and restored GL state before
-encoding. A skipped draw is legitimate only for an empty interactive view.
+Video owns its simulation, timer and renderer independently of the
+viewport. PNG borrows the paused simulation and its renderer while the
+application is blocked. Only a completed target can supply a frame. Both
+formats require a submitted draw, successful readback and restored GL
+state before encoding. A skipped draw is legitimate only for an empty
+interactive view.
 See [GL ownership and failure](visualization.md#gl-ownership-and-failure).
 
 ## Resources
