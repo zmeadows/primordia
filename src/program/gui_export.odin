@@ -101,11 +101,24 @@ COMPRESSION_DESCRIPTIONS := [PNG_Compression]cstring {
 }
 
 Export_Field :: enum {
-	None,
 	Multiplier,
 	Width,
 	Height,
 	Density,
+	Start_Time,
+	End_Time,
+	Duration,
+}
+
+@(rodata)
+EXPORT_FIELD_NAMES := [Export_Field]cstring {
+	.Multiplier = "Grid multiplier",
+	.Width      = "Width",
+	.Height     = "Height",
+	.Density    = "Print density",
+	.Start_Time = "Start time",
+	.End_Time   = "End time",
+	.Duration   = "Duration",
 }
 
 // The progress dialog first appears, at its own size, in its second frame.
@@ -113,17 +126,16 @@ Export_Field :: enum {
 // taken it, so the dialog is on screen before the export blocks the application.
 EXPORT_PROGRESS_FRAMES :: 3
 
-// Settings persist for the session. The custom dimension entered last is
+// Settings persist for the session. The last changed custom dimension is
 // authoritative, and the other follows the aspect ratio.
 Export_Options :: struct {
-	region:         Export_Region,
-	resolution:     Export_Resolution,
-	custom_axis:    int, // 0 for width, 1 for height
-	custom_length:  int,
-	grid_scale:     f64,
-	sampling:       visualization.Sampling,
-	feedback_field: Export_Field, // a rejected edit's field and reason, until the next edit
-	feedback:       cstring,
+	region:        Export_Region,
+	resolution:    Export_Resolution,
+	custom_axis:   int, // 0 for width, 1 for height
+	custom_length: int,
+	grid_scale:    f64,
+	sampling:      visualization.Sampling,
+	rejections:    [Export_Field]cstring,
 }
 
 // Text buffers keep headroom beyond the longest accepted text, since
@@ -166,7 +178,6 @@ export_dialog_create :: proc() -> (dialog: Image_Export_Dialog) {
 // Opens the dialog and suggests the next numbered file name in its directory.
 export_dialog_open :: proc(dialog: ^Image_Export_Dialog) {
 	dialog.stage = .Configuring
-	dialog.options.feedback_field, dialog.options.feedback = .None, nil
 	directory, _, _ := export_directory_status(buffer_text(dialog.file.directory[:]))
 	suggest_stem(&dialog.file, directory, ".png")
 }
@@ -386,7 +397,7 @@ gui_export_dialog :: proc(
 	camera_view: visualization.Visible_Region,
 	view_size: [2]i32,
 	settings: visualization.Settings,
-	bold_font: ^imgui.Font,
+	gui: ^Gui,
 ) {
 	if dialog.stage == .Closed {
 		dialog.drawn_stage = .Closed
@@ -432,16 +443,16 @@ gui_export_dialog :: proc(
 			camera_view,
 			view_size,
 			settings,
-			bold_font,
+			gui,
 		)
 	case .Exporting:
-		dialog_heading(bold_font, "Exporting image...")
+		dialog_heading(gui.bold_font, "Exporting image...")
 		imgui.Spacing()
 		imgui.TextUnformatted(description)
 		imgui.TextUnformatted(samples)
 		dialog.progress_frames += 1
 	case .Succeeded:
-		dialog_heading(bold_font, "Image exported")
+		dialog_heading(gui.bold_font, "Image exported")
 		imgui.Spacing()
 		imgui.TextWrappedUnformatted(fmt.ctprintf("%s", request.path))
 		imgui.TextDisabledUnformatted(description)
@@ -450,7 +461,7 @@ gui_export_dialog :: proc(
 			dialog.stage = .Closed
 		}
 	case .Failed:
-		dialog_heading(bold_font, "Export failed")
+		dialog_heading(gui.bold_font, "Export failed")
 		imgui.Spacing()
 		error_text(cstring(raw_data(dialog.failure[:])))
 		imgui.PushStyleColorImVec4(.Text, imgui.GetStyle().Colors[imgui.Col.TextDisabled])
@@ -516,7 +527,8 @@ gui_export_resolution :: proc(
 		next_resolution = dropdown_cycle_enum(options.resolution, resolution_combo.step)
 	}
 	if next_resolution != options.resolution {
-		options.feedback_field, options.feedback = .None, nil
+		options.rejections[.Multiplier] = nil
+		options.rejections[.Width], options.rejections[.Height] = nil, nil
 		if next_resolution == .Custom {
 			// Start from the shorter side, falling back to the grid when
 			// the multiplier cannot produce valid dimensions.
@@ -537,23 +549,25 @@ gui_export_resolution :: proc(
 		propose_multiplier :: proc(options: ^Export_Options, value: f64, issue: cstring) {
 			issue := issue
 			if issue == nil && value <= 0 do issue = "Enter a positive grid multiplier."
-			options.feedback_field, options.feedback = .Multiplier, issue
+			options.rejections[.Multiplier] = issue
 			if issue == nil do options.grid_scale = value
 		}
 
 		imgui.SetNextItemWidth(step_field_width())
-		applied, value, issue := numeric_field("##grid_scale", options.grid_scale, false)
-		if applied do propose_multiplier(options, value, issue)
+		submitted, value, issue := numeric_field("##grid_scale", options.grid_scale, false)
+		if submitted do propose_multiplier(options, value, issue)
 		direction, fine := step_buttons(
 			"Multiply or divide by 2, or by 2^0.1 (about 1.072) with Shift.",
-			applied && options.feedback != nil,
+			submitted && options.rejections[.Multiplier] != nil,
 		)
 		if direction != 0 {
 			value, issue = number_in_range(scale_number(options.grid_scale, false, 2, direction, fine), single = false)
 			propose_multiplier(options, value, issue)
 		}
-		if applied || direction != 0 do dims, problem = export_dimensions(options, options.resolution, grid, region)
-		show_export_feedback(options, .Multiplier)
+		if submitted || direction != 0 do dims, problem = export_dimensions(options, options.resolution, grid, region)
+		if reason := options.rejections[.Multiplier]; reason != nil {
+			show_rejection(EXPORT_FIELD_NAMES[.Multiplier], reason, format_number(options.grid_scale, false))
+		}
 		if problem != nil do return {}, problem
 	}
 
@@ -573,25 +587,29 @@ gui_export_resolution :: proc(
 		}
 		label: cstring = "##width" if axis == 0 else "##height"
 		imgui.SetNextItemWidth(input_width)
-		applied, value, issue := whole_number_field(
+		submitted, value, issue := whole_number_field(
 			label,
 			u64(dims[axis]),
 			u64(max(i32)),
 			"Dimensions are limited to 2147483647 pixels.",
 		)
-		if applied && issue == nil && value < 1 do issue = "Enter at least 1."
+		if submitted && issue == nil && value < 1 do issue = "Enter at least 1."
 		field := Export_Field.Width if axis == 0 else Export_Field.Height
-		if applied && custom {
-			options.feedback_field, options.feedback = field, issue
-			if issue == nil {
+		if submitted && custom {
+			// Reconfirming a rounded dimension must not change the source axis.
+			options.rejections[field] = issue
+			if issue == nil && int(value) != dims[axis] {
 				options.custom_axis, options.custom_length = axis, int(value)
 				dims, problem = export_dimensions(options, .Custom, grid, region)
 			}
 		}
 	}
 	imgui.EndDisabled()
-	show_export_feedback(options, .Width)
-	show_export_feedback(options, .Height)
+	for field, axis in ([2]Export_Field{.Width, .Height}) {
+		if reason := options.rejections[field]; reason != nil {
+			show_rejection(EXPORT_FIELD_NAMES[field], reason, fmt.ctprint(dims[axis]))
+		}
+	}
 
 	return dims, problem
 }
@@ -614,12 +632,12 @@ gui_export_configuration :: proc(
 	camera_view: visualization.Visible_Region,
 	view_size: [2]i32,
 	settings: visualization.Settings,
-	bold_font: ^imgui.Font,
+	gui: ^Gui,
 ) {
 	if dialog_escape() do dialog.stage = .Closed
 	grid := provenance.settings.dims
 
-	dialog_heading(bold_font, "Export Image")
+	dialog_heading(gui.bold_font, "Export Image")
 
 	options := &dialog.options
 	region := gui_export_composition(options, grid, camera_view)
@@ -630,19 +648,21 @@ gui_export_configuration :: proc(
 		"Pixels per inch, stored in the PNG. It sets the printed size, not the pixel dimensions or the rendering.",
 	)
 	imgui.SetNextItemWidth(5 * imgui.GetFontSize())
-	if applied, value, problem := whole_number_field(
+	if submitted, value, problem := whole_number_field(
 		"##ppi",
 		u64(dialog.ppi),
 		u64(MAX_PPI),
 		"PNG stores at most 54546084 PPI.",
-	); applied {
+	); submitted {
 		if problem == nil && value < 1 do problem = "Enter at least 1."
-		options.feedback_field, options.feedback = .Density, problem
+		options.rejections[.Density] = problem
 		if problem == nil do dialog.ppi = int(value)
 	}
 	imgui.SameLine()
 	imgui.TextUnformatted("PPI")
-	show_export_feedback(options, .Density)
+	if reason := options.rejections[.Density]; reason != nil {
+		show_rejection(EXPORT_FIELD_NAMES[.Density], reason, fmt.ctprint(dialog.ppi))
+	}
 	if resolution_problem == nil {
 		inches := [2]f64{f64(dims.x), f64(dims.y)} / f64(dialog.ppi)
 		value_column()
@@ -702,6 +722,7 @@ gui_export_configuration :: proc(
 		problem = png_problem(dims, dialog.depth)
 	}
 	if problem == nil do problem = file_problem
+	if problem == nil do problem = export_rejection(gui, options)
 	if problem != nil do error_text(problem)
 
 	width := dialog_buttons({"Cancel", "Export PNG"})
@@ -734,7 +755,7 @@ gui_export_configuration :: proc(
 	}
 	imgui.EndDisabled()
 
-	if gui_confirm_replace(dialog.request.path, bold_font) {
+	if gui_confirm_replace(dialog.request.path, gui.bold_font) {
 		dialog.request.replace = true
 		dialog.stage, dialog.progress_frames = .Exporting, 0
 	}
@@ -816,10 +837,19 @@ gui_confirm_replace :: proc(path: string, bold_font: ^imgui.Font) -> (confirmed:
 	return
 }
 
-@(private = "file")
-show_export_feedback :: proc(options: ^Export_Options, field: Export_Field) {
-	if options.feedback == nil || options.feedback_field != field do return
-	error_text(fmt.ctprintf("Not applied. %s", options.feedback))
+// Both dialogs validate committed settings independently. Also require
+// explicit resolution of rejected proposals in the sidebars and this dialog.
+export_rejection :: proc(gui: ^Gui, options: ^Export_Options) -> cstring {
+	for reason, field in gui.simulation_feedback {
+		if reason != nil do return fmt.ctprintf("Cancel export, return to configuration and confirm %s with Enter.", SIMULATION_FIELD_NAMES[field])
+	}
+	for reason, field in gui.visualization_sidebar.rejections {
+		if reason != nil do return fmt.ctprintf("Cancel export and confirm %s in Mathematical Field with Enter.", VISUALIZATION_FIELD_NAMES[field])
+	}
+	for reason, field in options.rejections {
+		if reason != nil do return fmt.ctprintf("Correct or confirm %s with Enter before exporting.", EXPORT_FIELD_NAMES[field])
+	}
+	return nil
 }
 
 // An estimate of one allocation in binary units.

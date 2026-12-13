@@ -12,6 +12,8 @@ import "primordia:visualization"
 import gl "vendor:OpenGL"
 import "vendor:glfw"
 
+import "../../vendor/imgui"
+
 // Simulated time advances by 900 units per second of real time, the pace of
 // the earlier CPU application at 30 steps of 0.5 per 60 Hz frame, when the
 // integration schedule allows. Smaller timesteps take proportionally more steps.
@@ -131,7 +133,6 @@ run :: proc() -> bool {
 	visualization_preset := visualization.STARTUP_PRESET
 	visualization_settings := visualization.preset_settings(visualization_preset)
 	sampling := visualization.Sampling.Automatic
-	visualization_sidebar: Visualization_Sidebar
 
 	key_presses: Key_Presses
 	glfw.SetWindowUserPointer(window, &key_presses)
@@ -192,11 +193,11 @@ run :: proc() -> bool {
 			previous_geometry = geometry
 		}
 
-		// Honor the GUI state in which events arrived. Give a simultaneous
-		// mouse press priority, including one ImGui delivers in a later frame.
+		// WantCaptureKeyboard still describes the previous frame. Check it
+		// after NewFrame, giving both native and deferred mouse presses priority.
 		keys := Key_Presses{}
 		dropdown_input := key_presses.dropdown
-		if window_focused && !dropdown_input.clicked && !gui_captures_keyboard() && !export_open {
+		if window_focused && !dropdown_input.clicked && !imgui.IsAnyItemActive() && !gui_popup_open() && !export_open {
 			keys = key_presses
 		}
 		key_presses = {}
@@ -210,6 +211,8 @@ run :: proc() -> bool {
 		// work still has its own simulation, clock and offscreen target.
 		minimized := glfw.GetWindowAttrib(window, glfw.ICONIFIED) != 0
 		if minimized || framebuffer_width == 0 || framebuffer_height == 0 {
+			// Deliver focus loss to numeric inputs on the next drawable frame.
+			key_presses.focus_lost = focus_lost
 			dropdown_clear_focus()
 			cancel_viewport_gesture(&navigation)
 			if video_active(&video.job) || video.check.encoder.pid != 0 {
@@ -239,8 +242,8 @@ run :: proc() -> bool {
 			key_presses = {}
 		}
 
-		gui_begin_frame()
-		dropdown_begin_frame(dropdown_input, window_focused)
+		gui_begin_frame(window_focused)
+		dropdown_begin_frame(dropdown_input)
 		layout := gui_layout({framebuffer_width, framebuffer_height})
 		phase_before_gui := phase
 		restart := Restart.None
@@ -248,7 +251,7 @@ run :: proc() -> bool {
 			gui_simulation_sidebar(&gui, layout, &preset, &settings, &phase, &restart, simulation_error)
 		}
 		open_image, open_video := gui_export_footer(layout, sim_created)
-		if gui_captures_keyboard() do keys = {}
+		if gui_captures_keyboard() || imgui.GetIO().MouseClicked != {} do keys = {}
 
 		// An explicit GUI action wins. For simultaneous shortcuts, returning
 		// to configuration, restarting, and playback take priority over export.
@@ -263,7 +266,10 @@ run :: proc() -> bool {
 				open_image = keys.export_image
 			}
 		}
-		if restart == .New_Seed do settings.seed = rand.uint64()
+		if restart == .New_Seed {
+			settings.seed = rand.uint64()
+			gui.simulation_feedback[.Seed] = nil
+		}
 
 		fullscreen := glfw.GetWindowMonitor(window) != nil
 		previous_dims := sim.settings.dims
@@ -284,21 +290,16 @@ run :: proc() -> bool {
 		// Bring the simulation in line with this frame's settings and phase
 		// before integrating or drawing it. Replace it when the settings change,
 		// coalescing a frame's edits, and regenerate the initial state on
-		// returning to configuration. An edit committed by clicking Start thus
-		// applies before the simulation runs.
+		// returning to configuration.
 		recreated :=
 			restart != .None || settings != sim.settings || (sim_created && phase == .Configuring && sim.steps > 0)
 		if recreated {
 			visualization.invalidate(&visual)
 			simulation_destroy(&sim)
-			sim, sim_created = simulation_create(settings)
-			simulation_error = nil
-			if !sim_created {
-				sim.settings = settings
-				simulation_error = explain_simulation_failure(settings)
-			}
+			sim, simulation_error = simulation_create(settings)
+			sim_created = simulation_error == nil
+			if !sim_created do sim.settings = settings
 		}
-		// Clicking Start can commit an invalid edit in the same frame.
 		if !sim_created do phase = .Configuring
 		// Open on the state selected by this frame's edits. Exporting pauses
 		// a running simulation, which then stays paused.
@@ -387,7 +388,7 @@ run :: proc() -> bool {
 		sample_factor := visual.sample_factor if visual.field_valid else 0
 		if layout.sidebar_height > 0 {
 			gui_visualization_sidebar(
-				&visualization_sidebar,
+				&gui.visualization_sidebar,
 				layout,
 				&visualization_preset,
 				&visualization_settings,
@@ -415,7 +416,7 @@ run :: proc() -> bool {
 				camera_region(navigation.camera, grid),
 				viewport.framebuffer.size,
 				visualization_settings,
-				gui.bold_font,
+				&gui,
 			)
 		} else if video.job.stage != .Closed {
 			gui_video_dialog(
@@ -425,7 +426,7 @@ run :: proc() -> bool {
 				camera_region(navigation.camera, grid),
 				viewport.framebuffer.size,
 				visualization_settings,
-				gui.bold_font,
+				&gui,
 			)
 		}
 

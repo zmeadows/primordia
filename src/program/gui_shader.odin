@@ -136,7 +136,12 @@ color_setting :: proc(id: cstring, color: ^[3]f32) {
 
 	rgba := [4]f32{color.r, color.g, color.b, 1}
 	flags := imgui.ColorEditFlags{.NoAlpha, .NoLabel} + imgui.ColorEditFlags_DisplayMask_
-	if imgui.ColorPicker4("##picker", &rgba, flags, &color_edit.original[0]) do color^ = rgba.rgb
+	if imgui.ColorPicker4("##picker", &rgba, flags, &color_edit.original[0]) {
+		// Native hex input accepts signed components. Preview only valid sRGB.
+		if 0 <= rgba.r && rgba.r <= 1 && 0 <= rgba.g && rgba.g <= 1 && 0 <= rgba.b && rgba.b <= 1 {
+			color^ = rgba.rgb
+		}
+	}
 
 	width := dialog_buttons({"Cancel", "Done"})
 	if imgui.Button("Cancel", {width, 0}) {

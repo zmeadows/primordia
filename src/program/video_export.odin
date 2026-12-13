@@ -93,11 +93,13 @@ video_prepare :: proc(job: ^Video_Export, source: ^Simulation_Instance) -> strin
 	r := &job.request
 	ok: bool
 	if r.timing.start < simulated_time(source) {
-		job.sim, ok = simulation_create(source.settings)
+		issue: cstring
+		job.sim, issue = simulation_create(source.settings)
+		if issue != nil do return string(issue)
 	} else {
 		job.sim, ok = simulation_clone(source)
+		if !ok do return "Could not allocate an independent simulation for video export."
 	}
-	if !ok do return "Could not allocate an independent simulation for video export."
 
 	job.engine, ok = visualization.create()
 	if !ok do return "Could not initialize the video renderer."

@@ -64,8 +64,7 @@ gui_grid :: proc(dims: ^[2]int, feedback: ^Simulation_Feedback) {
 	imgui.BeginGroup()
 	controls_origin := imgui.GetCursorPos()
 
-	// Apply a text edit before handling a dropdown or transpose click that
-	// takes focus away from the input. The fields occupy the bottom row.
+	// The fields occupy the bottom row.
 	label_and_combo_height := imgui.GetTextLineHeightWithSpacing() + imgui.GetFrameHeightWithSpacing()
 	imgui.SetCursorPosY(controls_origin.y + 2 * label_and_combo_height)
 	times_width := imgui.CalcTextSize("×").x
@@ -80,15 +79,15 @@ gui_grid :: proc(dims: ^[2]int, feedback: ^Simulation_Feedback) {
 		feedback: ^Simulation_Feedback,
 	) {
 		imgui.SetNextItemWidth(width)
-		applied, result, problem := whole_number_field(
+		submitted, result, problem := whole_number_field(
 			label,
 			u64(value^),
 			u64(max(int)),
 			"Each axis is limited to 9223372036854775807 cells.",
 		)
 		imgui.SetItemTooltip("%s", tooltip)
-		if applied {
-			feedback^ = {field, problem}
+		if submitted {
+			feedback[field] = problem
 			if problem == nil do value^ = int(result)
 		}
 	}
@@ -98,6 +97,7 @@ gui_grid :: proc(dims: ^[2]int, feedback: ^Simulation_Feedback) {
 	imgui.SameLine()
 	input_dimension("##height", "Height in cells", .Height, &dims.y, input_width, feedback)
 
+	before_selection := dims^
 	imgui.SetCursorPos(controls_origin)
 	imgui.TextUnformatted("Aspect ratio")
 	aspect_index := grid_aspect_index(dims^)
@@ -243,6 +243,7 @@ gui_grid :: proc(dims: ^[2]int, feedback: ^Simulation_Feedback) {
 	imgui.PopFont()
 	imgui.EndGroup()
 
-	show_simulation_feedback(feedback^, .Width)
-	show_simulation_feedback(feedback^, .Height)
+	if dims^ != before_selection {
+		feedback[.Width], feedback[.Height] = nil, nil
+	}
 }

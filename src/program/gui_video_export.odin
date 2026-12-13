@@ -34,7 +34,6 @@ Video_Dialog :: struct {
 	profile:              Video_Profile,
 	file:                 Export_File_Fields,
 	check:                FFmpeg_Check,
-	edit_issue:           cstring,
 	// Previous frame's overflow. The settings always reserve the scrollbar
 	// gutter so their width never shifts; the grab is hidden when nothing scrolls.
 	settings_overflow:    bool,
@@ -56,8 +55,6 @@ video_dialog_open :: proc(dialog: ^Video_Dialog, current: f64) {
 		stage = .Configuring,
 	}
 	dialog.start, dialog.end = 0, current if current > 0 else 9000
-	dialog.edit_issue = nil
-	dialog.options.feedback_field, dialog.options.feedback = .None, nil
 	directory, _, _ := export_directory_status(buffer_text(dialog.file.directory[:]))
 	suggest_stem(&dialog.file, directory, ".mp4")
 	dropdown_clear_focus()
@@ -97,7 +94,7 @@ gui_video_dialog :: proc(
 	camera_view: visualization.Visible_Region,
 	view_size: [2]i32,
 	settings: visualization.Settings,
-	bold_font: ^imgui.Font,
+	gui: ^Gui,
 ) {
 	job := &dialog.job
 	POPUP :: "##video_export"
@@ -120,9 +117,9 @@ gui_video_dialog :: proc(
 	switch job.stage {
 	case .Closed:
 	case .Configuring:
-		gui_video_configuration(dialog, sim, visual, camera_view, view_size, settings, bold_font)
+		gui_video_configuration(dialog, sim, visual, camera_view, view_size, settings, gui)
 	case .Preparing, .Rendering, .Finalizing, .Publishing, .Stopping:
-		gui_video_progress(job, bold_font)
+		gui_video_progress(job, gui.bold_font)
 	case .Succeeded, .Failed, .Cancelled:
 		height := max(
 			1,
@@ -130,13 +127,13 @@ gui_video_dialog :: proc(
 		)
 		imgui.BeginChild("Result", {0, height})
 		if job.stage == .Failed {
-			dialog_heading(bold_font, "Video export failed")
+			dialog_heading(gui.bold_font, "Video export failed")
 			error_text(cstring(&job.failure[0]))
 		} else if job.stage == .Cancelled {
-			dialog_heading(bold_font, "Video export cancelled")
+			dialog_heading(gui.bold_font, "Video export cancelled")
 			imgui.TextUnformatted("No video was published.")
 		} else {
-			dialog_heading(bold_font, "Video exported")
+			dialog_heading(gui.bold_font, "Video exported")
 			imgui.TextDisabledUnformatted(fmt.ctprintf("%d frames · %.2f seconds elapsed", job.sent, job.elapsed))
 		}
 		imgui.TextWrappedUnformatted(fmt.ctprint(job.request.destination.path))
@@ -166,11 +163,11 @@ gui_video_configuration :: proc(
 	camera_view: visualization.Visible_Region,
 	view_size: [2]i32,
 	settings: visualization.Settings,
-	bold_font: ^imgui.Font,
+	gui: ^Gui,
 ) {
 	job := &dialog.job
 	if dialog_escape() do job.stage = .Closed
-	dialog_heading(bold_font, "Export Video")
+	dialog_heading(gui.bold_font, "Export Video")
 	font := imgui.GetFontSize()
 	// Keep validation and actions visible while the settings scroll.
 	height := max(1, imgui.GetContentRegionAvail().y - imgui.GetFrameHeightWithSpacing() - 3.5 * font)
@@ -191,19 +188,19 @@ gui_video_configuration :: proc(
 	current := simulated_time(sim)
 	row_label("Current time", "Completed simulated time. Use Current copies its full precision.")
 	imgui.TextUnformatted(format_number(current, false, 9))
-	for field in 0 ..< 3 {
+	for field in ([3]Export_Field{.Start_Time, .End_Time, .Duration}) {
 		imgui.PushIDInt(i32(field))
 		value := &dialog.start
-		switch field {
-		case 0:
+		#partial switch field {
+		case .Start_Time:
 			row_label("Start time", "Absolute simulated time of the first frame.")
-		case 1:
+		case .End_Time:
 			value = &dialog.end
 			row_label(
 				"End time",
 				"Exclusive. The last frame is one frame interval before this time. A one-frame video shows only the start.",
 			)
-		case 2:
+		case .Duration:
 			value = &dialog.duration
 			row_label(
 				"Duration (s)",
@@ -211,33 +208,36 @@ gui_video_configuration :: proc(
 			)
 		}
 		button_width := imgui.CalcTextSize("Use Current").x + 2 * imgui.GetStyle().FramePadding.x
-		if field < 2 {
+		if field != .Duration {
 			imgui.SetNextItemWidth(imgui.GetContentRegionAvail().x - button_width - imgui.GetStyle().ItemSpacing.x)
 		} else {
 			imgui.SetNextItemWidth(step_field_width())
 		}
-		applied, number, issue := numeric_field("##time", value^, false, 9)
-		if applied {
-			dialog.edit_issue = issue
+		submitted, number, issue := numeric_field("##time", value^, false, 9)
+		if submitted {
+			options.rejections[field] = issue
 			if issue == nil do value^ = number
 		}
-		if field < 2 {
+		if field != .Duration {
 			imgui.SameLine()
 			if imgui.Button("Use Current", {button_width, 0}) {
 				value^ = current
-				dialog.edit_issue = nil
+				options.rejections[field] = nil
 			}
 		} else {
 			// Timing validation reports an unusable duration, as for entered text.
-			direction, fine := step_buttons("Step by 1 s, or by 0.1 s with Shift.", applied && issue != nil)
+			direction, fine := step_buttons("Step by 1 s, or by 0.1 s with Shift.", submitted && issue != nil)
 			if direction != 0 {
 				number, issue = number_in_range(
 					add_decimal(value^, f64(direction) * (0.1 if fine else 1)),
 					single = false,
 				)
-				dialog.edit_issue = issue
+				options.rejections[field] = issue
 				if issue == nil do value^ = number
 			}
+		}
+		if reason := options.rejections[field]; reason != nil {
+			show_rejection(EXPORT_FIELD_NAMES[field], reason, format_number(value^, false, 9))
 		}
 		imgui.PopID()
 	}
@@ -252,7 +252,6 @@ gui_video_configuration :: proc(
 		{},
 	)
 	timing, problem := video_timing(sim, dialog.start, dialog.end, dialog.duration, VIDEO_FPS[dialog.rate])
-	if dialog.edit_issue != nil do problem = fmt.ctprintf("Not applied. %s", dialog.edit_issue)
 	if problem == nil {
 		actual := f64(timing.frames) / f64(timing.fps)
 		row_label(
@@ -299,7 +298,6 @@ gui_video_configuration :: proc(
 	imgui.EndChild()
 
 	if problem == nil && (view_size.x <= 0 || view_size.y <= 0) do problem = "Enlarge the window to show the simulation. Contour widths scale from the view."
-	if problem == nil && options.feedback != nil do problem = "Correct the rejected resolution edit before exporting."
 	if problem == nil do problem = resolution_problem
 	if problem == nil do problem = visualization.export_problem(visual, sim.settings.fk, settings.field, dims, options.sampling)
 	if problem == nil do problem = ffmpeg_dimensions_problem(dialog.profile, dims)
@@ -307,6 +305,7 @@ gui_video_configuration :: proc(
 		problem = "FFmpeg cannot encode this profile. See Quality for details." if dialog.check.checked else support
 	}
 	if problem == nil do problem = file_issue
+	if problem == nil do problem = export_rejection(gui, options)
 	// Keep the action row stationary as support checks and edits resolve.
 	imgui.BeginChild("Validation", {0, 2 * imgui.GetTextLineHeight()}, {})
 	if problem != nil {
@@ -340,7 +339,7 @@ gui_video_configuration :: proc(
 		}
 	}
 	imgui.EndDisabled()
-	if gui_confirm_replace(job.request.destination.path, bold_font) {
+	if gui_confirm_replace(job.request.destination.path, gui.bold_font) {
 		job.request.destination.replace = true
 		job.stage = .Preparing
 	}

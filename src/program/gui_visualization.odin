@@ -87,21 +87,23 @@ SAMPLING_CHOICES := [?]Sampling_Choice {
 }
 
 Numeric_Field :: enum {
-	None,
 	Explicit_Reference,
 	Lower_Limit,
 	Upper_Limit,
 	Confidence_Midpoint,
 }
 
-// The outcome of the latest numeric edit, shown under its field until the
-// configuration next changes. A rejected edit leaves the configuration
-// unchanged. A notice explains an accepted edit that also moved the other
-// normalization limit.
+@(rodata)
+VISUALIZATION_FIELD_NAMES := [Numeric_Field]cstring {
+	.Explicit_Reference  = "Reference concentration",
+	.Lower_Limit         = "Lower normalization limit",
+	.Upper_Limit         = "Upper normalization limit",
+	.Confidence_Midpoint = "Confidence midpoint",
+}
+
 Visualization_Sidebar :: struct {
-	feedback_field: Numeric_Field,
-	feedback:       cstring,
-	rejected:       bool,
+	rejections:   [Numeric_Field]cstring,
+	limit_notice: cstring,
 }
 
 // Field status describes the update and draw just completed. Configuration
@@ -134,7 +136,7 @@ gui_visualization_sidebar :: proc(
 	}
 	preset_settings := visualization.preset_settings(preset^)
 	modified := settings^ != preset_settings
-	imgui.BeginDisabled(!modified)
+	imgui.BeginDisabled(!modified && sidebar.rejections == {})
 	restored := imgui.Button("Restore Preset")
 	imgui.EndDisabled()
 	if restored {
@@ -148,8 +150,23 @@ gui_visualization_sidebar :: proc(
 	if field_error != nil do error_text(field_error)
 	if primary_section("Mathematical Field", bold_font) {
 		gui_mathematical_field(sidebar, &settings.field, rates)
-	} else if sidebar.rejected {
-		show_feedback(sidebar, sidebar.feedback_field)
+	}
+	for reason, field in sidebar.rejections {
+		if reason == nil do continue
+		config := &settings.field
+		current: cstring
+		switch field {
+		case .Explicit_Reference:
+			current = format_number(config.explicit_reference, false)
+		case .Lower_Limit:
+			current = format_number(f64(config.normalization.lower), true)
+		case .Upper_Limit:
+			current = format_number(f64(config.normalization.upper), true)
+		case .Confidence_Midpoint:
+			midpoint := config.gradient_midpoint if config.observable == .Curvature else config.curvedness_midpoint
+			current = format_number(f64(midpoint), true)
+		}
+		show_rejection(VISUALIZATION_FIELD_NAMES[field], reason, current)
 	}
 	if primary_section("Shader", bold_font) {
 		gui_shader(&settings.artistic, settings.field.observable)
@@ -171,13 +188,11 @@ gui_mathematical_field :: proc(
 	config: ^visualization.Configuration,
 	rates: rds.Feed_Kill_Rates,
 ) {
-	before := config^
-	edited := false
-
 	imgui.TextUnformatted("Observable")
 	imgui.SetNextItemWidth(FILL)
 	if changed, _ := choice_combo("##observable", &config.observable, OBSERVABLE_NAMES, OBSERVABLE_DESCRIPTIONS);
 	   changed {
+		sidebar^ = {}
 		config.normalization = visualization.default_normalization(
 			config.observable,
 			visualization.initial_transform(config.observable),
@@ -193,7 +208,10 @@ gui_mathematical_field :: proc(
 	if config.observable == .Deviation {
 		section("Reference Concentration")
 		imgui.SetNextItemWidth(FILL)
-		choice_combo("##reference", &config.reference, REFERENCE_NAMES, REFERENCE_DESCRIPTIONS)
+		if changed, _ := choice_combo("##reference", &config.reference, REFERENCE_NAMES, REFERENCE_DESCRIPTIONS);
+		   changed {
+			sidebar.rejections[.Explicit_Reference] = nil
+		}
 
 		if config.reference == .Explicit {
 			// Entered text and steps propose a reference the same way.
@@ -211,21 +229,26 @@ gui_mathematical_field :: proc(
 					_, problem = visualization.reference_concentration(candidate, rates)
 				}
 				if problem == nil do config.explicit_reference = value
-				sidebar^ = {.Explicit_Reference, problem, problem != nil}
+				sidebar.rejections[.Explicit_Reference] = problem
 			}
 
 			stacked_label("Concentration", "The reference concentration, in double precision.")
 			imgui.SetNextItemWidth(step_field_width())
-			applied, value, problem := numeric_field("##explicit_reference", config.explicit_reference, single = false)
-			if applied do propose_reference(sidebar, config, rates, value, problem)
-			direction, fine := step_buttons("Step by 0.0001, or by 1e-05 with Shift.", applied && sidebar.rejected)
+			submitted, value, problem := numeric_field(
+				"##explicit_reference",
+				config.explicit_reference,
+				single = false,
+			)
+			if submitted do propose_reference(sidebar, config, rates, value, problem)
+			direction, fine := step_buttons(
+				"Step by 0.0001, or by 1e-05 with Shift.",
+				submitted && sidebar.rejections[.Explicit_Reference] != nil,
+			)
 			if direction != 0 {
 				step := f64(direction) * (0.00001 if fine else 0.0001)
 				value, problem = number_in_range(add_decimal(config.explicit_reference, step), single = false)
 				propose_reference(sidebar, config, rates, value, problem)
 			}
-			edited |= applied || direction != 0
-			show_feedback(sidebar, .Explicit_Reference)
 		} else {
 			// The field resolves the reference the same way from the same rates.
 			species := "A" if config.species == .A else "B"
@@ -252,37 +275,50 @@ gui_mathematical_field :: proc(
 	)
 	if changed, _ := choice_combo("##transform", &n.transform, TRANSFORM_NAMES, TRANSFORM_DESCRIPTIONS); changed {
 		n^ = visualization.default_normalization(config.observable, n.transform)
+		sidebar.limit_notice = nil
+		sidebar.rejections[.Lower_Limit], sidebar.rejections[.Upper_Limit] = nil, nil
 	}
 	switch n.transform {
 	case .Linear:
 		if unsigned {
 			stacked_label("Minimum", "Values at or below the minimum have zero intensity.")
-			edited |= edit_limit(sidebar, config, .Lower_Limit)
+			edit_limit(sidebar, config, .Lower_Limit)
 			stacked_label("Maximum", "Values at or above the maximum have full intensity.")
-			edited |= edit_limit(sidebar, config, .Upper_Limit)
+			edit_limit(sidebar, config, .Upper_Limit)
 		} else {
 			stacked_label(
 				"Magnitude limit",
 				"Values map linearly to [-1, 1]. Magnitudes at or above the limit saturate.",
 			)
-			edited |= edit_limit(sidebar, config, .Upper_Limit)
+			edit_limit(sidebar, config, .Upper_Limit)
 		}
 	case .Logarithmic:
 		stacked_label("Floor", "Magnitudes at or below the floor have zero intensity.")
-		edited |= edit_limit(sidebar, config, .Lower_Limit)
+		edit_limit(sidebar, config, .Lower_Limit)
 		stacked_label("Ceiling", "Magnitudes at or above the ceiling have full intensity.")
-		edited |= edit_limit(sidebar, config, .Upper_Limit)
+		edit_limit(sidebar, config, .Upper_Limit)
 	case .Asinh:
 		stacked_label("Soft knee", "Smaller knees bring weaker values out of the linear regime and emphasize them.")
-		edited |= edit_limit(sidebar, config, .Lower_Limit)
+		edit_limit(sidebar, config, .Lower_Limit)
 		stacked_label("Ceiling", "Magnitudes at or above the ceiling have full intensity.")
-		edited |= edit_limit(sidebar, config, .Upper_Limit)
+		edit_limit(sidebar, config, .Upper_Limit)
 	}
 	defaults := visualization.default_normalization(config.observable, n.transform)
-	imgui.BeginDisabled(n^ == defaults)
-	if imgui.Button("Restore Defaults") do n^ = defaults
+	imgui.BeginDisabled(
+		n^ == defaults && sidebar.rejections[.Lower_Limit] == nil && sidebar.rejections[.Upper_Limit] == nil,
+	)
+	if imgui.Button("Restore Defaults") {
+		n^ = defaults
+		sidebar.limit_notice = nil
+		sidebar.rejections[.Lower_Limit], sidebar.rejections[.Upper_Limit] = nil, nil
+	}
 	imgui.EndDisabled()
 	tooltip("Restore the default limits of this observable and transform.")
+	if sidebar.limit_notice != nil {
+		imgui.PushStyleColorImVec4(.Text, imgui.GetStyle().Colors[imgui.Col.TextDisabled])
+		imgui.TextWrappedUnformatted(sidebar.limit_notice)
+		imgui.PopStyleColor()
+	}
 
 	#partial switch config.observable {
 	case .Curvature:
@@ -291,7 +327,7 @@ gui_mathematical_field :: proc(
 			"Midpoint",
 			"The gradient magnitude, in concentration/cell, at which curvature confidence is one half. Increasing it suppresses more weakly defined contours.",
 		)
-		edited |= edit_midpoint(sidebar, &config.gradient_midpoint)
+		edit_midpoint(sidebar, &config.gradient_midpoint)
 		imgui.TextDisabledUnformatted("Gradient magnitude, concentration/cell")
 	case .Shape_Index:
 		section("Confidence")
@@ -299,13 +335,9 @@ gui_mathematical_field :: proc(
 			"Midpoint",
 			"The curvedness of the Hessian, in concentration/cell², at which shape confidence is one half. Increasing it suppresses more weakly defined shapes.",
 		)
-		edited |= edit_midpoint(sidebar, &config.curvedness_midpoint)
+		edit_midpoint(sidebar, &config.curvedness_midpoint)
 		imgui.TextDisabledUnformatted("Curvedness, concentration/cell²")
 	}
-
-	// Feedback describes the latest edit and becomes stale once anything else
-	// changes the configuration.
-	if config^ != before && !edited do sidebar^ = {}
 }
 
 // Starts a row with a label in the label column. The row's item fills the rest
@@ -367,8 +399,7 @@ sampling_combo :: proc(
 	if next >= 0 do sampling^ = choices[next].sampling
 }
 
-// Edits one normalization limit, returning true if the field applied text or
-// a step. Ordered limits, of a linear window or a logarithmic range, cannot
+// Ordered limits, of a linear window or a logarithmic range, cannot
 // cross. When an edit would cross them, the other limit moves to keep the
 // window's width or the range's ratio, so the range can be moved by editing
 // its limits in either order.
@@ -376,13 +407,7 @@ sampling_combo :: proc(
 // Linear limits step by 1% of the observable's default window or magnitude
 // limit, independent of the current limits, so that the step suits the
 // observable's scale. Logarithmic and asinh limits step by powers of ten.
-edit_limit :: proc(
-	sidebar: ^Visualization_Sidebar,
-	config: ^visualization.Configuration,
-	field: Numeric_Field,
-) -> (
-	applied: bool,
-) {
+edit_limit :: proc(sidebar: ^Visualization_Sidebar, config: ^visualization.Configuration, field: Numeric_Field) {
 	// Entered text and steps propose a limit the same way.
 	propose_limit :: proc(
 		sidebar: ^Visualization_Sidebar,
@@ -427,22 +452,19 @@ edit_limit :: proc(
 				if moved_problem == nil do candidate, problem = moved, nil
 			}
 		}
-		if problem == nil {
+		sidebar.rejections[field] = problem
+		if problem == nil && candidate != n {
 			config.normalization = candidate
-			sidebar^ = {field, notice, false}
-		} else {
-			sidebar^ = {field, problem, true}
+			sidebar.limit_notice = notice
 		}
 	}
 
 	lower := field == .Lower_Limit
 	label: cstring = "##lower" if lower else "##upper"
 	limit := &config.normalization.lower if lower else &config.normalization.upper
-	value: f64
-	problem: cstring
 	imgui.SetNextItemWidth(step_field_width())
-	applied, value, problem = numeric_field(label, f64(limit^), single = true)
-	if applied do propose_limit(sidebar, config, field, value, problem)
+	submitted, value, problem := numeric_field(label, f64(limit^), single = true)
+	if submitted do propose_limit(sidebar, config, field, value, problem)
 
 	linear := config.normalization.transform == .Linear
 	defaults := visualization.default_normalization(config.observable, .Linear)
@@ -455,7 +477,7 @@ edit_limit :: proc(
 			format_number(width / 1000, single = false),
 		)
 	}
-	direction, fine := step_buttons(description, applied && sidebar.rejected)
+	direction, fine := step_buttons(description, submitted && sidebar.rejections[field] != nil)
 	if direction != 0 {
 		candidate: f64
 		if linear {
@@ -465,53 +487,45 @@ edit_limit :: proc(
 		}
 		value, problem = number_in_range(candidate, single = true)
 		propose_limit(sidebar, config, field, value, problem)
-		applied = true
 	}
-	show_feedback(sidebar, field)
-	return applied
 }
 
 POWER_OF_TEN_STEPS :: "Multiply or divide by 10, or by 10^0.1 (about 1.259) with Shift."
 
-edit_midpoint :: proc(sidebar: ^Visualization_Sidebar, midpoint: ^f32) -> (applied: bool) {
+edit_midpoint :: proc(sidebar: ^Visualization_Sidebar, midpoint: ^f32) {
 	propose_midpoint :: proc(sidebar: ^Visualization_Sidebar, midpoint: ^f32, value: f64, problem: cstring) {
 		problem := problem
 		if problem == nil do problem = visualization.validate_confidence_midpoint(f32(value))
 		if problem == nil do midpoint^ = f32(value)
-		sidebar^ = {.Confidence_Midpoint, problem, problem != nil}
+		sidebar.rejections[.Confidence_Midpoint] = problem
 	}
 
-	value: f64
-	problem: cstring
 	imgui.SetNextItemWidth(step_field_width())
-	applied, value, problem = numeric_field("##midpoint", f64(midpoint^), single = true)
-	if applied do propose_midpoint(sidebar, midpoint, value, problem)
-	direction, fine := step_buttons(POWER_OF_TEN_STEPS, applied && sidebar.rejected)
+	submitted, value, problem := numeric_field("##midpoint", f64(midpoint^), single = true)
+	if submitted do propose_midpoint(sidebar, midpoint, value, problem)
+	direction, fine := step_buttons(POWER_OF_TEN_STEPS, submitted && sidebar.rejections[.Confidence_Midpoint] != nil)
 	if direction != 0 {
 		value, problem = number_in_range(scale_number(f64(midpoint^), true, 10, direction, fine), single = true)
 		propose_midpoint(sidebar, midpoint, value, problem)
-		applied = true
-	}
-	show_feedback(sidebar, .Confidence_Midpoint)
-	return applied
-}
-
-show_feedback :: proc(sidebar: ^Visualization_Sidebar, field: Numeric_Field) {
-	if sidebar.feedback == nil || sidebar.feedback_field != field do return
-	if sidebar.rejected {
-		error_text(fmt.ctprintf("Not applied. %s", sidebar.feedback))
-	} else {
-		imgui.PushStyleColorImVec4(.Text, imgui.GetStyle().Colors[imgui.Col.TextDisabled])
-		imgui.TextWrappedUnformatted(sidebar.feedback)
-		imgui.PopStyleColor()
 	}
 }
 
-// A number field that applies its text only on Enter or on losing focus, so
-// that incomplete text never reaches the configuration. Escape restores the
-// committed value. Returns true when text was applied, with its value or the
-// reason it is not a number. A single-precision field holds an FP32 value.
-//
+// ImGui can write the temporary buffer on deactivation too. Only Enter
+// submits a proposal, including confirmation of the displayed value.
+numeric_text :: proc(label, text: cstring, capacity: uint) -> bool {
+	// ImGui keeps its active item across OS focus loss. Submit the committed
+	// display under a different ID so the editable widget expires normally.
+	if !gui_window_focused {
+		imgui.PushID("unfocused")
+		imgui.InputText(label, text, capacity, {.ReadOnly})
+		imgui.PopID()
+		return false
+	}
+	imgui.PushItemFlag({.LiveEditOnInputText}, false)
+	defer imgui.PopItemFlag()
+	return imgui.InputText(label, text, capacity, {.AutoSelectAll, .EnterReturnsTrue})
+}
+
 // The field filters no characters, so that malformed text is rejected rather
 // than silently becoming another number, as ImGui's character filters turned
 // "1 2" into 12. Pasted control characters arrive as spaces through
@@ -529,7 +543,7 @@ numeric_field :: proc(
 	single: bool,
 	minimum_digits: i32 = 1,
 ) -> (
-	applied: bool,
+	submitted: bool,
 	result: f64,
 	problem: cstring,
 ) {
@@ -541,19 +555,16 @@ numeric_field :: proc(
 	copy(buffer[:CAPACITY - 1], string(format_number(value, single, minimum_digits)))
 	text := cstring(raw_data(buffer[:]))
 
-	imgui.PushItemFlag({.LiveEditOnInputText}, false)
-	applied = imgui.InputText(label, text, CAPACITY, {.AutoSelectAll})
-	imgui.PopItemFlag()
-
-	if !applied do return false, 0, nil
+	submitted = numeric_text(label, text, CAPACITY)
+	if !submitted do return false, 0, nil
 	if len(text) > MAX_LENGTH do return true, 0, "The text is too long. Numbers are limited to 126 characters."
 	result, problem = parse_number(text, single)
 	return true, result, problem
 }
 
-// A field for a whole number from 0 to maximum, applied and truncation-checked
+// A field for a whole number from 0 to maximum, submitted and truncation-checked
 // like numeric_field. Only decimal digits, optionally surrounded by spaces, are
-// accepted: no sign, separator or prefix. Returns true when text was applied,
+// accepted. No sign, separator or prefix. Returns true on confirmation,
 // with its value or the reason it was rejected, too_large for a number beyond
 // maximum. Reasons outlive the frame.
 whole_number_field :: proc(
@@ -561,7 +572,7 @@ whole_number_field :: proc(
 	value, maximum: u64,
 	too_large: cstring,
 ) -> (
-	applied: bool,
+	submitted: bool,
 	result: u64,
 	problem: cstring,
 ) {
@@ -573,10 +584,8 @@ whole_number_field :: proc(
 	fmt.bprintf(buffer[:CAPACITY - 1], "%d", value)
 	text := cstring(raw_data(buffer[:]))
 
-	imgui.PushItemFlag({.LiveEditOnInputText}, false)
-	applied = imgui.InputText(label, text, CAPACITY, {.AutoSelectAll})
-	imgui.PopItemFlag()
-	if !applied do return false, 0, nil
+	submitted = numeric_text(label, text, CAPACITY)
+	if !submitted do return false, 0, nil
 
 	digits := strings.trim(string(text), " ")
 	if len(text) > MAX_LENGTH || digits == "" || strings.trim_left(digits, "0123456789") != "" {
@@ -639,9 +648,18 @@ parse_number :: proc(text: cstring, single: bool) -> (value: f64, problem: cstri
 	is_digit :: proc(c: u8) -> bool { return '0' <= c && c <= '9' }
 	i, digits := 0, 0
 	if i < len(s) && (s[i] == '+' || s[i] == '-') do i += 1
-	for i < len(s) && is_digit(s[i]) do i, digits = i + 1, digits + 1
-	if i < len(s) && s[i] == '.' do i += 1
-	for i < len(s) && is_digit(s[i]) do i, digits = i + 1, digits + 1
+	nonzero, point := false, false
+	for i < len(s) {
+		if is_digit(s[i]) {
+			nonzero |= s[i] != '0'
+			digits += 1
+		} else if s[i] == '.' && !point {
+			point = true
+		} else {
+			break
+		}
+		i += 1
+	}
 	if digits == 0 do return 0, SYNTAX
 	if i < len(s) && (s[i] == 'e' || s[i] == 'E') {
 		i += 1
@@ -656,6 +674,8 @@ parse_number :: proc(text: cstring, single: bool) -> (value: f64, problem: cstri
 	end: [^]libc.char
 	value = libc.strtod(number, &end)
 	if end != ([^]libc.char)(number)[len(s):] do return 0, SYNTAX
+	// Inspect the magnitude bits: subnormals can compare equal to zero.
+	if nonzero && transmute(u64)value << 1 == 0 do return 0, "The value rounds to zero in FP64."
 	return number_in_range(value, single)
 }
 
@@ -667,7 +687,11 @@ number_in_range :: proc(value: f64, single: bool) -> (rounded: f64, problem: cst
 	if !single do return value, nil
 	narrowed := f32(value)
 	if math.is_inf(narrowed) do return 0, "The value exceeds the FP32 range of ±3.4028235e38."
-	return f64(narrowed), nil
+	rounded = f64(narrowed)
+	if transmute(u64)value << 1 != 0 && transmute(u64)rounded << 1 == 0 {
+		return 0, "The value rounds to zero in FP32."
+	}
+	return rounded, nil
 }
 
 // Multiplies value by base for a positive direction or divides it otherwise,
@@ -690,44 +714,23 @@ step_field_width :: proc() -> f32 {
 // for a fine step, read on every repeat. The description serves as both
 // buttons' tooltip.
 //
-// Pass rejected when the item's own pending text was rejected in this frame.
-// A repeat button presses on mouse-down, and a text field submitted earlier in
-// the frame applies its text on that same click, so the caller resolves the
-// field's text before the step. A press that ends a rejected edit, or a text
-// edit in another item, only ends that edit, for as long as it is held: it
-// would otherwise step from a value the user did not see. A field submitted
-// later applies its text through ImGui's record of the item deactivated by the
-// press, which clearing the button's active ID would overwrite, so the hold is
-// ignored instead.
+// A simultaneous rejected submission must not also apply a step. Ordinary
+// clicks discard any draft and step immediately from the committed value.
 step_buttons :: proc(description: cstring, rejected := false) -> (direction: int, fine: bool) {
 	field := imgui.GetItemID()
 	size := imgui.GetFrameHeight()
 	spacing := imgui.GetStyle().ItemInnerSpacing.x
 	imgui.PushIDInt(i32(field))
+	imgui.BeginDisabled(rejected)
 	imgui.PushItemFlag({.ButtonRepeat}, true)
 	for sign in ([2]int{-1, 1}) {
 		imgui.SameLine(0, spacing)
 		pressed := imgui.Button("-" if sign < 0 else "+", {size, size})
 		tooltip(description)
-
-		id := imgui.GetItemID()
-		if imgui.IsItemActivated() {
-			previous := imgui.GetCurrentContext().ActiveIdPreviousFrame
-			ended_edit := rejected || (previous != 0 && previous != field)
-			if ended_edit {
-				ignored_step_hold = id
-			} else if ignored_step_hold == id {
-				ignored_step_hold = 0
-			}
-		}
-		if pressed && id != ignored_step_hold do direction = sign
+		if pressed do direction = sign
 	}
 	imgui.PopItemFlag()
+	imgui.EndDisabled()
 	imgui.PopID()
 	return direction, imgui.GetIO().KeyShift
 }
-
-// The step button whose current hold ended a text edit. Each activation
-// replaces it, so a stale value is harmless.
-@(private = "file")
-ignored_step_hold: imgui.ID

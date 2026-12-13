@@ -192,6 +192,11 @@ scheduling policy remain open.
   slightly. All 18 original starts still matched after FP32 conversion.
   Recheck [restoration and cloning](benchmarking.md#restoration-and-opengl)
   byte for byte on the target device before interpreting timings.
+- **Nominal step (APP-02).** Application creation requires a positive normal
+  FP32 Euler timestep computed from the GPU's narrowed coefficients. On the
+  RX 6900 XT at s = 1e19 the subnormal step advanced the clock without changing
+  the field. The nearby s = 9e18 control evolved. Keep this check out of the
+  GPU constructor because research callers select their own steps.
 - **Time policy.** Strengthen shortened-step preflight under the future
   timestep policy (EXP-05). After suspension restart affected measurement
   intervals without mixing in old work (APP-03). Reconcile the displayed

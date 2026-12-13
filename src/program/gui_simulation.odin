@@ -38,7 +38,6 @@ Initial_Condition :: struct {
 }
 
 Simulation_Field :: enum {
-	None,
 	F,
 	K,
 	R,
@@ -48,11 +47,17 @@ Simulation_Field :: enum {
 	Height,
 }
 
-// A rejected edit's field and reason, until the next edit of a numeric field or
-// a preset load. A rejected edit leaves the settings unchanged.
-Simulation_Feedback :: struct {
-	field:   Simulation_Field,
-	problem: cstring,
+Simulation_Feedback :: [Simulation_Field]cstring
+
+@(rodata)
+SIMULATION_FIELD_NAMES := [Simulation_Field]cstring {
+	.F      = "Feed rate (f)",
+	.K      = "Kill rate (k)",
+	.R      = "Diffusion ratio (r)",
+	.S      = "Diffusion scale (s)",
+	.Seed   = "Seed",
+	.Width  = "Grid width",
+	.Height = "Grid height",
 }
 
 initial_conditions :: proc() -> [9]Initial_Condition {
@@ -96,8 +101,6 @@ gui_simulation_sidebar :: proc(
 ) {
 	defer imgui.End()
 	if !sidebar_begin("Simulation", {0, 0}, layout.footer_y) do return
-
-	style := imgui.GetStyle()
 
 	// A narrow label column for the domain symbols, leaving the decimal fields
 	// wide enough for all significant digits.
@@ -172,7 +175,7 @@ gui_simulation_sidebar :: proc(
 		gui.simulation_feedback = {}
 	}
 	modified := settings^ != rds.pattern_preset_settings(preset^)
-	imgui.BeginDisabled(!modified)
+	imgui.BeginDisabled(!modified && gui.simulation_feedback == {})
 	if imgui.Button("Restore Preset") {
 		settings^ = rds.pattern_preset_settings(preset^)
 		preset_loaded = true
@@ -184,6 +187,8 @@ gui_simulation_sidebar :: proc(
 		imgui.TextColored(MODIFIED_COLOR, "Modified")
 	}
 	imgui.EndDisabled()
+
+	imgui.TextDisabledUnformatted("Press Enter to apply a typed number.")
 
 	if primary_section("Reaction", gui.bold_font) {
 		imgui.BeginDisabled(configuration_disabled)
@@ -257,23 +262,46 @@ gui_simulation_sidebar :: proc(
 		imgui.AlignTextToFramePadding()
 		imgui.TextUnformatted("Seed")
 		imgui.SameLine()
-		randomize_width := imgui.CalcTextSize("Randomize").x + 2 * style.FramePadding.x
-		imgui.SetNextItemWidth(imgui.GetContentRegionAvail().x - randomize_width - style.ItemSpacing.x)
-		applied, seed, problem := whole_number_field(
+		imgui.EndDisabled()
+		if imgui.Button("Randomize") do restart^ = .New_Seed
+		imgui.SetItemTooltip("Restart with a new random seed (Shift+R).")
+
+		imgui.BeginDisabled(configuration_disabled)
+		imgui.SetNextItemWidth(FILL)
+		submitted, seed, problem := whole_number_field(
 			"##seed",
 			settings.seed,
 			max(u64),
 			"Seeds are limited to 18446744073709551615.",
 		)
-		if applied {
-			gui.simulation_feedback = {.Seed, problem}
+		if submitted {
+			gui.simulation_feedback[.Seed] = problem
 			if problem == nil do settings.seed = seed
 		}
 		imgui.EndDisabled()
-		imgui.SameLine()
-		if imgui.Button("Randomize") do restart^ = .New_Seed
-		imgui.SetItemTooltip("Restart with a new random seed (Shift+R).")
-		show_simulation_feedback(gui.simulation_feedback, .Seed)
+	}
+
+	// Keep rejected proposals visible even when their controls are collapsed or disabled.
+	for reason, field in gui.simulation_feedback {
+		if reason == nil do continue
+		current: cstring
+		switch field {
+		case .F:
+			current = format_number(settings.fk.f, false)
+		case .K:
+			current = format_number(settings.fk.k, false)
+		case .R:
+			current = format_number(settings.diffusion.r, false)
+		case .S:
+			current = format_number(settings.diffusion.s, false)
+		case .Width:
+			current = fmt.ctprint(settings.dims.x)
+		case .Height:
+			current = fmt.ctprint(settings.dims.y)
+		case .Seed:
+			current = fmt.ctprint(settings.seed)
+		}
+		show_rejection(SIMULATION_FIELD_NAMES[field], reason, current)
 	}
 
 	imgui.Spacing()
@@ -304,9 +332,7 @@ gui_simulation_sidebar :: proc(
 
 // An FP64 field whose text and steps propose a value the same way, through
 // numeric_field and add_decimal, stepping by the fine step while Shift is held.
-// A rejected proposal is reported under the field and leaves the value
-// unchanged. Values are otherwise neither clamped nor validated here; the model
-// validates them when the simulation is created.
+// The model validates committed numbers when the simulation is created.
 input_decimal :: proc(
 	label: cstring,
 	field: Simulation_Field,
@@ -315,9 +341,9 @@ input_decimal :: proc(
 	feedback: ^Simulation_Feedback,
 ) {
 	imgui.SetNextItemWidth(step_field_width())
-	applied, result, problem := numeric_field(label, value^, single = false)
-	if applied {
-		feedback^ = {field, problem}
+	submitted, result, problem := numeric_field(label, value^, single = false)
+	if submitted {
+		feedback[field] = problem
 		if problem == nil do value^ = result
 	}
 
@@ -326,21 +352,15 @@ input_decimal :: proc(
 		format_number(step, single = false),
 		format_number(fine_step, single = false),
 	)
-	direction, fine := step_buttons(description, applied && problem != nil)
+	direction, fine := step_buttons(description, submitted && problem != nil)
 	if direction != 0 {
 		result, problem = number_in_range(
 			add_decimal(value^, f64(direction) * (fine_step if fine else step)),
 			single = false,
 		)
-		feedback^ = {field, problem}
+		feedback[field] = problem
 		if problem == nil do value^ = result
 	}
-	show_simulation_feedback(feedback^, field)
-}
-
-show_simulation_feedback :: proc(feedback: Simulation_Feedback, field: Simulation_Field) {
-	if feedback.problem == nil || feedback.field != field do return
-	error_text(fmt.ctprintf("Not applied. %s", feedback.problem))
 }
 
 // value + step, rounded to the decimal places of value or step, so that
@@ -380,25 +400,4 @@ shortest_decimal :: proc(value: f64, single := false) -> (decimal: f64, digits: 
 		}
 	}
 	return decimal, digits, exponent
-}
-
-// Explains a failed simulation creation where the settings identify the cause.
-explain_simulation_failure :: proc(settings: rds.Reaction_Diffusion_Settings) -> cstring {
-	if !rds.valid_grid_dimensions(settings.dims) {
-		return(
-			"Invalid grid dimensions: each axis needs at least 3 cells and the cell count must fit in a signed integer." \
-		)
-	}
-	if _, _, ok := rds.extract_diffusion_params(settings.diffusion); !ok {
-		return(
-			"Invalid diffusion parameters: r must be positive, s nonnegative, and both diffusion coefficients finite." \
-		)
-	}
-	if _, _, ok := rds.extract_feed_kill_rates(settings.fk); !ok {
-		return "Invalid reaction rates: f and k must be finite and nonnegative."
-	}
-
-	// Telling whether the initial condition rejected the settings would need
-	// another initialization, which would not show that it supports this grid.
-	return "Could not create the simulation. The initial condition or the GPU solver may not support these settings."
 }

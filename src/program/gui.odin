@@ -74,6 +74,7 @@ Gui :: struct {
 	scale_reference_cells: int,
 	scale_reference_s:     f64,
 	simulation_feedback:   Simulation_Feedback,
+	visualization_sidebar: Visualization_Sidebar,
 }
 
 // Call with the window's OpenGL context current and application callbacks installed.
@@ -182,7 +183,12 @@ gui_destroy :: proc(gui: ^Gui) {
 	imgui.DestroyContext(gui.imgui_context)
 }
 
-gui_begin_frame :: proc() {
+// False for the first drawable frame after any focus loss, even if
+// focus has already returned. Shared by dropdowns and numeric inputs.
+gui_window_focused: bool
+
+gui_begin_frame :: proc(window_focused: bool) {
+	gui_window_focused = window_focused
 	imgui_opengl3.NewFrame()
 	imgui_glfw.NewFrame()
 	imgui.NewFrame()
@@ -268,9 +274,7 @@ primary_section :: proc(title: cstring, bold_font: ^imgui.Font) -> bool {
 	imgui.PushFontFloat(bold_font, 0)
 	open := imgui.CollapsingHeader(title, {.DefaultOpen})
 	imgui.PopFont()
-	// Submit the controls on the closing frame so a click on the arrow
-	// can commit the active text edit through ImGui's normal focus loss.
-	return open || imgui.IsItemToggledOpen()
+	return open
 }
 
 section :: proc(title: cstring) {
@@ -284,4 +288,8 @@ error_text :: proc(text: cstring) {
 	imgui.PushStyleColorImVec4(.Text, ERROR_COLOR)
 	imgui.TextWrappedUnformatted(text)
 	imgui.PopStyleColor()
+}
+
+show_rejection :: proc(label, reason, current: cstring) {
+	error_text(fmt.ctprintf("%s not applied. %s Using %s.", label, reason, current))
 }

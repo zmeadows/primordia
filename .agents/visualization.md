@@ -46,7 +46,9 @@
 
 ## Scientific Visualization
 
-- Palette stops and picker colors are sRGB. The renderer stores decoded stops
+- Palette stops and picker colors are sRGB. Native hex editing can yield a
+  negative component (e.g. `#-1FF80`). Validate before live preview so Cancel
+  and Done always operate on valid colors. The renderer stores decoded stops
   and interpolates them in FP32. Hardware linear filtering on Radeon with Mesa
   introduces interpolation quantization, most noticeable with widely spaced
   stops. Texture rows retain each palette's original sample count. The CPU
@@ -73,11 +75,23 @@
   two stages first appear together on the next frame. The sidebar reports
   errors and effective sampling from the completed update. Equilibrium
   rates come from the live simulation.
-- Every numeric text field in the application, including the simulation
-  sidebar, seed, grid and export dialogs, uses `InputText` with
-  `LiveEditOnInputText` off, which applies text only on Enter or loss of
-  focus, through `numeric_field` or `whole_number_field`. `InputScalar` was
-  unsuitable: its `sscanf` parse silently takes a numeric prefix (`1.2.3` as
+
+## Numeric editing and shortcuts
+
+- Only Enter submits numeric text. With `LiveEditOnInputText` off, ImGui can
+  still write on blur. Trust `EnterReturnsTrue` and discard the scratch buffer
+  otherwise. Escape and loss of focus abandon drafts. ImGui retains active
+  items across OS focus loss, so the unfocused frame displays the committed
+  value with a different ID so ImGui retires the editable widget.
+- Step buttons act immediately on committed values. Each rejection stores
+  only a lasting reason for its field. Confirmation (even unchanged), explicit
+  replacement or loss of relevance resolves it. Derive the displayed current
+  value from settings, since another control may have changed it. Playback
+  still uses committed settings. See [export eligibility](video_export.md#export-eligibility).
+- Check keyboard capture after NewFrame. Suppress shortcuts on both native
+  mouse presses and the frame ImGui delivers them. GUI-02 remains deferred.
+  Delivery of the final character around a focus transfer remains unreliable.
+- `InputScalar` silently takes a numeric prefix through `sscanf` (`1.2.3` as
   1.2, `1e` as 1, `0x10` as 10), reads `1,5` as 1.5 through
   `LocalizeDecimalPoint`, wraps `-1` to 2^64-1 and saturates overflow for
   U64, and silently discards unparsable text. Its 64-byte buffer also
@@ -91,12 +105,10 @@
   characters as spaces, and `parse_number` checks the full syntax before
   `strtod`. This build stores characters beyond U+FFFF as U+FFFD, which the
   parser rejects.
-- Step buttons are ImGui repeat buttons, which press on mouse-down. A text
-  field submitted earlier in the frame applies its text on that click before
-  the button runs; one submitted later applies it afterwards from
-  `DeactivatedItemData`, which holds one item. `ClearActiveID` on the button
-  in that frame overwrote it and silently lost the later field's text, so a
-  press that ends a text edit ignores its hold instead.
+- Reject a nonzero significand converted to zero by `strtod` and a nonzero
+  FP64 value lost on the FP32 round trip. Inspect magnitude bits because
+  subnormals can compare equal to zero. Model and field constraints still
+  apply independently.
 - ImGui truncates an overflowing insertion before the UTF-8 character that
   straddles the buffer's end (`STB_TEXTEDIT_INSERTCHARS`), so a full buffer
   does not mark truncated text: a 126-byte number followed by a pasted `−`

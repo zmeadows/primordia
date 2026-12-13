@@ -36,6 +36,15 @@ against the raw exporter frames:
 - Elsewhere, compression alone stays within about 13 levels at the 99.9th
   percentile, and frame-to-frame flicker in static regions within about 5.
 
+## Export eligibility
+
+PNG and MP4 require valid committed settings and no rejected proposals in
+either sidebar or the active dialog. Reopening retains outstanding reasons,
+including separate video timing errors. An unsubmitted draft never blocks
+export. Only a changed custom dimension takes over the aspect calculation.
+For example, at 3:1 a width of 641 displays a height of 214. Confirming 214
+must leave the width at 641.
+
 ## Export destinations and publication
 
 PNG and MP4 resolve the entered directory through the filesystem before

@@ -31,7 +31,6 @@ dropdown_focus: struct {
 @(private = "file")
 dropdown_frame: struct {
 	input:          Dropdown_Input,
-	window_focused: bool,
 	clicked:        bool,
 	escape_pending: bool,
 	dismissal:      struct {
@@ -63,9 +62,8 @@ dropdown_cancel_before_frame :: proc(escape, focus_lost: bool) -> (consumed: boo
 	return
 }
 
-dropdown_begin_frame :: proc(input: Dropdown_Input, window_focused: bool) {
-	if !window_focused do dropdown_clear_focus()
-	dropdown_frame.window_focused = window_focused
+dropdown_begin_frame :: proc(input: Dropdown_Input) {
+	if !gui_window_focused do dropdown_clear_focus()
 	dropdown_frame.input = input
 	dropdown_frame.clicked = false
 	dropdown_focus.seen = false
@@ -94,7 +92,7 @@ dropdown_end_frame :: proc(escape_pressed: bool) {
 	// reserved through delivery, even if an active widget owned the key.
 	if !dropdown_frame.escape_pending do return
 	escape := imgui.GetKeyData(.Escape)
-	if (escape.Down && escape.DownDuration == 0) || !dropdown_frame.window_focused {
+	if (escape.Down && escape.DownDuration == 0) || !gui_window_focused {
 		dropdown_frame.escape_pending = false
 	}
 }
@@ -109,7 +107,7 @@ dropdown_begin :: proc(label, preview: cstring, flags: imgui.ComboFlags = {}) ->
 		// the app leaves off. Keep focus on the combo, as a selection does.
 		if imgui.IsKeyPressed(.Escape, false) && !imgui.IsAnyItemActive() {
 			imgui.CloseCurrentPopup()
-			if dropdown_frame.window_focused do dropdown_focus = {
+			if gui_window_focused do dropdown_focus = {
 				id = combo.id,
 			}
 		}
@@ -150,7 +148,7 @@ dropdown_selectable :: proc(
 	flags: imgui.SelectableFlags = {},
 ) -> bool {
 	if !imgui.Selectable(label, selected, flags) do return false
-	if dropdown_frame.window_focused && !dropdown_frame.escape_pending {
+	if gui_window_focused && !dropdown_frame.escape_pending {
 		dropdown_focus = {
 			id = combo.id,
 		}
@@ -161,7 +159,7 @@ dropdown_selectable :: proc(
 dropdown_end :: proc(combo: Dropdown) {
 	in_popup := dropdown_frame.clicked && imgui.IsWindowHovered(imgui.HoveredFlags_AllowWhenBlockedByActiveItem)
 	popup_to_check: imgui.ID
-	if dropdown_frame.window_focused && dropdown_frame.clicked && !in_popup {
+	if gui_window_focused && dropdown_frame.clicked && !in_popup {
 		popup_id := imgui.GetCurrentWindowRead().PopupId
 		if imgui.IsPopupOpenID(popup_id, imgui.PopupFlags_AnyPopupLevel) do popup_to_check = popup_id
 	}

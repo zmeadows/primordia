@@ -1,5 +1,6 @@
 package program
 
+import "core:math"
 import "primordia:rds"
 import rds_gpu "primordia:rds/gpu"
 
@@ -23,15 +24,16 @@ simulated_time :: proc(sim: ^Simulation_Instance) -> f64 {
 }
 
 @(require_results)
-simulation_create :: proc(settings: rds.Reaction_Diffusion_Settings) -> (instance: Simulation_Instance, ok: bool) {
+simulation_create :: proc(
+	settings: rds.Reaction_Diffusion_Settings,
+) -> (
+	instance: Simulation_Instance,
+	problem: cstring,
+) {
 	instance.settings = settings
+	ok: bool
 	instance.gpu, ok = rds_gpu.sim_create(settings)
-	if !ok do return {}, false
-	instance.schedule, ok = integration_schedule_create()
-	if !ok {
-		rds_gpu.sim_destroy(&instance.gpu)
-		return {}, false
-	}
+	if !ok do return {}, explain_simulation_failure(settings)
 
 	// Forward Euler with the nine-point stencil is stable for diffusion alone
 	// up to dt = 1.25 / D, where D is the larger diffusion coefficient. The
@@ -42,7 +44,38 @@ simulation_create :: proc(settings: rds.Reaction_Diffusion_Settings) -> (instanc
 	// diffusion. It was tested on the presets and guarantees neither nonlinear
 	// stability nor accuracy.
 	instance.dt = 1 / (1 + max(instance.gpu.D_A, instance.gpu.D_B))
-	return instance, true
+	// A subnormal step can flush to zero on the GPU while the clock advances.
+	if !(math.F32_MIN <= instance.dt && instance.dt <= math.F32_MAX) {
+		rds_gpu.sim_destroy(&instance.gpu)
+		return {}, "Diffusion gives an unsupported Euler timestep. Reduce s to obtain a normal FP32 step."
+	}
+	instance.schedule, ok = integration_schedule_create()
+	if !ok {
+		rds_gpu.sim_destroy(&instance.gpu)
+		return {}, "Could not create the GPU integration timer."
+	}
+	return instance, nil
+}
+
+// Explains a failed simulation creation where the settings identify the cause.
+explain_simulation_failure :: proc(settings: rds.Reaction_Diffusion_Settings) -> cstring {
+	if !rds.valid_grid_dimensions(settings.dims) {
+		return(
+			"Invalid grid dimensions: each axis needs at least 3 cells and the cell count must fit in a signed integer." \
+		)
+	}
+	if _, _, ok := rds.extract_diffusion_params(settings.diffusion); !ok {
+		return(
+			"Invalid diffusion parameters: r must be positive, s nonnegative, and both diffusion coefficients finite." \
+		)
+	}
+	if _, _, ok := rds.extract_feed_kill_rates(settings.fk); !ok {
+		return "Invalid reaction rates: f and k must be finite and nonnegative."
+	}
+
+	// Telling whether the initial condition rejected the settings would need
+	// another initialization, which would not show that it supports this grid.
+	return "Could not create the simulation. The initial condition or the GPU solver may not support these settings."
 }
 
 // Complete outstanding work first so the copied texture and clock agree.
