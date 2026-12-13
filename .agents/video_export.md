@@ -36,6 +36,36 @@ against the raw exporter frames:
 - Elsewhere, compression alone stays within about 13 levels at the 99.9th
   percentile, and frame-to-frame flicker in static regions within about 5.
 
+## Export destinations and publication
+
+PNG and MP4 resolve the entered directory through the filesystem before
+suggesting or accepting a name. The dialogs retain the entered text and
+show the resolved directory when it differs. The destination check uses
+`lstat` on the filename so replacement applies to the named entry. The
+dialog freezes that pathname before confirmation and owns it through
+publication. Redirecting the entered symlink cannot change the accepted
+pathname. Canonical directory components can still be renamed or replaced
+concurrently because the exporter holds no directory identity.
+
+Only the configured missing `~/Pictures/Primordia` can be created during
+export. Resolve its existing ancestor first and append the missing suffix
+without creating anything during validation. Filename suggestion checks the
+directory type before opening it, since Odin's path-based enumeration can
+block on a FIFO.
+
+Creation checks the final pathname and the temporary pathname separately
+against Linux's 4096-byte limit including the null terminator. Odin replaces
+the pattern's asterisk with ten digits. Its Linux file initialization reads
+the full name from `/proc/self/fd` after exclusive creation. The resolved
+length check prevents the demonstrated orphan from an overlong pathname.
+Other initialization errors after creation can still leave an entry behind
+when Odin closes the descriptor without returning a file owner.
+
+PNG builds all metadata before opening a destination temporary file. Odin's
+dynamic append can write a prefix and return an allocation error. Discard the
+whole buffer on any error. The JSON builder converts partial writes to
+allocation errors for the simulation description's supported field types.
+
 ## Graphics failures
 
 The job owns its simulation, timer and renderer independently of the

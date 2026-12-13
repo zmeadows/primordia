@@ -58,7 +58,8 @@ video_dialog_open :: proc(dialog: ^Video_Dialog, current: f64) {
 	dialog.start, dialog.end = 0, current if current > 0 else 9000
 	dialog.edit_issue = nil
 	dialog.options.feedback_field, dialog.options.feedback = .None, nil
-	suggest_stem(&dialog.file, ".mp4")
+	directory, _, _ := export_directory_status(buffer_text(dialog.file.directory[:]))
+	suggest_stem(&dialog.file, directory, ".mp4")
 	dropdown_clear_focus()
 }
 
@@ -294,7 +295,7 @@ gui_video_configuration :: proc(
 	section("File")
 	row_label("Format", "Square pixels, constant frame rate, sRGB color in BT.709 YCbCr. No audio.")
 	imgui.TextUnformatted("MP4")
-	file_issue, exists, create := gui_export_file(&dialog.file, ".mp4")
+	destination, exists, file_issue := gui_export_file(&dialog.file, ".mp4")
 	imgui.EndChild()
 
 	if problem == nil && (view_size.x <= 0 || view_size.y <= 0) do problem = "Enlarge the window to show the simulation. Contour widths scale from the view."
@@ -322,7 +323,7 @@ gui_video_configuration :: proc(
 	imgui.BeginDisabled(problem != nil)
 	if accent_button("Export Video", width) {
 		job.request = {
-			destination = export_destination(&dialog.file, ".mp4", create),
+			destination = accept_export_destination(&dialog.file, destination),
 			timing      = timing,
 			profile     = dialog.profile,
 			region      = region,

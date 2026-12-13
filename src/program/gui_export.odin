@@ -2,7 +2,6 @@ package program
 
 import "core:fmt"
 import "core:math"
-import "core:os"
 import "core:strings"
 
 import rds_gpu "primordia:rds/gpu"
@@ -168,12 +167,13 @@ export_dialog_create :: proc() -> (dialog: Image_Export_Dialog) {
 export_dialog_open :: proc(dialog: ^Image_Export_Dialog) {
 	dialog.stage = .Configuring
 	dialog.options.feedback_field, dialog.options.feedback = .None, nil
-	suggest_stem(&dialog.file, ".png")
+	directory, _, _ := export_directory_status(buffer_text(dialog.file.directory[:]))
+	suggest_stem(&dialog.file, directory, ".png")
 }
 
-suggest_stem :: proc(dialog: ^Export_File_Fields, extension: string) {
+suggest_stem :: proc(dialog: ^Export_File_Fields, directory, extension: string) {
 	dialog.stem = {}
-	stem := next_export_stem(buffer_text(dialog.directory[:]), extension, context.temp_allocator)
+	stem := next_export_stem(directory, extension, context.temp_allocator)
 	copy(dialog.stem[:len(dialog.stem) - 1], stem)
 }
 
@@ -186,7 +186,6 @@ is_suggested_stem :: proc(stem: string) -> bool {
 	return digits != "" && strings.trim_left(digits, "0123456789") == ""
 }
 
-@(private = "file")
 buffer_text :: proc(buffer: []u8) -> string {
 	return string(cstring(raw_data(buffer)))
 }
@@ -663,7 +662,7 @@ gui_export_configuration :: proc(
 	row_label("Format", "Lossless PNG with sRGB color, print density and creation time.")
 	imgui.TextUnformatted("PNG (lossless)")
 
-	file_problem, destination_exists, create_directory := gui_export_file(&dialog.file, ".png")
+	destination, destination_exists, file_problem := gui_export_file(&dialog.file, ".png")
 	imgui.Checkbox("Embed simulation parameters", &dialog.embed_simulation)
 	tooltip(
 		"Store the preset, grid, f, k, r, s, initial condition, seed, simulated time and step count in the PNG. Standard metadata is always stored.",
@@ -714,7 +713,7 @@ gui_export_configuration :: proc(
 		// view's aspect ratio. The full domain appears as at Fit to View.
 		pixel_scale := f64(max(dims.x, dims.y)) / f64(max(view_size.x, view_size.y))
 		dialog.request = {
-			destination      = export_destination(&dialog.file, ".png", create_directory),
+			destination      = accept_export_destination(&dialog.file, destination),
 			region           = region,
 			settings         = settings,
 			sampling         = options.sampling,
@@ -745,8 +744,9 @@ gui_export_file :: proc(
 	dialog: ^Export_File_Fields,
 	extension: cstring,
 ) -> (
+	destination: Export_Destination,
+	destination_exists: bool,
 	problem: cstring,
-	destination_exists, create: bool,
 ) {
 	style := imgui.GetStyle()
 	row_label("Directory", "An absolute path. ~ and environment variables are not expanded.")
@@ -754,18 +754,16 @@ gui_export_file :: proc(
 	imgui.PushItemFlag({.LiveEditOnInputText}, false)
 	directory_applied := imgui.InputText("##directory", cstring(&dialog.directory[0]), DIRECTORY_CAPACITY)
 	imgui.PopItemFlag()
-	directory := buffer_text(dialog.directory[:])
-	if directory_applied && os.is_absolute_path(directory) && len(directory) < PATH_MAX {
-		// A clean path names the same directory and shows it plainly.
-		cleaned, _ := os.clean_path(directory, context.temp_allocator)
-		dialog.directory = {}
-		copy(dialog.directory[:DIRECTORY_CAPACITY - 1], cleaned)
-		directory = buffer_text(dialog.directory[:])
-		// A new directory has its own next index. A name the user entered is kept.
-		if is_suggested_stem(buffer_text(dialog.stem[:])) do suggest_stem(dialog, string(extension))
+	entered := buffer_text(dialog.directory[:])
+	directory, create_from, directory_problem := export_directory_status(entered)
+	// A new directory has its own next index. A name the user entered is kept.
+	if directory_applied && is_suggested_stem(buffer_text(dialog.stem[:])) {
+		suggest_stem(dialog, directory, string(extension))
 	}
-	directory_problem, directory_notice, create_directory := export_directory_status(directory)
-	if directory_notice != nil do imgui.TextDisabledUnformatted(directory_notice)
+	if directory_problem == nil && entered != directory {
+		imgui.TextWrappedUnformatted(fmt.ctprintf("Destination directory: %s", directory))
+	}
+	if create_from != 0 do imgui.TextDisabledUnformatted("The default directory will be created.")
 
 	row_label("File name", "The name of the file within the directory.")
 	extension_width := imgui.CalcTextSize(extension).x
@@ -773,27 +771,27 @@ gui_export_file :: proc(
 	imgui.InputText("##file_name", cstring(&dialog.stem[0]), len(dialog.stem))
 	imgui.SameLine(0, style.ItemInnerSpacing.x)
 	imgui.TextUnformatted(extension)
+	if directory_problem != nil do return {}, false, directory_problem
 	stem := buffer_text(dialog.stem[:])
-	stem_problem := export_stem_problem(stem, string(extension))
-	destination_exists = false
-	if stem_problem == nil && directory_problem == nil {
-		path := fmt.tprintf("%s/%s%s", strings.trim_right(directory, "/"), stem, extension)
-		if len(path) >= PATH_MAX do stem_problem = "The path is too long."
-		if info, err := os.lstat(path, context.temp_allocator); err == nil {
-			destination_exists = true
-			if info.type == .Directory do stem_problem = "A directory with this name exists."
-		}
-	}
-	if stem_problem == nil && destination_exists {
+	destination, destination_exists, problem = export_destination_status(
+		directory,
+		create_from,
+		stem,
+		string(extension),
+	)
+	if problem == nil && destination_exists {
 		imgui.TextDisabledUnformatted("A file with this name exists. Exporting asks before replacing it.")
 	}
-	return directory_problem if directory_problem != nil else stem_problem, destination_exists, create_directory
+	return
 }
 
-export_destination :: proc(fields: ^Export_File_Fields, extension: string, create: bool) -> Export_Destination {
-	directory := strings.trim_right(buffer_text(fields.directory[:]), "/")
-	path := fmt.bprintf(fields.accepted[:], "%s/%s%s", directory, buffer_text(fields.stem[:]), extension)
-	return {directory = path[:max(1, len(directory))], path = path, create_directory = create}
+accept_export_destination :: proc(fields: ^Export_File_Fields, destination: Export_Destination) -> Export_Destination {
+	accepted := destination
+	path := fields.accepted[:len(destination.path)]
+	copy(path, destination.path)
+	accepted.path = string(path)
+	accepted.directory = accepted.path[:len(destination.directory)]
+	return accepted
 }
 
 gui_confirm_replace :: proc(path: string, bold_font: ^imgui.Font) -> (confirmed: bool) {
@@ -829,27 +827,4 @@ show_export_feedback :: proc(options: ^Export_Options, field: Export_Field) {
 format_byte_estimate :: proc(bytes: f64) -> cstring {
 	if bytes >= f64(max(int)) do return "Too large"
 	return fmt.ctprint(format_bytes(int(bytes)))
-}
-
-// Why a directory cannot receive an export, or a notice about it. Only the
-// default directory is created when missing; others must exist.
-@(private = "file")
-export_directory_status :: proc(directory: string) -> (problem, notice: cstring, create: bool) {
-	if directory == "" do return "Enter a directory.", nil, false
-	if !os.is_absolute_path(directory) {
-		return "Enter an absolute path, starting with /. ~ is not expanded.", nil, false
-	}
-	if len(directory) >= PATH_MAX do return "The directory path is too long.", nil, false
-	info, err := os.stat(directory, context.temp_allocator)
-	if err == nil {
-		if info.type != .Directory do return "This path is not a directory.", nil, false
-		return nil, nil, false
-	}
-	if err == .Not_Exist {
-		default := default_export_directory(context.temp_allocator)
-		cleaned, _ := os.clean_path(directory, context.temp_allocator)
-		if default != "" && cleaned == default do return nil, "The default directory will be created.", true
-		return "The directory does not exist.", nil, false
-	}
-	return fmt.ctprintf("The directory is inaccessible: %s.", os.error_string(err)), nil, false
 }

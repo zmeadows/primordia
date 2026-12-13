@@ -9,6 +9,7 @@ import "core:hash"
 import "core:image"
 import "core:image/png"
 import "core:os"
+import "core:strings"
 import "core:time"
 
 import "primordia:rds"
@@ -133,7 +134,10 @@ export_image :: proc(
 	delete(img.pixels)
 	img.pixels = nil
 
-	return save_png(request, encoded[:], png_metadata(request))
+	metadata, ok := png_metadata(request)
+	if !ok do return "Could not construct the PNG metadata."
+	defer delete(metadata)
+	return save_png(request, encoded[:], metadata[:])
 }
 
 // Ancillary chunks, which precede the image data so that readers find them
@@ -141,18 +145,21 @@ export_image :: proc(
 // and cHRM repeat it, with the values the PNG specification prescribes, for
 // decoders that ignore sRGB.
 @(private = "file")
-png_metadata :: proc(request: Image_Export_Request) -> []u8 {
-	chunks := make([dynamic]u8, context.temp_allocator)
+png_metadata :: proc(request: Image_Export_Request) -> (metadata: [dynamic]u8, ok: bool) {
+	// Appending can leave a partial chunk on allocation failure. Only the
+	// completed buffer can reach save_png.
+	chunks: [dynamic]u8
+	defer if !ok do delete(chunks)
 
-	append_chunk(&chunks, "sRGB", {0}) // perceptual rendering intent
+	append_chunk(&chunks, "sRGB", "\x00") or_return // perceptual rendering intent
 	gamma := be32(45455)
-	append_chunk(&chunks, "gAMA", gamma[:])
+	append_chunk(&chunks, "gAMA", string(gamma[:])) or_return
 	chromaticities: [32]u8
 	for value, i in ([8]u32{31270, 32900, 64000, 33000, 30000, 60000, 15000, 6000}) {
 		bytes := be32(value)
 		copy(chromaticities[4 * i:], bytes[:])
 	}
-	append_chunk(&chunks, "cHRM", chromaticities[:])
+	append_chunk(&chunks, "cHRM", string(chromaticities[:])) or_return
 
 	// Pixels per meter, rounded to the nearest integer.
 	density: [9]u8
@@ -160,25 +167,42 @@ png_metadata :: proc(request: Image_Export_Request) -> []u8 {
 	copy(density[0:], ppm[:])
 	copy(density[4:], ppm[:])
 	density[8] = 1 // the unit is the meter
-	append_chunk(&chunks, "pHYs", density[:])
+	append_chunk(&chunks, "pHYs", string(density[:])) or_return
 
 	now := time.now()
 	year, month, day := time.date(now)
 	hour, minute, second := time.clock(now)
 	modified := [7]u8{u8(year >> 8), u8(year), u8(month), u8(day), u8(hour), u8(minute), u8(second)}
-	append_chunk(&chunks, "tIME", modified[:])
-	created := fmt.tprintf("%04d-%02d-%02dT%02d:%02d:%02dZ", year, int(month), day, hour, minute, second)
-	append_text(&chunks, "Software", "Primordia")
-	append_text(&chunks, "Creation Time", created)
+	append_chunk(&chunks, "tIME", string(modified[:])) or_return
+	created_bytes: [20]u8
+	created := fmt.bprintf(
+		created_bytes[:],
+		"%04d-%02d-%02dT%02d:%02d:%02dZ",
+		year,
+		int(month),
+		day,
+		hour,
+		minute,
+		second,
+	)
+	if len(created) != len(created_bytes) do return
+	append_chunk(&chunks, "tEXt", "Software\x00Primordia") or_return
+	append_chunk(&chunks, "tEXt", "Creation Time\x00", created) or_return
 
 	// Settings of the simulation itself, which can differ from its preset's.
 	if request.embed_simulation {
 		p := request.provenance
 		// Some presets start from conditions the sidebar does not list.
-		initial_condition := initial_condition_name(p.settings.init)
+		initial_condition := string(initial_condition_name(p.settings.init))
+		preset := string(PATTERN_PRESET_NAMES[p.preset])
+		preset_condition: string
 		if initial_condition == "Custom" && p.settings.init == rds.pattern_preset_settings(p.preset).init {
-			initial_condition = fmt.ctprintf("%s preset", PATTERN_PRESET_NAMES[p.preset])
+			err: runtime.Allocator_Error
+			preset_condition, err = strings.concatenate({preset, " preset"})
+			if err != nil do return
+			initial_condition = preset_condition
 		}
+		defer delete(preset_condition)
 		Simulation_Description :: struct {
 			preset:            string,
 			preset_modified:   bool,
@@ -190,33 +214,28 @@ png_metadata :: proc(request: Image_Export_Request) -> []u8 {
 			steps:             int,
 		}
 		description := Simulation_Description {
-			preset            = string(PATTERN_PRESET_NAMES[p.preset]),
+			preset            = preset,
 			preset_modified   = p.preset_modified,
 			grid              = p.settings.dims,
 			f                 = p.settings.fk.f,
 			k                 = p.settings.fk.k,
 			r                 = p.settings.diffusion.r,
 			s                 = p.settings.diffusion.s,
-			initial_condition = string(initial_condition),
+			initial_condition = initial_condition,
 			seed              = p.settings.seed,
 			simulated_time    = p.simulated_time,
 			steps             = p.steps,
 		}
-		text, json_error := json.marshal(
-			description,
-			{pretty = true, use_spaces = true, spaces = 2},
-			context.temp_allocator,
-		)
-		assert(json_error == nil, "The simulation description has a JSON representation")
+		// Odin's JSON builder reports a partial write as an allocation
+		// error. Keep the builder as the owner of its full capacity.
+		text: strings.Builder
+		defer strings.builder_destroy(&text)
+		if json.marshal_to_builder(&text, description, {pretty = true, use_spaces = true, spaces = 2}) != nil do return
 
-		// An uncompressed UTF-8 international text chunk without language tags.
-		data := make([dynamic]u8, context.temp_allocator)
-		append(&data, "Primordia Simulation")
-		append(&data, 0, 0, 0, 0, 0)
-		append(&data, ..text)
-		append_chunk(&chunks, "iTXt", data[:])
+		// Uncompressed UTF-8 text with no language tag or translated keyword.
+		append_chunk(&chunks, "iTXt", "Primordia Simulation\x00\x00\x00\x00\x00", strings.to_string(text)) or_return
 	}
-	return chunks[:]
+	return chunks, true
 }
 
 @(private = "file")
@@ -226,25 +245,23 @@ be32 :: proc(value: u32) -> [4]u8 {
 
 // Appends a chunk: data length, type, data and the CRC of type and data.
 @(private = "file")
-append_chunk :: proc(chunks: ^[dynamic]u8, type: string, data: []u8) {
+append_chunk :: proc(chunks: ^[dynamic]u8, type: string, data: ..string) -> bool {
 	assert(len(type) == 4)
-	length := be32(u32(len(data)))
-	append(chunks, ..length[:])
+	size: int
+	for part in data do size += len(part)
+	length := be32(u32(size))
+	_, err := append(chunks, ..length[:])
+	if err != nil do return false
 	start := len(chunks)
-	append(chunks, type)
-	append(chunks, ..data)
+	_, err = append(chunks, type)
+	if err != nil do return false
+	for part in data {
+		_, err = append(chunks, part)
+		if err != nil do return false
+	}
 	crc := be32(hash.crc32(chunks[start:]))
-	append(chunks, ..crc[:])
-}
-
-// A Latin-1 text chunk. Both strings here are ASCII.
-@(private = "file")
-append_text :: proc(chunks: ^[dynamic]u8, keyword, text: string) {
-	data := make([dynamic]u8, context.temp_allocator)
-	append(&data, keyword)
-	append(&data, 0)
-	append(&data, text)
-	append_chunk(chunks, "tEXt", data[:])
+	_, err = append(chunks, ..crc[:])
+	return err == nil
 }
 
 // Writes the encoded PNG, with the metadata chunks after its header chunk, to
