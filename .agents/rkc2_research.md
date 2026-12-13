@@ -265,7 +265,9 @@ current constants and control flow. Its consequential choices and their limits a
   completed fence and slot lifetime discipline (and a client-mapped buffer barrier if
   noncoherent). Partial workgroups must reach the shared barriers. A fixed variant with an
   active unbound storage block would be undefined, so fixed programs are compiled without
-  adaptive blocks.
+  adaptive blocks. Before reusing the separate Phase 1B and Phase 2A
+  work–precision experiments, correct their [active SSBO bindings](application_fidelity.md#before-nvidia-qualification)
+  in isolated copies and recheck on the target driver.
 - **Direct replacement and diagnostic validity.** After copying into the current texture,
   invalidate the cached RHS, reaction bounds and next proposal. Skipping invalidation reused
   stale data in an adaptive replay. Model changes invalidate both, tolerance changes

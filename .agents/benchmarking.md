@@ -34,6 +34,12 @@ comparisons.
   changes can also break comparability. A history comparison includes drift since recording.
   Increment `PROTOCOL_VERSION` for an incompatible change to the workload, schedule or
   measurement method. The addition of RKC2 left Euler's measurement unchanged.
+- Before new qualification, address [diagnostic-independent failure and
+  checkpoint coverage](application_fidelity.md#before-nvidia-qualification).
+  Future comparisons must exclude invalid or disqualified results and invalid
+  rates (NUM-05). Exploratory flags can escape the recorded build metadata.
+  All six existing rows passed the audit eligibility checks. No schema change
+  is currently needed.
 
 ## Restoration and OpenGL
 
@@ -51,11 +57,15 @@ a specified path if a driver fails. It was bit-exact on the same driver, about 2
 256² and 9% slower at 4K. A replacement would require measuring restoration cost and
 reassessing protocol comparability.
 
-Preparation uses raw `gl.impl_*` calls with an immediate error check, since the Odin debug
-wrappers consume GL errors. The benchmark's timed GL calls use wrappers, so a debug build
-prints those errors at the call site and the sample's later check cannot see them. Debug
-timing is diagnostic, excluded from history comparisons and recording. The profile recipe sets
-`GL_DEBUG=false`.
+Before interpreting NVIDIA timings, repeat byte-for-byte checks after shader
+stores across rotated roles and for simulation cloning. The radeonsi controls
+do not establish a portable guarantee for an unlisted consumer.
+
+Preparation, timed calls and timestamp retrieval use raw `gl.impl_*` calls.
+Odin's debug wrappers consume pending errors. Euler checks each checkpoint
+interval before crediting it. The sample check after retrieval catches
+remaining errors before rates are used. Debug timing remains diagnostic and
+excluded from history. The profile recipe sets `GL_DEBUG=false`.
 
 ## Recording and scratch runs
 

@@ -151,3 +151,49 @@ the RX 6900 XT. It narrows NVIDIA qualification and leaves production design ope
   and 1620 wall units/s versus 652 for full FP64. Mixed and compensated tied
   at 2048² in the radial pilot. Compare those costs on the target driver at
   matched fidelity, including isolated step latency and the display conversion.
+
+## Before NVIDIA qualification
+
+The December 2026 audit at `23ea7a5` used Mesa 25.0.7 on the RX 6900 XT.
+Under `~/AgentData/primordia/`, see `code-audit/05-numerical/numerical-evidence.tar.gz`
+for the probes and logs below, `numerical-fidelity/` for the three phase
+collections identified above, and `visualization/` for the display studies.
+These are prerequisites for future research. Method, precision, storage and
+scheduling policy remain open.
+
+- **Qualification (NUM-01).** In `probe.log`, denying diagnostic allocation
+  made a NaN Euler case pass Strict. Adaptive RKC2 also passed with three
+  checkpoints recorded at time zero. Make failure independent of diagnostic
+  text and require every checkpoint, the full horizon and finite valid
+  metrics before selection or timing. This injection gives no evidence of
+  corruption in the recorded rows. See [benchmarking](benchmarking.md#comparability-and-timing)
+  for history eligibility (NUM-05).
+- **Experimental storage (NUM-02).** Reflection found seven active named
+  std430 blocks and missing bindings on some passes in both Phase 1B
+  (`src/trial.comp:8–14`, `src/trial.cpp:204–224`) and Phase 2A
+  (`src/screen.comp:21–27`, `src/screen.cpp:268–289`). OpenGL 4.6 §§7.3
+  and 7.8 require sufficient backing for every active shader-storage block.
+  In isolated copies, conditionally declare blocks or bind sufficient storage,
+  verify reflection and repeat representative paired controls on NVIDIA.
+  See `reflect.log` and `historical.sha256`. This portability defect concerns
+  the archived experiments only. Repository Euler and RKC2 are unaffected
+  and the effect on earlier AMD results is unknown.
+- **Validation (NUM-03).** Dropping initial B and forcing Euler dt to 0.5
+  each passed all seven GPU tests. A wrong stencil failed and independent
+  unmodified initialization controls passed (`no_B.log`, `constant.log`,
+  `duplicate_NE.log`, `probe.log`). With separate approval, compare independently
+  expected initial fields and narrowed coefficients before reseeding the CPU
+  reference and use another representable dt in an existing case.
+- **Replay.** Phase 1A's `instrumented-src` has absolute symlinks into the live
+  checkout for `rds/cpu`, `graphics` and `common`. Setting `PRIMORDIA_ROOT`
+  alone cannot pin it. Preserve the archives, use isolated copies at pinned
+  revisions and retain frozen inputs, references and actual content digests.
+  After the equilibrium correction, FP64 Delta, Pi and Rho starts differ
+  slightly. All 18 original starts still matched after FP32 conversion.
+  Recheck [restoration and cloning](benchmarking.md#restoration-and-opengl)
+  byte for byte on the target device before interpreting timings.
+- **Time policy.** Strengthen shortened-step preflight under the future
+  timestep policy (EXP-05). After suspension restart affected measurement
+  intervals without mixing in old work (APP-03). Reconcile the displayed
+  clock with the rendered endpoint without unnecessary waits (APP-04) and
+  reconsider redundant previous-phase state during scheduling work (APP-05).
