@@ -132,7 +132,8 @@ video_render_step :: proc(job: ^Video_Export) -> string {
 	r := &job.request
 	timing := r.timing
 	if len(job.pending) == 0 {
-		integration_batch_complete(&job.sim)
+		_, completion_error := integration_batch_complete(&job.sim)
+		if completion_error != nil do return string(completion_error)
 		target := timing.start + (f64(job.sent) / f64(timing.frames)) * timing.span
 		reached, issue := advance_toward_time(&job.sim, target)
 		if issue != nil do return string(issue)
@@ -194,7 +195,10 @@ video_update :: proc(job: ^Video_Export, source: ^Simulation_Instance) {
 			done, _ := ffmpeg_poll(&job.encoder, true)
 			if !done do return
 		}
-		integration_batch_complete(&job.sim)
+		if _, issue := integration_batch_complete(&job.sim); issue != nil && job.failure[0] == 0 {
+			job.stage = .Stopping
+			copy(job.failure[:len(job.failure) - 1], string(issue))
+		}
 		visualization.export_destroy(&job.target)
 		visualization.destroy(&job.engine)
 		simulation_destroy(&job.sim)

@@ -35,25 +35,25 @@ shader_compile :: proc(stage: u32, stage_name: string, source: string) -> u32 {
 		return 0
 	}
 
-	shader := gl.CreateShader(stage)
-	if shader == 0 {
+	shader := gl.impl_CreateShader(stage)
+	if !gl_succeeded("creating a shader") || shader == 0 {
+		if shader != 0 do gl.DeleteShader(shader)
 		fmt.eprintfln("OpenGL could not create a %s shader", stage_name)
 		return 0
 	}
 
 	source_data := cstring(raw_data(source))
 	source_length := i32(len(source))
-	gl.ShaderSource(shader, 1, &source_data, &source_length)
-	gl.CompileShader(shader)
+	gl.impl_ShaderSource(shader, 1, &source_data, &source_length)
+	gl.impl_CompileShader(shader)
 
 	compiled: i32
-	gl.GetShaderiv(shader, gl.COMPILE_STATUS, &compiled)
-	if compiled == 0 {
-		capacity, written: i32
-		gl.GetShaderiv(shader, gl.INFO_LOG_LENGTH, &capacity)
-		log := make([]u8, capacity)
-		defer delete(log)
-		gl.GetShaderInfoLog(shader, capacity, &written, raw_data(log))
+	gl.impl_GetShaderiv(shader, gl.COMPILE_STATUS, &compiled)
+	if !gl_succeeded("compiling a shader") || compiled == 0 {
+		log: [4096]u8
+		written: i32
+		gl.impl_GetShaderInfoLog(shader, len(log), &written, raw_data(&log))
+		_ = gl_succeeded("reading the shader log")
 		fmt.eprintfln("The %s shader failed to compile: %s", stage_name, string(log[:written]))
 		gl.DeleteShader(shader)
 		return 0
@@ -66,23 +66,23 @@ shader_compile :: proc(stage: u32, stage_name: string, source: string) -> u32 {
 // program does not need them once linking completes.
 @(private)
 program_link :: proc(shaders: []u32, program_name: string) -> u32 {
-	program := gl.CreateProgram()
-	if program == 0 {
+	program := gl.impl_CreateProgram()
+	if !gl_succeeded("creating a program") || program == 0 {
+		if program != 0 do gl.DeleteProgram(program)
 		fmt.eprintfln("OpenGL could not create a %s program", program_name)
 		return 0
 	}
-	for shader in shaders do gl.AttachShader(program, shader)
-	gl.LinkProgram(program)
-	for shader in shaders do gl.DetachShader(program, shader)
+	for shader in shaders do gl.impl_AttachShader(program, shader)
+	gl.impl_LinkProgram(program)
+	for shader in shaders do gl.impl_DetachShader(program, shader)
 
 	linked: i32
-	gl.GetProgramiv(program, gl.LINK_STATUS, &linked)
-	if linked == 0 {
-		capacity, written: i32
-		gl.GetProgramiv(program, gl.INFO_LOG_LENGTH, &capacity)
-		log := make([]u8, capacity)
-		defer delete(log)
-		gl.GetProgramInfoLog(program, capacity, &written, raw_data(log))
+	gl.impl_GetProgramiv(program, gl.LINK_STATUS, &linked)
+	if !gl_succeeded("linking a program") || linked == 0 {
+		log: [4096]u8
+		written: i32
+		gl.impl_GetProgramInfoLog(program, len(log), &written, raw_data(&log))
+		_ = gl_succeeded("reading the program log")
 		fmt.eprintfln("The %s program failed to link: %s", program_name, string(log[:written]))
 		gl.DeleteProgram(program)
 		return 0

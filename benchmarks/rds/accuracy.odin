@@ -315,10 +315,9 @@ integrate_interval :: proc(
 
 	switch configuration.integrator {
 	case .Euler:
-		for _ in 0 ..< interval.full_steps {
-			rds_gpu.sim_integrate_euler(sim, configuration.schedule.dt)
+		if !rds_gpu.sim_integrate_euler(sim, configuration.schedule.dt, steps, interval.final_dt) {
+			fatal("OpenGL error in an Euler interval from t = %v", time^)
 		}
-		if interval.final_dt > 0 do rds_gpu.sim_integrate_euler(sim, interval.final_dt)
 		add_work(
 			work,
 			{
@@ -480,7 +479,7 @@ evaluate :: proc(
 		evaluation.compared += 1
 	}
 
-	if err := gl.GetError(); err != gl.NO_ERROR do fatal("OpenGL error %#x while evaluating %s", err, name)
+	if !graphics.gl_succeeded("evaluating accuracy") do fatal("OpenGL error while evaluating %s", name)
 	return
 }
 

@@ -137,11 +137,8 @@ MAX_SAMPLE_GROWTH :: 16.0
 //
 // Every trajectory must reach the horizon with the evaluation's exact work;
 // otherwise it is not a measurement of the qualified configuration and the
-// benchmark fails. GL calls here fail only when preconditions are violated.
-// As in the simulation, debug builds report such errors at the failing call
-// through the binding's wrappers, which also clear them; release builds detect
-// them after the sample, outside the timed interval. The RKC2 integrators
-// check their own submissions.
+// benchmark fails. Integrators check submissions. Use raw GL calls here
+// so the sample check also covers copies, timestamps and completion.
 time_sample :: proc(
 	sim: ^rds_gpu.Reaction_Diffusion_Sim,
 	reset_texture: u32,
@@ -154,27 +151,27 @@ time_sample :: proc(
 	W, H := i32(sim.width_logical), i32(sim.height_logical)
 	configuration := evaluation.configuration
 	mismatches := 0
-	gl.Finish()
+	gl.impl_Finish()
 
 	start := time.tick_now()
-	gl.QueryCounter(timestamps[0], gl.TIMESTAMP)
+	gl.impl_QueryCounter(timestamps[0], gl.TIMESTAMP)
 	for k in 0 ..< count {
 		// Shader image stores are not synchronized with other GL operations
 		// (section 7.13.2), and no barrier bit names CopyImageSubData; the
-		// nearest, TEXTURE_UPDATE_BARRIER_BIT, covers CopyTex*. Order the copy
-		// after every earlier shader access with all of them. Later texture
+		// nearest, TEXTURE_UPDATE_BARRIER_BIT, covers CopyTex*. Use all bits
+		// and verify restoration on each target driver. Later texture
 		// fetches see the copied texels without a barrier, as for any GL command
 		// that writes a texture, and each integrator pass's barrier holds later
 		// image stores until its fetches complete. Integration writes every
 		// logical cell of the textures it rotates through, so only the current
 		// texture needs restoring. The adaptive RHS cache, reaction bounds and
 		// proposal describe the replaced state, so discard them too.
-		gl.MemoryBarrier(gl.ALL_BARRIER_BITS)
+		gl.impl_MemoryBarrier(gl.ALL_BARRIER_BITS)
 		current := rds_gpu.sim_current_texture(sim)
-		gl.CopyImageSubData(reset_texture, gl.TEXTURE_2D, 0, 0, 0, 0, current, gl.TEXTURE_2D, 0, 0, 0, 0, W, H, 1)
+		gl.impl_CopyImageSubData(reset_texture, gl.TEXTURE_2D, 0, 0, 0, 0, current, gl.TEXTURE_2D, 0, 0, 0, 0, W, H, 1)
 		rds_gpu.sim_invalidate_rkc2_after_state_replacement(sim)
 
-		gl.QueryCounter(timestamps[1 + 2 * k], gl.TIMESTAMP)
+		gl.impl_QueryCounter(timestamps[1 + 2 * k], gl.TIMESTAMP)
 		clock: f64 = 0
 		work: rds_gpu.RKC2_Work
 		for c in 0 ..< len(COMPARISON_CHECKPOINTS) {
@@ -182,10 +179,10 @@ time_sample :: proc(
 				fatal("A timed trajectory failed after its accuracy evaluation succeeded: %s", failure)
 			}
 		}
-		gl.QueryCounter(timestamps[2 + 2 * k], gl.TIMESTAMP)
+		gl.impl_QueryCounter(timestamps[2 + 2 * k], gl.TIMESTAMP)
 		if work != evaluation.work || clock != evaluation.time do mismatches += 1
 	}
-	gl.Finish()
+	gl.impl_Finish()
 	wall := time.tick_since(start)
 
 	if mismatches > 0 {
@@ -196,18 +193,18 @@ time_sample :: proc(
 	// Errors are checked after retrieval, which covers the sample and the
 	// retrieval, before trusting the timestamps.
 	first, last, integration_ns: u64
-	gl.GetQueryObjectui64v(timestamps[0], gl.QUERY_RESULT, &first)
+	gl.impl_GetQueryObjectui64v(timestamps[0], gl.QUERY_RESULT, &first)
 	last = first
 	ordered := true
 	for k in 0 ..< count {
 		begin, end: u64
-		gl.GetQueryObjectui64v(timestamps[1 + 2 * k], gl.QUERY_RESULT, &begin)
-		gl.GetQueryObjectui64v(timestamps[2 + 2 * k], gl.QUERY_RESULT, &end)
+		gl.impl_GetQueryObjectui64v(timestamps[1 + 2 * k], gl.QUERY_RESULT, &begin)
+		gl.impl_GetQueryObjectui64v(timestamps[2 + 2 * k], gl.QUERY_RESULT, &end)
 		ordered &&= begin >= last && end > begin
 		integration_ns += end - begin
 		last = end
 	}
-	if err := gl.GetError(); err != gl.NO_ERROR do fatal("OpenGL error %#x while measuring performance", err)
+	if !graphics.gl_succeeded("measuring performance") do fatal("Invalid OpenGL timing sample")
 	if !ordered do fatal("Invalid GPU timestamps: their sequence is not increasing")
 
 	wall_seconds = time.duration_seconds(wall)
@@ -329,9 +326,7 @@ measure_workload :: proc(
 	gl.impl_TextureStorage2D(reset_texture, 1, gl.RG32F, W, H)
 	current := rds_gpu.sim_current_texture(&sim)
 	gl.impl_CopyImageSubData(current, gl.TEXTURE_2D, 0, 0, 0, 0, reset_texture, gl.TEXTURE_2D, 0, 0, 0, 0, W, H, 1)
-	if err := gl.impl_GetError(); err != gl.NO_ERROR {
-		fatal("OpenGL error %#x while preparing the %s reset texture", err, name)
-	}
+	if !graphics.gl_succeeded("preparing the reset texture") do fatal("Could not prepare the %s reset texture", name)
 
 	policies := SAMPLING_POLICIES
 	result.measurement = measure(&sim, reset_texture, timestamps, result.evaluation, policies[mode])
@@ -402,8 +397,6 @@ measure_performance :: proc(args: []string, recording: Maybe(Recording)) {
 		fatal("History records only Euler; measure RKC2 with `just bench rds --integrator ...`.")
 	}
 
-	// The wrappers clear every GL error after reporting it, so the checks that
-	// make a measurement trustworthy could not detect one.
 	when gl.GL_DEBUG {
 		if recorded do fatal("Refusing to record a build with the OpenGL debug wrappers; use `just bench-record rds`.")
 	}
@@ -453,7 +446,7 @@ measure_performance :: proc(args: []string, recording: Maybe(Recording)) {
 	defer delete(timestamps)
 	gl.impl_CreateQueries(gl.TIMESTAMP, i32(len(timestamps)), raw_data(timestamps))
 	defer gl.DeleteQueries(i32(len(timestamps)), raw_data(timestamps))
-	if err := gl.impl_GetError(); err != gl.NO_ERROR do fatal("OpenGL error %#x while creating timestamp queries", err)
+	if !graphics.gl_succeeded("creating timestamp queries") do fatal("Could not create timestamp queries")
 
 	thresholds := ACCURACY_THRESHOLDS
 	policies := SAMPLING_POLICIES
@@ -461,8 +454,7 @@ measure_performance :: proc(args: []string, recording: Maybe(Recording)) {
 	fmt.printfln("GPU:         %s; %s; %s", session.gl_vendor, session.gl_renderer, session.gl_version)
 	fmt.printfln("Host:        %s; Odin %s:%s; %s", session.cpu, ODIN_VERSION, ODIN_VERSION_HASH, session.build)
 	when gl.GL_DEBUG {
-		fmt.println("DIAGNOSTIC:  the OpenGL debug wrappers report and clear GL errors at each call, adding CPU")
-		fmt.println("             work; results are not comparable with records and cannot be recorded.")
+		fmt.println("DIAGNOSTIC:  GL_DEBUG builds are not comparable with records and cannot be recorded.")
 	}
 	fmt.printfln("Protocol:    %d", PROTOCOL_VERSION)
 	for integrator in integrators {

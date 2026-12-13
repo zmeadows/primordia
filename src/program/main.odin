@@ -225,7 +225,11 @@ run :: proc() -> bool {
 		// Waiting here for the previous frame's integration, before this frame
 		// can change the simulation, also bounds the work left on the GPU after
 		// a pause, a return to configuration or a request to close.
-		completed_steps := integration_batch_complete(&sim)
+		completed_steps, completion_error := integration_batch_complete(&sim)
+		if completion_error != nil {
+			sim_created, phase, simulation_error = false, .Configuring, completion_error
+			visualization.invalidate(&visual)
+		}
 
 		// PNG export blocks the application once its progress dialog is on
 		// screen. The simulation is paused or configuring, so no batch is in
@@ -282,7 +286,8 @@ run :: proc() -> bool {
 		// coalescing a frame's edits, and regenerate the initial state on
 		// returning to configuration. An edit committed by clicking Start thus
 		// applies before the simulation runs.
-		recreated := restart != .None || settings != sim.settings || (phase == .Configuring && sim.steps > 0)
+		recreated :=
+			restart != .None || settings != sim.settings || (sim_created && phase == .Configuring && sim.steps > 0)
 		if recreated {
 			visualization.invalidate(&visual)
 			simulation_destroy(&sim)
@@ -319,7 +324,11 @@ run :: proc() -> bool {
 		previous_tick = now
 		started := phase == .Running && (previous_phase != .Running || recreated)
 		if phase == .Running && !started {
-			if advance_interactive(&sim, frame_seconds) > 0 do visualization.invalidate(&visual)
+			submitted, problem := advance_interactive(&sim, frame_seconds)
+			if problem != nil {
+				sim_created, phase, simulation_error = false, .Configuring, problem
+			}
+			if submitted > 0 || problem != nil do visualization.invalidate(&visual)
 		} else {
 			sim.schedule.owed_steps = 0
 		}
@@ -365,9 +374,15 @@ run :: proc() -> bool {
 			visualization_settings.field,
 			sampling,
 		)
-		gl.ClearColor(0.114, 0.125, 0.129, 1)
-		gl.Clear(gl.COLOR_BUFFER_BIT)
-		visualization.draw(&visual, viewport.framebuffer, visualization_settings.artistic, pixel_scale = 1)
+		gl.impl_ClearColor(0.114, 0.125, 0.129, 1)
+		gl.impl_Clear(gl.COLOR_BUFFER_BIT)
+		if visual.field_valid {
+			if !visualization.draw(&visual, viewport.framebuffer, visualization_settings.artistic, pixel_scale = 1) {
+				visualization_error = "Could not draw the visualization."
+			}
+		} else if !graphics.gl_succeeded("clearing the viewport") {
+			visualization_error = "Could not clear the viewport."
+		}
 
 		sample_factor := visual.sample_factor if visual.field_valid else 0
 		if layout.sidebar_height > 0 {

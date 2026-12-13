@@ -27,6 +27,23 @@
   lowers its factor if needed to fit the GL dimension limit. A rejected size
   or allocation leaves the viewport blank with an error in the sidebar.
 
+## GL ownership and failure
+
+- Keep partial construction local. Odin evaluates return values before
+  deferred cleanup, so returning a provisional owner on failure can hand
+  the caller names already deleted by the defer.
+- Within a checked operation use raw GL entry points through
+  `graphics.gl_succeeded`. Even one debug wrapper in between drains pending
+  errors. Check the first writable image binding before dispatch because
+  a failed bind can leave another owner's image selected. Publish the field
+  key only after dispatch and barriers pass. Shading failure leaves the
+  mathematical cache usable.
+- Same-frame visualization can sample a successfully submitted Euler batch.
+  Only successful timer retrieval credits its steps and endpoint. Failure
+  retires the GPU owner and timer, since any earlier state may already be
+  overwritten. Restart or edit settings to recreate. GL checks cannot
+  establish numerical validity or recover a lost or undefined context.
+
 ## Scientific Visualization
 
 - Palette stops and picker colors are sRGB. The renderer stores decoded stops

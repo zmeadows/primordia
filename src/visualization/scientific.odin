@@ -50,6 +50,7 @@ Scientific_Renderer :: struct {
 	program, palettes: u32,
 }
 
+// The provisional Engine owns this renderer even on partial failure.
 @(private)
 scientific_create :: proc(renderer: ^Scientific_Renderer) -> bool {
 	renderer.program = graphics.render_program_create(
@@ -61,7 +62,11 @@ scientific_create :: proc(renderer: ^Scientific_Renderer) -> bool {
 	// Each row holds the linear-light stops of one palette.
 	width := 0
 	for info in PALETTES do width = max(width, len(info.samples))
-	linear := make([][3]f32, width)
+	linear, err := non_zero_make([][3]f32, width)
+	if err != nil || linear == nil {
+		fmt.eprintln("Could not allocate the scientific palette staging buffer")
+		return false
+	}
 	defer delete(linear)
 	gl.impl_CreateTextures(gl.TEXTURE_2D, 1, &renderer.palettes)
 	gl.impl_TextureStorage2D(renderer.palettes, 1, gl.RGB32F, i32(width), len(Palette))
@@ -81,11 +86,7 @@ scientific_create :: proc(renderer: ^Scientific_Renderer) -> bool {
 			raw_data(linear),
 		)
 	}
-	if err := gl.impl_GetError(); err != gl.NO_ERROR {
-		fmt.eprintfln("OpenGL error %#x while creating scientific palettes", err)
-		return false
-	}
-	return true
+	return graphics.gl_succeeded("creating scientific palettes")
 }
 
 @(private)
@@ -102,33 +103,35 @@ scientific_draw :: proc(
 	origin: [2]i32,
 	factor: i32,
 	pixel_scale: f32,
-) {
+) -> bool {
 	interpretation := effective_interpretation(settings.interpretation, observable)
-	gl.UseProgram(renderer.program)
-	gl.Uniform2i(0, origin.x, origin.y)
-	gl.Uniform1i(1, factor)
-	gl.Uniform1i(2, i32(interpretation))
-	gl.Uniform1i(3, i32(settings.distribution))
+	gl.impl_UseProgram(renderer.program)
+	gl.impl_Uniform2i(0, origin.x, origin.y)
+	gl.impl_Uniform1i(1, factor)
+	gl.impl_Uniform1i(2, i32(interpretation))
+	gl.impl_Uniform1i(3, i32(settings.distribution))
 	// Grayscale is an exact linear-light ramp and needs no texture lookup.
-	gl.Uniform1i(4, -1 if settings.palette == .Grayscale else i32(settings.palette))
-	gl.Uniform1i(5, i32(len(PALETTES[settings.palette].samples) - 1))
-	gl.Uniform1i(6, i32(settings.invert_palette))
-	gl.Uniform1i(7, settings.bands)
-	gl.Uniform1i(8, i32(settings.blend_by_confidence && interpretation != .Confidence))
+	gl.impl_Uniform1i(4, -1 if settings.palette == .Grayscale else i32(settings.palette))
+	gl.impl_Uniform1i(5, i32(len(PALETTES[settings.palette].samples) - 1))
+	gl.impl_Uniform1i(6, i32(settings.invert_palette))
+	gl.impl_Uniform1i(7, settings.bands)
+	gl.impl_Uniform1i(8, i32(settings.blend_by_confidence && interpretation != .Confidence))
 	background := srgb_to_linear(settings.background)
-	gl.Uniform3f(9, background.x, background.y, background.z)
+	gl.impl_Uniform3f(9, background.x, background.y, background.z)
 	levels: i32
 	if settings.show_contours || settings.distribution == .Contours_Only {
 		levels = settings.levels
 		line := srgb_to_linear(settings.line_color)
-		gl.Uniform3f(11, line.x, line.y, line.z)
+		gl.impl_Uniform3f(11, line.x, line.y, line.z)
 		// The contour search radius, in samples, grows with the scaled
 		// thickness. It covers about the same distance in cells as in the
 		// interactive view, and bisection keeps its cost logarithmic.
-		gl.Uniform1f(12, settings.thickness * pixel_scale)
+		gl.impl_Uniform1f(12, settings.thickness * pixel_scale)
 	}
-	gl.Uniform1i(10, levels)
-	gl.BindTextureUnit(1, renderer.palettes)
-	gl.BindSampler(1, 0)
-	gl.DrawArrays(gl.TRIANGLES, 0, 3)
+	gl.impl_Uniform1i(10, levels)
+	gl.impl_BindTextureUnit(1, renderer.palettes)
+	gl.impl_BindSampler(1, 0)
+	if !graphics.gl_succeeded("preparing the scientific draw") do return false
+	gl.impl_DrawArrays(gl.TRIANGLES, 0, 3)
+	return graphics.gl_succeeded("drawing the scientific visualization")
 }

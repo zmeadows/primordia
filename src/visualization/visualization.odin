@@ -1,6 +1,5 @@
 package visualization
 
-import "core:fmt"
 import "core:math"
 
 import "primordia:graphics"
@@ -176,10 +175,12 @@ Engine :: struct {
 	generated_region:               Visible_Region,
 }
 
-create :: proc() -> (engine: Engine, ok: bool) {
+@(require_results)
+create :: proc() -> (result: Engine, ok: bool) {
+	engine: Engine
 	engine.compute = graphics.compute_program_create(#load("field.comp", string))
 	defer if !ok do destroy(&engine)
-	if engine.compute == 0 do return engine, false
+	if engine.compute == 0 do return {}, false
 
 	gl.impl_CreateVertexArrays(1, &engine.vertex_array)
 	gl.impl_CreateSamplers(1, &engine.sampler)
@@ -188,11 +189,10 @@ create :: proc() -> (engine: Engine, ok: bool) {
 	gl.impl_SamplerParameteri(engine.sampler, gl.TEXTURE_WRAP_S, gl.REPEAT)
 	gl.impl_SamplerParameteri(engine.sampler, gl.TEXTURE_WRAP_T, gl.REPEAT)
 	gl.impl_GetIntegerv(gl.MAX_TEXTURE_SIZE, &engine.max_texture_size)
-	if err := gl.impl_GetError(); err != gl.NO_ERROR {
-		fmt.eprintfln("OpenGL error %#x while creating visualization resources", err)
-		return engine, false
+	if !graphics.gl_succeeded("creating visualization resources") {
+		return {}, false
 	}
-	if !scientific_create(&engine.scientific) do return engine, false
+	if !scientific_create(&engine.scientific) do return {}, false
 	return engine, true
 }
 
@@ -306,9 +306,12 @@ field_parameters :: proc(
 }
 
 @(private)
-release_field :: proc(engine: ^Engine) {
-	if engine.field != 0 do gl.DeleteTextures(1, &engine.field)
+release_field :: proc(engine: ^Engine) -> bool {
+	field := engine.field
 	engine.field, engine.field_size, engine.field_valid = 0, {}, false
+	if field == 0 do return true
+	gl.impl_DeleteTextures(1, &field)
+	return graphics.gl_succeeded("releasing the visualization field")
 }
 
 @(private)
@@ -316,12 +319,11 @@ ensure_field :: proc(engine: ^Engine, size: [2]i32) -> cstring {
 	if engine.field_size != size {
 		// Delete before allocating to avoid retaining alternative sample grids.
 		// GL keeps storage alive while already submitted work is using it.
-		release_field(engine)
+		if !release_field(engine) do return "Could not release the previous field."
 		engine.field_size = size
 		gl.impl_CreateTextures(gl.TEXTURE_2D, 1, &engine.field)
 		if engine.field != 0 do gl.impl_TextureStorage2D(engine.field, 1, gl.RG32F, size.x, size.y)
-		if err := gl.impl_GetError(); err != gl.NO_ERROR {
-			fmt.eprintfln("OpenGL error %#x allocating a %dx%d visualization field", err, size.x, size.y)
+		if !graphics.gl_succeeded("allocating the visualization field") {
 			if engine.field != 0 do gl.DeleteTextures(1, &engine.field)
 			engine.field = 0
 		}
@@ -346,8 +348,14 @@ update :: proc(
 	sampling: Sampling,
 ) -> cstring {
 	if pixel_size.x <= 0 || pixel_size.y <= 0 {
-		release_field(engine)
+		if !release_field(engine) do return "Could not release the visualization field."
 		return nil
+	}
+
+	texture := rds_gpu.sim_current_texture(sim)
+	if texture == 0 {
+		invalidate(engine)
+		return "No valid simulation to visualize."
 	}
 
 	factor := i32(sampling)
@@ -364,7 +372,7 @@ update :: proc(
 	}
 
 	if max(pixel_size.x, pixel_size.y) > engine.max_texture_size / factor {
-		release_field(engine)
+		_ = release_field(engine)
 		return "Visualization exceeds the OpenGL texture size limit."
 	}
 	size := pixel_size * factor
@@ -384,36 +392,40 @@ update :: proc(
 	if problem = ensure_field(engine, size); problem != nil do return problem
 
 	program := engine.compute
-	gl.UseProgram(program)
-	gl.Uniform1i(0, i32(config.observable))
-	gl.Uniform1i(1, i32(config.species))
-	gl.Uniform1i(2, i32(config.normalization.transform))
-	gl.Uniform3f(3, config.normalization.lower, config.normalization.upper, parameters.span)
-	gl.Uniform1f(4, parameters.midpoint)
-	gl.Uniform4f(5, sim.D_A, sim.D_B, sim.f, sim.k)
-	gl.Uniform2f(6, parameters.reference.x, parameters.reference.y)
+	gl.impl_UseProgram(program)
+	gl.impl_Uniform1i(0, i32(config.observable))
+	gl.impl_Uniform1i(1, i32(config.species))
+	gl.impl_Uniform1i(2, i32(config.normalization.transform))
+	gl.impl_Uniform3f(3, config.normalization.lower, config.normalization.upper, parameters.span)
+	gl.impl_Uniform1f(4, parameters.midpoint)
+	gl.impl_Uniform4f(5, sim.D_A, sim.D_B, sim.f, sim.k)
+	gl.impl_Uniform2f(6, parameters.reference.x, parameters.reference.y)
 	// Round the coordinate scale once. In particular, a native-resolution
 	// axis must have scale exactly one, independent of shader division.
-	gl.Uniform2f(7, f32(region.size.x / f64(size.x)), f32(region.size.y / f64(size.y)))
+	gl.impl_Uniform2f(7, f32(region.size.x / f64(size.x)), f32(region.size.y / f64(size.y)))
 	// Keep the integer translation out of the interpolation fraction. Near
 	// the far edge of a large grid, FP32 absolute coordinates would quantize
 	// sub-cell views. The full-domain mapping still uses zero and -0.5.
 	origin_cell := [2]i32{i32(region.origin.x), i32(region.origin.y)}
 	offset := region.origin - [2]f64{f64(origin_cell.x), f64(origin_cell.y)} - 0.5
-	gl.Uniform2i(8, origin_cell.x, origin_cell.y)
-	gl.Uniform2f(9, f32(offset.x), f32(offset.y))
+	gl.impl_Uniform2i(8, origin_cell.x, origin_cell.y)
+	gl.impl_Uniform2f(9, f32(offset.x), f32(offset.y))
 
 	// The image barrier orders earlier rendering reads before overwriting
 	// the field. The post-dispatch barrier exposes the field to the draw and
 	// orders the state fetches before the integrator can recycle that texture.
-	gl.MemoryBarrier(gl.SHADER_IMAGE_ACCESS_BARRIER_BIT)
-	gl.BindTextureUnit(0, rds_gpu.sim_current_texture(sim))
-	gl.BindSampler(0, engine.sampler)
-	gl.BindImageTexture(0, engine.field, 0, false, 0, gl.WRITE_ONLY, gl.RG32F)
+	gl.impl_MemoryBarrier(gl.SHADER_IMAGE_ACCESS_BARRIER_BIT)
+	gl.impl_BindTextureUnit(0, texture)
+	gl.impl_BindSampler(0, engine.sampler)
+	gl.impl_BindImageTexture(0, engine.field, 0, false, 0, gl.WRITE_ONLY, gl.RG32F)
+	// A failed image bind could otherwise direct stores into another owner's texture.
+	if !graphics.gl_succeeded("binding the visualization field") do return "Could not prepare the visualization field."
 	WORKGROUP_SIZE :: 16
 	groups := (size + WORKGROUP_SIZE - 1) / WORKGROUP_SIZE
-	gl.DispatchCompute(u32(groups.x), u32(groups.y), 1)
-	gl.MemoryBarrier(gl.TEXTURE_FETCH_BARRIER_BIT | gl.SHADER_IMAGE_ACCESS_BARRIER_BIT)
+	gl.impl_DispatchCompute(u32(groups.x), u32(groups.y), 1)
+	gl.impl_MemoryBarrier(gl.TEXTURE_FETCH_BARRIER_BIT | gl.SHADER_IMAGE_ACCESS_BARRIER_BIT)
+
+	if !graphics.gl_succeeded("generating the visualization field") do return "Could not generate the visualization field."
 
 	engine.sample_factor = factor
 	engine.generated_config = config
@@ -429,16 +441,18 @@ update :: proc(
 // interactive view. pixel_scale converts them to the bound framebuffer's
 // pixels: 1 when drawing the interactive view, larger for a higher-resolution
 // rendering of the same composition.
-draw :: proc(engine: ^Engine, viewport: Viewport, artistic: Artistic_Settings, pixel_scale: f32) {
-	if !engine.field_valid || viewport.size != engine.field_size / engine.sample_factor do return
+// Returns true only for a submitted draw. Skip empty interactive viewports at the caller.
+@(require_results)
+draw :: proc(engine: ^Engine, viewport: Viewport, artistic: Artistic_Settings, pixel_scale: f32) -> bool {
+	if !engine.field_valid || viewport.size != engine.field_size / engine.sample_factor do return false
 
-	gl.Viewport(viewport.origin.x, viewport.origin.y, viewport.size.x, viewport.size.y)
-	gl.BindVertexArray(engine.vertex_array)
-	gl.BindTextureUnit(0, engine.field)
-	gl.BindSampler(0, engine.sampler)
+	gl.impl_Viewport(viewport.origin.x, viewport.origin.y, viewport.size.x, viewport.size.y)
+	gl.impl_BindVertexArray(engine.vertex_array)
+	gl.impl_BindTextureUnit(0, engine.field)
+	gl.impl_BindSampler(0, engine.sampler)
 	switch artistic.shader {
 	case .Scientific:
-		scientific_draw(
+		return scientific_draw(
 			&engine.scientific,
 			artistic.scientific,
 			engine.generated_config.observable,
@@ -447,4 +461,5 @@ draw :: proc(engine: ^Engine, viewport: Viewport, artistic: Artistic_Settings, p
 			pixel_scale,
 		)
 	}
+	return false
 }

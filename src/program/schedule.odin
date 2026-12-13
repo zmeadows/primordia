@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:math"
 import "core:time"
 
+import "primordia:graphics"
 import rds_gpu "primordia:rds/gpu"
 
 import gl "vendor:OpenGL"
@@ -30,12 +31,20 @@ Integration_Schedule :: struct {
 
 @(require_results)
 integration_schedule_create :: proc() -> (schedule: Integration_Schedule, ok: bool) {
-	gl.impl_CreateQueries(gl.TIME_ELAPSED, 1, &schedule.timer)
-	if err := gl.impl_GetError(); err != gl.NO_ERROR {
-		fmt.eprintfln("OpenGL error %#x while creating the integration timer", err)
+	bits: i32
+	gl.impl_GetQueryiv(gl.TIME_ELAPSED, gl.QUERY_COUNTER_BITS, &bits)
+	if !graphics.gl_succeeded("checking integration timer support") || bits == 0 {
+		fmt.eprintln("OpenGL has no usable elapsed-time counter")
 		return {}, false
 	}
-	return schedule, true
+
+	timer: u32
+	gl.impl_CreateQueries(gl.TIME_ELAPSED, 1, &timer)
+	if !graphics.gl_succeeded("creating the integration timer") || timer == 0 {
+		if timer != 0 do gl.DeleteQueries(1, &timer)
+		return {}, false
+	}
+	return {timer = timer}, true
 }
 
 // Does not wait for a batch in flight; OpenGL keeps its resources until it completes.
@@ -44,15 +53,26 @@ integration_schedule_destroy :: proc(schedule: ^Integration_Schedule) {
 	schedule^ = {}
 }
 
+// Keep the last completed clock and settings for display and restart.
+// Neither the timer nor the realized state can be used again.
+@(private = "file")
+integration_failed :: proc(sim: ^Simulation_Instance) -> cstring {
+	integration_schedule_destroy(&sim.schedule)
+	rds_gpu.sim_destroy(&sim.gpu)
+	return "GPU integration failed."
+}
+
 // Waits for the batch in flight, if any, and returns its steps, all now
 // completed. Its timer result is not available before the batch completes, so
 // reading it is the wait. The driver blocks without spinning.
-integration_batch_complete :: proc(sim: ^Simulation_Instance) -> (completed_steps: int) {
+@(require_results)
+integration_batch_complete :: proc(sim: ^Simulation_Instance) -> (completed_steps: int, problem: cstring) {
 	schedule := &sim.schedule
-	if schedule.batch_steps == 0 do return 0
+	if schedule.batch_steps == 0 do return 0, nil
 
 	gpu_nanoseconds: u64
-	gl.GetQueryObjectui64v(schedule.timer, gl.QUERY_RESULT, &gpu_nanoseconds)
+	gl.impl_GetQueryObjectui64v(schedule.timer, gl.QUERY_RESULT, &gpu_nanoseconds)
+	if !graphics.gl_succeeded("retrieving the integration timer") do return 0, integration_failed(sim)
 
 	// Small grids can cost more to submit than to integrate, and the slower
 	// side limits the rate. Interleaved work from other processes inflates the
@@ -67,7 +87,7 @@ integration_batch_complete :: proc(sim: ^Simulation_Instance) -> (completed_step
 		sim.anchor_step = sim.steps
 	}
 	schedule.batch_steps, schedule.batch_target = 0, 0
-	return completed_steps
+	return completed_steps, nil
 }
 
 // Until the first measurement, submit just one step.
@@ -78,7 +98,9 @@ batch_limit :: proc(schedule: ^Integration_Schedule) -> int {
 }
 
 // Call either advancement policy only after integration_batch_complete.
-advance_interactive :: proc(sim: ^Simulation_Instance, frame_seconds: f64) -> (steps: int) {
+@(require_results)
+advance_interactive :: proc(sim: ^Simulation_Instance, frame_seconds: f64) -> (steps: int, problem: cstring) {
+	if sim.schedule.timer == 0 do return 0, "No simulation to advance."
 	schedule := &sim.schedule
 	steps_per_second := SIMULATED_TIME_PER_SECOND / f64(sim.dt)
 	if schedule.step_seconds > 0 {
@@ -91,10 +113,11 @@ advance_interactive :: proc(sim: ^Simulation_Instance, frame_seconds: f64) -> (s
 	schedule.owed_steps += steps_per_second * frame_seconds
 	steps = int(min(schedule.owed_steps, f64(batch_limit(schedule))))
 	schedule.owed_steps -= math.floor(schedule.owed_steps)
-	if steps == 0 do return 0
+	if steps == 0 do return 0, nil
 
-	submit_batch(sim, steps, sim.dt, 0)
-	return steps
+	problem = submit_batch(sim, steps, sim.dt, 0)
+	if problem != nil do return 0, problem
+	return steps, nil
 }
 
 // The clock must resolve the endpoint snapping tolerance. This limits
@@ -146,6 +169,7 @@ target_range_problem :: proc(sim: ^Simulation_Instance, start, end: f64, count: 
 @(require_results)
 advance_toward_time :: proc(sim: ^Simulation_Instance, target: f64) -> (reached: bool, problem: cstring) {
 	assert(sim.schedule.batch_steps == 0)
+	if sim.schedule.timer == 0 do return false, "No simulation to advance."
 	now := simulated_time(sim)
 	dt := f64(sim.dt)
 	if issue := target_clock_problem(dt, target); issue != nil do return false, issue
@@ -179,26 +203,30 @@ advance_toward_time :: proc(sim: ^Simulation_Instance, target: f64) -> (reached:
 	}
 
 	limit := batch_limit(&sim.schedule)
-	if remaining > limit {
-		submit_batch(sim, limit, sim.dt, 0)
-	} else {
-		submit_batch(sim, remaining, last_dt, target)
-	}
-	return false, nil
+	if remaining > limit do return false, submit_batch(sim, limit, sim.dt, 0)
+	return false, submit_batch(sim, remaining, last_dt, target)
 }
 
 @(private = "file")
-submit_batch :: proc(sim: ^Simulation_Instance, steps: int, last_dt: f32, target: f64) {
+submit_batch :: proc(sim: ^Simulation_Instance, steps: int, last_dt: f32, target: f64) -> cstring {
 	schedule := &sim.schedule
 	assert(schedule.batch_steps == 0 && steps > 0)
 	start := time.tick_now()
-	gl.BeginQuery(gl.TIME_ELAPSED, schedule.timer)
-	for _ in 1 ..< steps {
-		rds_gpu.sim_integrate_euler(&sim.gpu, sim.dt)
+	// The first Euler binding check covers BeginQuery as well. Only publish
+	// the batch after submission, before this frame can sample its textures.
+	gl.impl_BeginQuery(gl.TIME_ELAPSED, schedule.timer)
+	submitted := rds_gpu.sim_integrate_euler(&sim.gpu, sim.dt, steps, last_dt)
+	if submitted do gl.impl_EndQuery(gl.TIME_ELAPSED)
+	if !submitted || !graphics.gl_succeeded("ending the integration timer") {
+		// A failed begin may have left somebody else's query active.
+		active: i32
+		gl.impl_GetQueryiv(gl.TIME_ELAPSED, gl.CURRENT_QUERY, &active)
+		if u32(active) == schedule.timer do gl.impl_EndQuery(gl.TIME_ELAPSED)
+		_ = graphics.gl_succeeded("closing a failed integration timer")
+		return integration_failed(sim)
 	}
-	rds_gpu.sim_integrate_euler(&sim.gpu, last_dt)
-	gl.EndQuery(gl.TIME_ELAPSED)
 	schedule.batch_cpu_seconds = time.duration_seconds(time.tick_since(start))
 	schedule.batch_steps = steps
 	schedule.batch_target = target
+	return nil
 }

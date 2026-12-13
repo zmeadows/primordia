@@ -58,3 +58,16 @@ context_destroy :: proc(window: glfw.WindowHandle) {
 	glfw.DestroyWindow(window)
 	glfw.Terminate()
 }
+
+// Use gl.impl_* throughout a checked group. The debug wrappers (even
+// gl.GetError) drain the flags themselves. Any pending error fails the
+// group. This checks submission, not completion or numerical validity.
+gl_succeeded :: proc(operation: string) -> bool {
+	ok := true
+	for {
+		err := gl.impl_GetError()
+		if err == gl.NO_ERROR do return ok
+		fmt.eprintfln("OpenGL error %#x while %s", err, operation)
+		ok = false
+	}
+}

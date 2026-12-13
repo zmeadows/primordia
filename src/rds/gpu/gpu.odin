@@ -67,7 +67,8 @@ sim_create :: proc(
 	N := W * H
 
 	max_size: i32
-	gl.GetIntegerv(gl.MAX_TEXTURE_SIZE, &max_size)
+	gl.impl_GetIntegerv(gl.MAX_TEXTURE_SIZE, &max_size)
+	if !graphics.gl_succeeded("querying the simulation size limit") do return {}, false
 	max_row_width :: int(max(i32)) / size_of([2]f32) // GLsizei readback byte count
 	if W > min(int(max_size), max_row_width) || H > int(max_size) || N > max(int) / size_of(f64) {
 		fmt.eprintfln("GPU simulation grid is too large: %d x %d", W, H)
@@ -105,6 +106,7 @@ sim_create :: proc(
 // a checkpoint of an adaptive integration history.
 @(require_results)
 sim_clone :: proc(source: ^Reaction_Diffusion_Sim) -> (result: Reaction_Diffusion_Sim, ok: bool) {
+	if source.storage.current == 0 do return {}, false
 	sim := Reaction_Diffusion_Sim {
 		width_logical  = source.width_logical,
 		height_logical = source.height_logical,
@@ -124,9 +126,9 @@ sim_clone :: proc(source: ^Reaction_Diffusion_Sim) -> (result: Reaction_Diffusio
 	// No individual barrier bit explicitly names CopyImageSubData.
 	W, H := i32(sim.width_logical), i32(sim.height_logical)
 	src, dst := source.storage.current, sim.storage.current
-	gl.MemoryBarrier(gl.ALL_BARRIER_BITS)
+	gl.impl_MemoryBarrier(gl.ALL_BARRIER_BITS)
 	gl.impl_CopyImageSubData(src, gl.TEXTURE_2D, 0, 0, 0, 0, dst, gl.TEXTURE_2D, 0, 0, 0, 0, W, H, 1)
-	if !gl_succeeded("copying simulation concentrations") do return {}, false
+	if !graphics.gl_succeeded("copying simulation concentrations") do return {}, false
 	return sim, true
 }
 
@@ -143,11 +145,11 @@ allocate_resources :: proc(sim: ^Reaction_Diffusion_Sim, rkc2_capability: RKC2_C
 	sim.storage.current = textures[0]
 	sim.storage.scratch = {textures[1], textures[2], textures[3]}
 	sim.rkc2.base_rhs = textures[4]
-	if !gl_succeeded("creating simulation textures") do return false
+	if !graphics.gl_succeeded("creating simulation textures") do return false
 
 	for texture in textures[:texture_count] {
 		gl.impl_TextureStorage2D(texture, 1, gl.RG32F, i32(W), i32(H))
-		if !gl_succeeded("allocating RG32F storage") do return false
+		if !graphics.gl_succeeded("allocating RG32F storage") do return false
 	}
 
 	sim.euler_program = graphics.compute_program_create(EULER_SOURCE)
@@ -158,12 +160,12 @@ allocate_resources :: proc(sim: ^Reaction_Diffusion_Sim, rkc2_capability: RKC2_C
 	// A sampler object overrides the sampling state of whichever texture is
 	// bound to its unit, so the integrator controls wrapping and filtering.
 	gl.impl_CreateSamplers(1, &sim.sampler)
-	if !gl_succeeded("creating the simulation sampler") do return false
+	if !graphics.gl_succeeded("creating the simulation sampler") do return false
 	gl.impl_SamplerParameteri(sim.sampler, gl.TEXTURE_WRAP_S, gl.REPEAT)
 	gl.impl_SamplerParameteri(sim.sampler, gl.TEXTURE_WRAP_T, gl.REPEAT)
 	gl.impl_SamplerParameteri(sim.sampler, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
 	gl.impl_SamplerParameteri(sim.sampler, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
-	if !gl_succeeded("configuring the simulation sampler") do return false
+	if !graphics.gl_succeeded("configuring the simulation sampler") do return false
 
 	return true
 }
@@ -186,41 +188,46 @@ sim_destroy :: proc(sim: ^Reaction_Diffusion_Sim) {
 	sim^ = {}
 }
 
-// Submits one forward Euler step without waiting for the GPU. Leaves the
-// Euler program in use, the current texture and periodic sampler on
-// texture unit 0, and the written texture on image unit 0. GL calls here fail
-// only when the simulation's preconditions are violated, which debug builds
-// report through the binding's error-checking wrappers.
-sim_integrate_euler :: proc(sim: ^Reaction_Diffusion_Sim, dt: f32) {
+// Submit steps at dt without waiting. A positive final_dt overrides
+// the duration of the last step.
+// On GL failure either texture may have been overwritten. Destroy the
+// simulation rather than publishing a texture or attempting rollback.
+@(require_results)
+sim_integrate_euler :: proc(sim: ^Reaction_Diffusion_Sim, dt: f32, steps := 1, final_dt: f32 = 0) -> (ok: bool) {
+	if sim.storage.current == 0 || steps < 1 do return false
+	defer if !ok do sim_destroy(sim)
 	sim_invalidate_rkc2_after_state_replacement(sim)
 	textures := &sim.storage
 
-	gl.UseProgram(sim.euler_program)
-	gl.ProgramUniform1f(sim.euler_program, i32(Euler_Uniform.D_A), sim.D_A)
-	gl.ProgramUniform1f(sim.euler_program, i32(Euler_Uniform.D_B), sim.D_B)
-	gl.ProgramUniform1f(sim.euler_program, i32(Euler_Uniform.f), sim.f)
-	gl.ProgramUniform1f(sim.euler_program, i32(Euler_Uniform.k), sim.k)
-	gl.ProgramUniform1f(sim.euler_program, i32(Euler_Uniform.dt), dt)
-
-	gl.BindTextureUnit(0, textures.current)
-	gl.BindSampler(0, sim.sampler)
-	gl.BindImageTexture(0, textures.scratch[0], 0, false, 0, gl.WRITE_ONLY, gl.RG32F)
+	gl.impl_UseProgram(sim.euler_program)
+	gl.impl_ProgramUniform1f(sim.euler_program, i32(Euler_Uniform.D_A), sim.D_A)
+	gl.impl_ProgramUniform1f(sim.euler_program, i32(Euler_Uniform.D_B), sim.D_B)
+	gl.impl_ProgramUniform1f(sim.euler_program, i32(Euler_Uniform.f), sim.f)
+	gl.impl_ProgramUniform1f(sim.euler_program, i32(Euler_Uniform.k), sim.k)
+	gl.impl_BindSampler(0, sim.sampler)
 
 	// Cover every logical cell; the shader discards the excess invocations.
 	groups_x := (sim.width_logical + EULER_WORKGROUP_SIZE - 1) / EULER_WORKGROUP_SIZE
 	groups_y := (sim.height_logical + EULER_WORKGROUP_SIZE - 1) / EULER_WORKGROUP_SIZE
-	gl.DispatchCompute(u32(groups_x), u32(groups_y), 1)
+	for step in 0 ..< steps {
+		h := final_dt if step == steps - 1 && final_dt > 0 else dt
+		gl.impl_ProgramUniform1f(sim.euler_program, i32(Euler_Uniform.dt), h)
+		gl.impl_BindTextureUnit(0, textures.current)
+		gl.impl_BindImageTexture(0, textures.scratch[0], 0, false, 0, gl.WRITE_ONLY, gl.RG32F)
+		// Don't dispatch with a previous owner's program or writable image.
+		// Subsequent rotations stay within this owner until the batch check.
+		if step == 0 && !graphics.gl_succeeded("binding the Euler batch") do return false
+		gl.impl_DispatchCompute(u32(groups_x), u32(groups_y), 1)
 
-	// Image stores are incoherent with later GL operations. Make this step's
-	// output visible to the next step's texture fetches, and hold the next
-	// step's image stores until this step's fetches from the texture they will
-	// overwrite have completed. Transfers issue their own barrier.
-	gl.MemoryBarrier(gl.TEXTURE_FETCH_BARRIER_BIT | gl.SHADER_IMAGE_ACCESS_BARRIER_BIT)
-
-	textures.current, textures.scratch[0] = textures.scratch[0], textures.current
+		// Expose stores to the next fetches and order those fetches before
+		// recycling their texture for stores. Transfers issue their own barrier.
+		gl.impl_MemoryBarrier(gl.TEXTURE_FETCH_BARRIER_BIT | gl.SHADER_IMAGE_ACCESS_BARRIER_BIT)
+		textures.current, textures.scratch[0] = textures.scratch[0], textures.current
+	}
+	return graphics.gl_succeeded("submitting the Euler batch")
 }
 
-// The RG32F texture holding the current state, A in red and B in green, with
+// Zero for an empty owner. Otherwise the current RG32F texture, A in red and B in green, with
 // row-major cell order starting at texel row 0. The simulation keeps ownership.
 // Integration swaps textures, so fetch the handle again after each step.
 // Sampling it between steps needs no further synchronization. Each step's
@@ -249,21 +256,12 @@ sim_storage_bytes :: proc(sim: ^Reaction_Diffusion_Sim) -> int {
 	return bytes
 }
 
-@(private)
-gl_succeeded :: proc(operation: string) -> bool {
-	err := gl.impl_GetError()
-	if err != gl.NO_ERROR {
-		fmt.eprintfln("OpenGL error %#x while %s", err, operation)
-		return false
-	}
-	return true
-}
-
 // Each output holds N_logical values in row-major order. Readback waits for the
 // current texture data to reach CPU memory. On allocation or GL failure it
 // returns false and leaves both outputs intact.
 @(require_results)
 sim_read_state :: proc(sim: ^Reaction_Diffusion_Sim, #no_alias A_out: []f32, #no_alias B_out: []f32) -> bool {
+	if sim.storage.current == 0 do return false
 	if len(A_out) != sim.N_logical || len(B_out) != sim.N_logical do panic("Invalid concentration buffer length")
 
 	rg, err := non_zero_make([][2]f32, sim.N_logical)
@@ -281,6 +279,7 @@ sim_read_state :: proc(sim: ^Reaction_Diffusion_Sim, #no_alias A_out: []f32, #no
 // Returns false on staging allocation or OpenGL failure.
 @(require_results)
 sim_write_state :: proc(sim: ^Reaction_Diffusion_Sim, A_in, B_in: []f32) -> bool {
+	if sim.storage.current == 0 do return false
 	if len(A_in) != sim.N_logical || len(B_in) != sim.N_logical do panic("Invalid concentration buffer length")
 	// Invalidate first, so a failed replacement leaves no stale RHS marked valid.
 	sim_invalidate_rkc2_after_state_replacement(sim)
@@ -310,24 +309,20 @@ transfer_rg :: proc(sim: ^Reaction_Diffusion_Sim, rg: [][2]f32, $readback: bool)
 	pixel_store :: pack when readback else unpack
 
 	buffer: i32
-	gl.GetIntegerv(buffer_binding, &buffer)
-	if buffer != 0 do gl.BindBuffer(buffer_target, 0)
-	defer if buffer != 0 do gl.BindBuffer(buffer_target, u32(buffer))
-
+	gl.impl_GetIntegerv(buffer_binding, &buffer)
 	saved: [len(pixel_store)]i32
+	for param, i in pixel_store do gl.impl_GetIntegerv(param, &saved[i])
+	if !graphics.gl_succeeded("saving simulation pixel transfer state") do return false
+
+	if buffer != 0 do gl.impl_BindBuffer(buffer_target, 0)
 	for param, i in pixel_store {
-		gl.GetIntegerv(param, &saved[i])
-		if saved[i] != 0 do gl.PixelStorei(param, 0)
-	}
-	defer {
-		for param, i in pixel_store {
-			if saved[i] != 0 do gl.PixelStorei(param, saved[i])
-		}
+		if saved[i] != 0 do gl.impl_PixelStorei(param, 0)
 	}
 
 	// Integration writes the current texture with incoherent image stores.
 	// Order both readback and replacement after those writes complete.
-	gl.MemoryBarrier(gl.TEXTURE_UPDATE_BARRIER_BIT)
+	gl.impl_MemoryBarrier(gl.TEXTURE_UPDATE_BARRIER_BIT)
+	ok := graphics.gl_succeeded("preparing simulation pixel transfer")
 
 	texture := sim.storage.current
 	W, H := sim.width_logical, sim.height_logical
@@ -335,7 +330,7 @@ transfer_rg :: proc(sim: ^Reaction_Diffusion_Sim, rg: [][2]f32, $readback: bool)
 		// GLsizei limits a single read to a signed 32-bit byte count.
 		row_bytes := W * size_of([2]f32)
 		rows_per_read := int(max(i32)) / row_bytes
-		for y := 0; y < H; y += rows_per_read {
+		for y := 0; ok && y < H; y += rows_per_read {
 			rows := min(rows_per_read, H - y)
 			gl.impl_GetTextureSubImage(
 				texture,
@@ -351,11 +346,18 @@ transfer_rg :: proc(sim: ^Reaction_Diffusion_Sim, rg: [][2]f32, $readback: bool)
 				i32(rows * row_bytes),
 				&rg[y * W],
 			)
-			if !gl_succeeded("reading simulation concentrations") do return false
+			ok = graphics.gl_succeeded("reading simulation concentrations")
 		}
-		return true
 	} else {
-		gl.impl_TextureSubImage2D(texture, 0, 0, 0, i32(W), i32(H), gl.RG, gl.FLOAT, raw_data(rg))
-		return gl_succeeded("writing simulation concentrations")
+		if ok {
+			gl.impl_TextureSubImage2D(texture, 0, 0, 0, i32(W), i32(H), gl.RG, gl.FLOAT, raw_data(rg))
+			ok = graphics.gl_succeeded("writing simulation concentrations")
+		}
 	}
+
+	for param, i in pixel_store {
+		if saved[i] != 0 do gl.impl_PixelStorei(param, saved[i])
+	}
+	if buffer != 0 do gl.impl_BindBuffer(buffer_target, u32(buffer))
+	return graphics.gl_succeeded("restoring simulation pixel transfer state") && ok
 }

@@ -36,6 +36,14 @@ against the raw exporter frames:
 - Elsewhere, compression alone stays within about 13 levels at the 99.9th
   percentile, and frame-to-frame flicker in static regions within about 5.
 
+## Graphics failures
+
+The job owns its simulation, timer and renderer independently of the
+viewport. Only a completed target can supply a frame. Both video and PNG
+require a submitted draw, successful readback and restored GL state before
+encoding. A skipped draw is legitimate only for an empty interactive view.
+See [GL ownership and failure](visualization.md#gl-ownership-and-failure).
+
 ## Resources
 
 - FFmpeg memory is dominated by encoder frame threads and lookahead, not by

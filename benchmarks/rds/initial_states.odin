@@ -119,14 +119,9 @@ develop_initial_state :: proc(workload: Workload, A, B: []f32) {
 	if f64(dt) * f64(steps) != DEVELOPMENT_TIME {
 		fatal("%s development does not reach t = %v", name, DEVELOPMENT_TIME)
 	}
-	for _ in 0 ..< steps {
-		rds_gpu.sim_integrate_euler(&sim, dt)
-	}
+	if !rds_gpu.sim_integrate_euler(&sim, dt, steps) do fatal("OpenGL error while developing the %s state", name)
 
 	if !rds_gpu.sim_read_state(&sim, A, B) do fatal("Could not read the developed %s state", name)
-	if err := gl.GetError(); err != gl.NO_ERROR {
-		fatal("OpenGL error %#x while developing the %s state", err, name)
-	}
 }
 
 // A frozen state is one file: an ASCII header of newline-terminated lines,

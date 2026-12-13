@@ -288,12 +288,12 @@ rkc2_resources_create :: proc(resources: ^RKC2_Resources, capability: RKC2_Capab
 	gl.impl_CreateBuffers(len(buffers), raw_data(&buffers))
 	resources.reduction = {buffers[0], buffers[1]}
 	resources.stage_validity = buffers[2]
-	if !gl_succeeded("creating adaptive RKC2 buffers") do return false
+	if !graphics.gl_succeeded("creating adaptive RKC2 buffers") do return false
 
 	gl.impl_NamedBufferStorage(resources.reduction[0], records * size_of(RKC2_Record), nil, gl.MAP_READ_BIT)
 	gl.impl_NamedBufferStorage(resources.reduction[1], reduction_groups * size_of(RKC2_Record), nil, gl.MAP_READ_BIT)
 	gl.impl_NamedBufferStorage(resources.stage_validity, records * size_of(u32), nil, 0)
-	return gl_succeeded("allocating adaptive RKC2 buffers")
+	return graphics.gl_succeeded("allocating adaptive RKC2 buffers")
 }
 
 @(private)
@@ -488,7 +488,7 @@ sim_integrate_rkc2_fixed :: proc(sim: ^Reaction_Diffusion_Sim, h: f64, stages: i
 
 	_, candidate, _ := rkc2_submit_recurrence(sim, resources.stage_program, &pack, stages, RKC2_FIELD_BARRIER)
 
-	if !gl_succeeded("submitting fixed RKC2") do return .GL_Error
+	if !graphics.gl_succeeded("submitting fixed RKC2") do return .GL_Error
 	textures.current, textures.scratch[candidate] = textures.scratch[candidate], current
 	return .Submitted
 }
@@ -900,14 +900,14 @@ rkc2_evaluate :: proc(
 		records = groups
 		source = 1 - source
 	}
-	if !gl_succeeded("submitting an adaptive RKC2 evaluation") do return
+	if !graphics.gl_succeeded("submitting an adaptive RKC2 evaluation") do return
 
 	// Mapping waits for the reduction to complete.
 	buffer := resources.reduction[source]
 	mapped := gl.impl_MapNamedBufferRange(buffer, 0, size_of(RKC2_Record), gl.MAP_READ_BIT)
 	work.scalar_waits += 1
 	if mapped == nil {
-		_ = gl_succeeded("mapping the adaptive RKC2 decision record")
+		_ = graphics.gl_succeeded("mapping the adaptive RKC2 decision record")
 		return
 	}
 	record = (^RKC2_Record)(mapped)^
@@ -915,6 +915,6 @@ rkc2_evaluate :: proc(
 		fmt.eprintln("The adaptive RKC2 decision record became undefined while mapped")
 		return
 	}
-	ok = gl_succeeded("reading the adaptive RKC2 decision record")
+	ok = graphics.gl_succeeded("reading the adaptive RKC2 decision record")
 	return
 }
