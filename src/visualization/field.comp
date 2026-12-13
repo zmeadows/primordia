@@ -19,6 +19,8 @@ layout(location = 7) uniform vec2 cellsPerSample;
 layout(location = 8) uniform ivec2 originCell;
 layout(location = 9) uniform vec2 originOffset; // fractional cell origin minus 0.5
 
+const vec2 INVALID = vec2(0, -1);
+
 bool finite(float x) { return !isnan(x) && !isinf(x); }
 bool finite(vec2 v) { return !any(isnan(v)) && !any(isinf(v)); }
 bool finite(vec3 v) { return !any(isnan(v)) && !any(isinf(v)); }
@@ -136,12 +138,12 @@ vec2 geometry(vec2 base, vec2 t, vec2 grid)
     vec2 g;
     vec3 h;
     derivatives(base, t, grid, g, h);
-    if (!finite(h)) return vec2(0);
+    if (!finite(h)) return INVALID;
 
     if (observable == CURVATURE) {
-        if (!finite(g)) return vec2(0);
+        if (!finite(g)) return INVALID;
         float gradient = norm(g);
-        if (!(gradient > 0.0) || !finite(gradient)) return vec2(0);
+        if (!(gradient > 0.0) || !finite(gradient)) return INVALID;
         vec2 n = g / gradient;
         // div(g/|g|), in inverse cells. Positive on outward-rising circles.
         float curvature = dot(vec3(n.y * n.y, -2.0 * n.x * n.y, n.x * n.x), h) / gradient;
@@ -149,12 +151,12 @@ vec2 geometry(vec2 base, vec2 t, vec2 grid)
     }
 
     float scale = max(max(abs(h.x), abs(h.y)), abs(h.z));
-    if (scale == 0.0) return vec2(0);
+    if (scale == 0.0) return INVALID;
     vec3 H = h / scale;
     float trace = H.x + H.z;
     float separation = length(vec2(H.x - H.z, 2.0 * H.y));
     float curvedness = scale * (0.5 * length(vec2(trace, separation)));
-    if (!(curvedness > 0.0) || !finite(curvedness)) return vec2(0);
+    if (!(curvedness > 0.0) || !finite(curvedness)) return INVALID;
     // Dimensionless shape: cup -1, saddle 0, cap +1. Handle the isotropic axis.
     float shape = separation == 0.0 ? -sign(trace) : atan(-trace, separation) * (2.0 / 3.141592653589793);
     return vec2(shape, hill(curvedness));
@@ -211,7 +213,7 @@ vec2 observableSample(vec2 base, vec2 t, vec2 grid)
     }
     vec2 value = bilinear(base, t, grid);
     if (observable == ACTIVITY) {
-        if (!finite(value)) return vec2(0);
+        if (!finite(value)) return INVALID;
         return vec2(norm(value), 1.0);
     }
     if (observable == RATE) return vec2(value[species], 1.0);
@@ -233,10 +235,10 @@ void main()
 
     vec2 result = observableSample(base + vec2(originCell), t, grid);
     if (!finite(result)) {
-        result = vec2(0);
-    } else if (result.x != 0.0 || result.y > 0.0) {
+        result = INVALID;
+    } else if (result.y >= 0.0) {
         float signal = normalizeSignal(result.x);
-        result = finite(signal) ? vec2(clamp(signal, -1.0, 1.0), result.y) : vec2(0);
+        result = finite(signal) ? vec2(clamp(signal, -1.0, 1.0), result.y) : INVALID;
     }
     imageStore(field, sampleIndex, vec4(result, 0.0, 0.0));
 }

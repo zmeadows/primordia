@@ -4,9 +4,12 @@
 
 - The visualization owns one viewport-aligned RG32F field. R is the
   normalized signal (signed or unsigned) and G is local mathematical
-  confidence. Artistic shading fetches each sample separately and resolves
-  the colors in linear light. The draw encodes the result for a framebuffer
-  with `GL_FRAMEBUFFER_SRGB` disabled.
+  confidence. Reserve `(0, -1)` for invalid evaluations or normalization.
+  Valid confidence is in [0, 1]. The squared Hill ratio can underflow to
+  zero, so even `(0, 0)` is valid. Normalize valid signals at any confidence.
+  Artistic shading treats invalid samples as zero signal and zero confidence
+  for color and blending. It resolves colors in linear light and encodes
+  for a framebuffer with `GL_FRAMEBUFFER_SRGB` disabled.
 - Rates use the instantaneous lattice operator and the Euler parameters:
   round f and k individually, then add in FP32. The Phase 2.1 prototype
   rounded the canonical f+k once. Frozen Kappa differs by one FP32 ulp in
@@ -51,16 +54,32 @@
   and Done always operate on valid colors. The renderer stores decoded stops
   and interpolates them in FP32. Hardware linear filtering on Radeon with Mesa
   introduces interpolation quantization, most noticeable with widely spaced
-  stops. Texture rows retain each palette's original sample count. The CPU
-  previews use the same stops and interpolation. Palette lookup, contours,
-  and confidence blending precede sample resolution.
-- Contours use a bounded local search in the viewport-aligned samples. The
-  renderer brackets the nearest interior level along an axis, interpolates
-  between adjacent samples, and projects the distance onto an estimated
-  normal. An exact-level plateau contributes along its boundary with a
-  different value. A wide centered gradient alone missed steep clipped
-  ramps and overpainted plateau edges. The finite search is approximate
-  where nearby crossings compete or the local contour bends sharply.
+  stops. Texture rows retain each palette's original sample count. Palette
+  lookup, contours and confidence blending precede sample resolution.
+  ImGui interpolates display-encoded colors. Use the original dense stops
+  as gradient vertices to avoid smearing sharp transitions, and sample
+  sparse ramps more finely to approximate linear-light interpolation.
+- The nearest level in signal space can be absent locally, leaving gaps
+  in thick strokes. Probe adjacent samples and endpoints in four axial
+  directions for either boundary of the containing interval. Rank exits
+  by estimated spatial distance and bisect one bracket. At exact levels,
+  search through equality to the plateau edge. A wide centered gradient
+  alone missed clipped ramps and overpainted plateaus.
+- In all interpretations skip invalid centers and reject invalid probes
+  during search or bisection. Interpolate only adjacent valid samples.
+  Project onto the estimated normal, using axial distance if a transverse
+  tap is invalid. A rejected bracket can lose another crossing, a narrow
+  ridge can fall between probes and a real stroke can reach across an
+  unprobed invalid hole. Exhaustive tracing and exact unions would give
+  up the bounded probe count and logarithmic bisection cost.
+- On developed Kappa at 256², two-sided search greatly reduced thick-stroke
+  gaps with slightly more error in some thin cases. At 768² on an RX 6900 XT
+  with Mesa 25.0.7, contour draws cost about 0.02 ms more at 2×2 and ran
+  4–10% faster at 4×4. An extra midpoint probe recovered a ridge but increased
+  cost and more than doubled mean absolute error at 20 levels, 2×2, 4 px.
+  Keep the uniform contour gate separate from center validity and fetch
+  normal taps independently. Combining the gate and short-circuiting reads
+  more than doubled 4×4 palette-only time in qualification.
 
 ## Visualization sidebar
 

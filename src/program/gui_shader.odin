@@ -215,7 +215,9 @@ gui_palette :: proc(palette: ^visualization.Palette) {
 	}
 }
 
-// Draw in display encoding for ImGui. Bands use the shader's hard edges.
+// Anchor continuous gradients at the original sRGB stops so a short, sharp
+// transition isn't spread across several pixels. Subdivide sparse palettes
+// to approximate their linear-light interpolation in ImGui's display encoding.
 draw_palette_gradient :: proc(
 	palette: visualization.Palette,
 	inverted: bool,
@@ -224,25 +226,32 @@ draw_palette_gradient :: proc(
 	segments: int,
 ) {
 	banded := bands > 0
-	count := bands if banded else segments
+	count := bands if banded else max(segments, len(visualization.palette_info(palette).samples) - 1)
 	draw_list := imgui.GetWindowDrawList()
 
-	preview_color :: proc(palette: visualization.Palette, inverted: bool, t: f32) -> u32 {
-		rgb := visualization.palette_color_srgb(palette, 1 - t if inverted else t)
+	preview_color :: proc(palette: visualization.Palette, inverted: bool, i, last: int) -> u32 {
+		stops := visualization.palette_info(palette).samples
+		rgb: [3]f32
+		if last == len(stops) - 1 {
+			rgb = stops[last - i if inverted else i]
+		} else {
+			t := f32(i) / f32(last)
+			rgb = visualization.palette_color_srgb(palette, 1 - t if inverted else t)
+		}
 		return imgui.ColorConvertFloat4ToU32({rgb.x, rgb.y, rgb.z, 1})
 	}
 
-	color := preview_color(palette, inverted, 0)
+	color := preview_color(palette, inverted, 0, count)
 	for i in 0 ..< count {
 		left := start.x + size.x * f32(i) / f32(count)
 		right := start.x + size.x * f32(i + 1) / f32(count)
 		top_left := imgui.Vec2{left, start.y}
 		bottom_right := imgui.Vec2{right, start.y + size.y}
 		if banded {
-			color = preview_color(palette, inverted, f32(i) / f32(count - 1))
+			color = preview_color(palette, inverted, i, count - 1)
 			imgui.DrawList_AddRectFilled(draw_list, top_left, bottom_right, color)
 		} else {
-			next := preview_color(palette, inverted, f32(i + 1) / f32(count))
+			next := preview_color(palette, inverted, i + 1, count)
 			imgui.DrawList_AddRectFilledMultiColor(draw_list, top_left, bottom_right, color, next, next, color)
 			color = next
 		}

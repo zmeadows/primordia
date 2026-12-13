@@ -160,8 +160,9 @@ Visible_Region :: struct {
 
 // Owns the sample field and its GL resources. Keep the context current
 // throughout its lifetime. Samples are row-major, with row zero at the top.
-// RG32F stores signal in [-1, 1] and confidence in [0, 1]. Unsigned
-// observables use [0, 1] for signal. Invalid samples store (0, 0).
+// Valid RG32F samples store signal in [-1, 1] (unsigned: [0, 1]) and
+// confidence in [0, 1]. Invalid samples store (0, -1). Valid confidence
+// can underflow to zero even when the signal is also zero.
 Engine :: struct {
 	compute, vertex_array, sampler: u32,
 	scientific:                     Scientific_Renderer,

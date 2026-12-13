@@ -43,34 +43,41 @@ vec3 paletteColor(float t)
     return mix(a, b, index - float(lo));
 }
 
-// An exact-level plateau has a contour at its boundary with a different
-// value. When starting on the plateau, keep searching through equal samples.
-bool sameSide(float value, float start, float level)
+float contourLevel(int index, int intervals)
 {
-    if (start == level) return value == level;
-    return (start < level && value < level) || (start > level && value > level);
+    // Compute signed levels directly, including exact zero.
+    return interpretation == SIGNED
+        ? float(2 * index - intervals) / float(intervals)
+        : float(index) / float(intervals);
 }
 
-float signalAt(ivec2 p)
+bool inside(float value, float lower, float upper)
 {
-    return interpreted(texelFetch(field, p, 0).rg);
+    // A plateau ends at the first different sample.
+    if (lower == upper) return value == lower;
+    return value > lower && value < upper;
+}
+
+bool signalAt(ivec2 p, out float value)
+{
+    vec2 data = texelFetch(field, p, 0).rg;
+    value = interpreted(data);
+    return data.y >= 0.0;
 }
 
 float contourCoverage(ivec2 p, ivec2 last, float signal, float t, int radius)
 {
     int intervals = levels + 1;
     int index = clamp(int(floor(t * float(intervals) + 0.5)), 1, levels);
-    // Keep the sign and precision of small values around a signed zero contour.
-    float level = interpretation == SIGNED
-        ? float(2 * index - intervals) / float(intervals)
-        : float(index) / float(intervals);
+    float level = contourLevel(index, intervals);
+    float lower = level, upper = level;
+    if (signal < level) lower = index > 1 ? contourLevel(index - 1, intervals) : -2.0;
+    if (signal > level) upper = index < levels ? contourLevel(index + 1, intervals) : 2.0;
 
-    // Find an axis that brackets the nearest level. For a plane, one axis
-    // reaches it within sqrt(2) times the stroke's support. Prefer the
-    // steeper secant to keep the crossing in the local neighborhood.
+    // Estimate axis distance to either edge of the band containing the start.
     const ivec2 axes[4] = ivec2[4](ivec2(1, 0), ivec2(0, 1), ivec2(-1, 0), ivec2(0, -1));
     int bestSpan = 0;
-    float bestValue = 0.0, bestSlope = 0.0;
+    float bestValue = 0.0, bestDistance = float(radius + 1);
     ivec2 axis;
     for (int i = 0; i < 4; ++i) {
         ivec2 direction = axes[i];
@@ -78,17 +85,20 @@ float contourCoverage(ivec2 p, ivec2 last, float signal, float t, int radius)
         ivec2 delta = abs(end - p);
         int span = delta.x + delta.y;
         if (span == 0) continue;
-        float value = signalAt(p + direction);
+        float value;
+        if (!signalAt(p + direction, value)) continue;
         // Check the nearest sample before reaching across a narrow ridge.
-        if (!sameSide(value, signal, level)) {
+        if (!inside(value, lower, upper)) {
             span = 1;
         } else if (span > 1) {
-            value = signalAt(end);
+            if (!signalAt(end, value)) continue;
         }
-        if (sameSide(value, signal, level)) continue;
-        float slope = abs(value - signal) / float(span);
-        if (slope > bestSlope) {
-            bestSlope = slope;
+        if (inside(value, lower, upper)) continue;
+        float target = value <= lower ? lower : upper;
+        float estimate = lower == upper ? float(span) : float(span) * ((target - signal) / (value - signal));
+        if (span > 1) estimate = max(estimate, 1.0);
+        if (estimate < bestDistance) {
+            bestDistance = estimate;
             bestSpan = span;
             bestValue = value;
             axis = direction;
@@ -101,8 +111,9 @@ float contourCoverage(ivec2 p, ivec2 last, float signal, float t, int radius)
     float a = signal, b = bestValue;
     while (hi - lo > 1) {
         int mid = (lo + hi) / 2;
-        float value = signalAt(p + mid * axis);
-        if (sameSide(value, signal, level)) {
+        float value;
+        if (!signalAt(p + mid * axis, value)) return 0.0;
+        if (inside(value, lower, upper)) {
             lo = mid;
             a = value;
         } else {
@@ -110,14 +121,20 @@ float contourCoverage(ivec2 p, ivec2 last, float signal, float t, int radius)
             b = value;
         }
     }
+    level = b <= lower ? lower : upper;
     float fraction = (level - a) / (b - a);
     ivec2 q = p + lo * axis;
     ivec2 crossAxis = axis.yx;
     ivec2 u = clamp(q - crossAxis, ivec2(0), last);
     ivec2 v = clamp(q + crossAxis, ivec2(0), last);
     ivec2 crossSpan = abs(v - u);
-    float across = mix(signalAt(v) - signalAt(u), signalAt(v + axis) - signalAt(u + axis), fraction)
-                 / float(max(crossSpan.x + crossSpan.y, 1));
+    float a0, a1, b0, b1;
+    float across = 0.0;
+    bool okA0 = signalAt(u, a0), okA1 = signalAt(v, a1);
+    bool okB0 = signalAt(u + axis, b0), okB1 = signalAt(v + axis, b1);
+    if (okA0 && okA1 && okB0 && okB1) {
+        across = mix(a1 - a0, b1 - b0, fraction) / float(max(crossSpan.x + crossSpan.y, 1));
+    }
     float along = b - a;
     float scale = max(abs(along), abs(across));
     float normalProjection = abs(along / scale) / length(vec2(along, across) / scale);
@@ -135,10 +152,15 @@ float contourCoverage(ivec2 p, ivec2 last, float signal, float t, int radius)
 vec3 displaySample(ivec2 p, ivec2 last, int radius)
 {
     vec2 data = texelFetch(field, p, 0).rg;
+    bool valid = data.y >= 0.0;
+    data.y = max(data.y, 0.0);
     float signal = interpreted(data);
     float t = interpretation == SIGNED ? 0.5 * signal + 0.5 : signal;
     vec3 tint = distribution == CONTOURS_ONLY ? background : paletteColor(t);
-    if (levels > 0) tint = mix(tint, lineColor, contourCoverage(p, last, signal, t, radius));
+    if (levels > 0) {
+        float coverage = valid ? contourCoverage(p, last, signal, t, radius) : 0.0;
+        tint = mix(tint, lineColor, coverage);
+    }
     if (blendByConfidence) tint = mix(background, tint, data.y);
     return tint;
 }
