@@ -1,4 +1,5 @@
+/target/
+/dist/
 .nvim.lua
-build
 .codex
 .claude
