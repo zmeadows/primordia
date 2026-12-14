@@ -67,6 +67,8 @@ Obtain explicit approval before:
 - **Source comments:** Record non-obvious intent, invariants, ownership, numerical behavior, and interface contracts near the relevant code. Preserve user-authored TODOs unless resolved or approved for removal.
 - **`README.md`:** Keep human-facing documentation exceptionally concise: usage, essential concepts, constraints, and non-obvious operational requirements. Refer to configuration at its source rather than duplicating it.
 - **`.agents/`:** Maintain concise, Git-tracked engineering knowledge. Consult relevant available notes when working on subjects with prior research or decisions; verify current-behavior claims against source. Retain consequential rationale, costly findings, subtle failure modes, tooling limitations, and failed approaches worth avoiding. Update or remove guidance invalidated by authorized changes rather than accumulating parallel accounts. Do not read unrelated notes or create speculative documentation.
+  - [Numerics](.agents/numerics.md) covers Gray–Scott precision and validation.
+  - [Visualization](.agents/visualization.md) covers field reconstruction, contours, numeric input and video color.
 - **Temporary documentation:** Do not retain plans, progress logs, investigation notes, or validation reports by default. Preserve user-authored documents; follow explicitly authorized planning-document workflows.
 
 ## Git conventions
