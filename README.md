@@ -1,8 +1,9 @@
 # Primordia
 
 Install rustup, a native linker, and Just. Rustup uses the toolchain pinned in
-`rust-toolchain.toml`. Linux needs a Vulkan loader and compatible driver, plus
-the runtime libraries for Wayland or X11.
+`rust-toolchain.toml`. Building the native app on Linux requires Wayland
+development files (`libwayland-dev` on Ubuntu). Running it requires a Vulkan
+loader and compatible driver, plus the runtime libraries for Wayland or X11.
 
 - `just` runs the release app. `just run-debug` runs the debug app.
 - `just check` checks formatting and lints native and browser targets.
