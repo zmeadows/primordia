@@ -1,0 +1,140 @@
+name: CI
+
+on:
+  schedule:
+    - cron: '15 3 * * *'
+      timezone: America/Los_Angeles
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.sha }}
+  queue: max
+
+jobs:
+  decide:
+    name: Decide whether to build
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      build: ${{ steps.history.outputs.build }}
+    steps:
+      - id: history
+        name: Check validation history
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          actions="repos/$GITHUB_REPOSITORY/actions"
+          # Check the oldest runs first so nightly skips rarely require more job lookups.
+          runs=$(gh api --paginate "$actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&per_page=100" |
+            jq -rs --arg sha "$GITHUB_SHA" '
+              [.[] | .workflow_runs[] | select(.head_sha == $sha)]
+              | sort_by(.run_number)[]
+              | [.id, .run_attempt, .status, .conclusion] | @tsv
+            ')
+          while IFS=$'\t' read -r run_id last_attempt latest_status latest_conclusion; do
+            [[ -n "$run_id" ]] || continue
+            for ((attempt = 1; attempt <= last_attempt; attempt++)); do
+              if [[ "$run_id" == "$GITHUB_RUN_ID" ]] && ((attempt >= GITHUB_RUN_ATTEMPT)); then
+                continue
+              elif ((attempt < last_attempt)); then
+                result=$(gh api "$actions/runs/$run_id/attempts/$attempt" |
+                  jq -er '[.status, .conclusion] | @tsv')
+                IFS=$'\t' read -r status conclusion <<< "$result"
+              else
+                status=$latest_status
+                conclusion=$latest_conclusion
+              fi
+              [[ "$status" == completed && ( "$conclusion" == success || "$conclusion" == failure ) ]] ||
+                continue
+
+              # All four Build steps must have finished in the same attempt.
+              # Skips, cancellations, and failures before Build leave the matrix eligible to retry.
+              validated=$(gh api "$actions/runs/$run_id/attempts/$attempt/jobs?per_page=100" |
+                jq -er '
+                  [.jobs[] | select(.status == "completed")
+                    | select(.conclusion == "success" or .conclusion == "failure")
+                    | .conclusion as $result
+                    | select(any(.steps[]?; .name == "Build" and .status == "completed"
+                        and .conclusion == $result))
+                    | .name] as $built
+                  | (["Build (ubuntu-24.04)", "Build (windows-2025)", "Build (macos-15)",
+                      "Build (browser)"] - $built == []) | tostring
+                ')
+              if [[ "$validated" == true ]]; then
+                echo "Validation already completed in run $run_id, attempt $attempt."
+                echo "build=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            done
+          done <<< "$runs"
+          echo "build=true" >> "$GITHUB_OUTPUT"
+
+  native:
+    name: Build (${{ matrix.os }})
+    needs: decide
+    if: needs.decide.outputs.build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - name: Install Wayland development files
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwayland-dev
+      - name: Build
+        run: cargo build --locked
+
+  browser:
+    name: Build (browser)
+    needs: decide
+    if: needs.decide.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - name: Install Trunk
+        shell: bash
+        run: |
+          version=$(sed -nE 's/^trunk-version = "=([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' Trunk.toml)
+          if [[ -z "$version" ]]; then
+            echo "Expected an exact trunk-version in Trunk.toml." >&2
+            exit 1
+          fi
+          mkdir "$RUNNER_TEMP/trunk-bin"
+          cd "$RUNNER_TEMP/trunk-bin"
+          archive=trunk-x86_64-unknown-linux-gnu.tar.gz
+          url="https://github.com/trunk-rs/trunk/releases/download/v$version/$archive"
+          curl -fsSLO --retry 3 "$url"
+          checksum=$(curl -fsSL --retry 3 "$url.sha256")
+          printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check
+          tar -xzf "$archive" trunk
+          echo "$PWD" >> "$GITHUB_PATH"
+      - name: Build
+        run: trunk build --locked
