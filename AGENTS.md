@@ -42,9 +42,9 @@ Obtain explicit approval before:
 
 - Propose permanent tests only for significant, concrete risks; explain why existing validation is insufficient and why maintenance is justified. Prefer built-in Rust testing facilities and broad behavioral, integration, and mathematical checks over incidental implementation details.
 - Run and maintain relevant existing tests within authorized scope. Do not weaken assertions, loosen tolerances, skip failures, or remove tests merely to pass validation.
-- Temporary tests, scripts, benchmarks, diagnostic programs, instrumentation, and experiments need no separate approval, subject to other operational restrictions. Prefer external scratch storage; do not retain temporary validation code in the final working tree. Obtain approval before retaining temporary experiments as permanent tests or infrastructure.
+- Temporary tests, scripts, benchmarks, diagnostic programs, instrumentation, and experiments need no separate approval, subject to other operational restrictions. Use focused headless egui, surface-free wgpu, isolated native-display, or browser automation harnesses as appropriate. Keep external harnesses, experimental source, isolated browser profiles, and retained evidence in task-specific directories under `~/AgentData/primordia/`. Do not manipulate the user's active browser session. Remove temporary validation code from the working tree and obtain approval before retaining experiments as permanent tests or infrastructure.
 - Preserve analytical validation of the FP64 reference and matched single-step and multi-step GPU comparisons as applicable. Match initial states, parameters, timesteps, and logical cell ordering; account for precision differences without requiring bitwise agreement across precisions or hardware.
-- Distinguish compilation, CPU tests, GPU execution, and interactive behavior. CI builds and software-rendered tests do not establish hardware correctness or performance. Disclose material unverified platforms, backends, and behaviors.
+- Distinguish compilation, CPU tests, GPU execution, and interactive behavior. For GPU-dependent validation, verify the actual adapter and graphics backend. CI builds and software-rendered tests do not establish hardware correctness or performance. Disclose material unverified platforms, backends, and behaviors.
 
 ## Performance
 
