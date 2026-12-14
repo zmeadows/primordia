@@ -69,6 +69,7 @@ Obtain explicit approval before:
 - **`.agents/`:** Maintain concise, Git-tracked engineering knowledge. Consult relevant available notes when working on subjects with prior research or decisions; verify current-behavior claims against source. Retain consequential rationale, costly findings, subtle failure modes, tooling limitations, and failed approaches worth avoiding. Update or remove guidance invalidated by authorized changes rather than accumulating parallel accounts. Do not read unrelated notes or create speculative documentation.
   - [Numerics](.agents/numerics.md) covers Gray–Scott precision and validation.
   - [Visualization](.agents/visualization.md) covers field reconstruction, contours, numeric input and video color.
+- **Maintenance procedures** such as [dependency review](.agents/procedures/dependency-review.md) apply only when explicitly requested.
 - **Temporary documentation:** Do not retain plans, progress logs, investigation notes, or validation reports by default. Preserve user-authored documents; follow explicitly authorized planning-document workflows.
 
 ## Git conventions
