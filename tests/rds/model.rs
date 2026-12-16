@@ -1,4 +1,6 @@
-use primordia::rds::{Diffusion, Grid, InitialCondition, PRESETS, Rates, RectangleSize, Settings};
+use primordia::rds::{
+    Diffusion, Grid, InitialPattern, Model, PRESETS, PatternGenerator, Rates, RectangleSize,
+};
 
 #[test]
 fn diffusion_coefficients_and_reference_scaling() {
@@ -41,37 +43,39 @@ fn blue_equilibrium_selects_the_higher_b_branch_through_the_fold() {
 
 #[test]
 fn rectangle_noise_is_reproducible_and_relative_to_each_species() {
-    let rectangle = |relative_noise| InitialCondition::Rectangle {
+    let rectangle = |relative_noise| InitialPattern::Rectangle {
         size: RectangleSize::Axes {
             width: 1.0,
             height: 1.0,
         },
         relative_noise,
     };
-    let settings = Settings {
+    let model = Model {
         grid: Grid {
             width: 8,
             height: 6,
         },
         rates: Rates { f: 0.01, k: 0.047 },
         diffusion: Diffusion { r: 2.0, s: 1.0 },
-        initial: rectangle(0.01),
+    };
+    let generator = PatternGenerator {
+        pattern: rectangle(0.01),
         seed: 42,
     };
 
-    let noisy = settings.initialize().unwrap();
-    assert_eq!(noisy, settings.initialize().unwrap());
-    let other = Settings {
+    let noisy = generator.generate(model).unwrap();
+    assert_eq!(noisy, generator.generate(model).unwrap());
+    let other = PatternGenerator {
         seed: 43,
-        ..settings
+        ..generator
     };
-    assert_ne!(noisy, other.initialize().unwrap());
+    assert_ne!(noisy, other.generate(model).unwrap());
 
-    let uniform = Settings {
-        initial: rectangle(0.0),
-        ..settings
+    let uniform = PatternGenerator {
+        pattern: rectangle(0.0),
+        ..generator
     };
-    assert_eq!(uniform.initialize().unwrap(), vec![[0.5, 0.25]; 48]);
+    assert_eq!(uniform.generate(model).unwrap(), vec![[0.5, 0.25]; 48]);
 
     for &[a, b] in &noisy {
         assert!((0.495..=0.505).contains(&a));
@@ -83,13 +87,14 @@ fn rectangle_noise_is_reproducible_and_relative_to_each_species() {
 
 #[test]
 fn every_preset_initializes_a_complete_valid_field() {
-    for (name, settings) in PRESETS {
-        let field = settings
-            .initialize()
+    for (name, config) in PRESETS {
+        let field = config
+            .generator
+            .generate(config.model)
             .unwrap_or_else(|error| panic!("{name}: {error}"));
         assert_eq!(
             field.len(),
-            settings.grid.width * settings.grid.height,
+            config.model.grid.width * config.model.grid.height,
             "{name}"
         );
         for (i, &[a, b]) in field.iter().enumerate() {

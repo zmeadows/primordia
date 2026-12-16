@@ -2,6 +2,13 @@
 //! dA/dt = D_A Laplacian(A) - A B² + f(1-A)
 //! dB/dt = D_B Laplacian(B) + A B² - (f+k)B
 
+#[derive(Clone, Copy, Debug)]
+pub struct Model {
+    pub grid: Grid,
+    pub rates: Rates,
+    pub diffusion: Diffusion,
+}
+
 /// Reduced landscape ratios, including 16:10 and 19.5:9.
 pub const ASPECT_RATIOS: [(usize, usize); 12] = [
     (1, 1),

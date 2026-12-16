@@ -1,4 +1,4 @@
-use super::Settings;
+use super::Model;
 
 const RED: [f64; 2] = [1.0, 0.0];
 const SEED: [f64; 2] = [0.5, 0.25];
@@ -21,7 +21,7 @@ pub enum Background {
 /// Lengths and areas are positive domain fractions. Radii use the shorter
 /// axis, up to half its length. Counts may be zero (background only).
 #[derive(Clone, Copy, Debug)]
-pub enum InitialCondition {
+pub enum InitialPattern {
     /// Centered, rounding ties up in size and toward the origin in placement.
     Rectangle {
         size: RectangleSize,
@@ -48,6 +48,21 @@ pub enum InitialCondition {
     },
     /// Independent additive noise about blue, bounded by the absolute amplitude.
     EquilibriumNoise { amplitude: f64 },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PatternGenerator {
+    pub pattern: InitialPattern,
+    pub seed: u64,
+}
+
+/// Temporary construction input for a simulation.
+#[derive(Clone, Copy, Debug)]
+pub enum InitialState<'a> {
+    Generated(PatternGenerator),
+    /// One finite [A, B] pair per grid cell, in row-major order with x varying
+    /// fastest. Supplied concentrations may lie outside [0, 1].
+    Explicit(&'a [[f64; 2]]),
 }
 
 // Integer samples are portable. The log2/exp2 used for random rectangle
@@ -99,14 +114,14 @@ fn relative_band(noise: f64) -> Result<[f64; 2], &'static str> {
     Ok(SEED.map(|v| v * noise))
 }
 
-impl Settings {
+impl PatternGenerator {
     /// Allocate [A,B] pairs in row-major order, x varying fastest.
     /// All initial values are in [0,1]. This is not a bound on later dynamics.
-    pub fn initialize(self) -> Result<Vec<[f64; 2]>, &'static str> {
-        self.rates.loss()?;
-        self.diffusion.coefficients()?;
-        let cells = self.grid.cells()?;
-        let (w, h) = (self.grid.width, self.grid.height);
+    pub fn generate(self, model: Model) -> Result<Vec<[f64; 2]>, &'static str> {
+        model.rates.loss()?;
+        model.diffusion.coefficients()?;
+        let cells = model.grid.cells()?;
+        let (w, h) = (model.grid.width, model.grid.height);
         let short = w.min(h) as f64;
         let mut rng = SplitMix64(self.seed);
         let filled = |background| -> Result<Vec<[f64; 2]>, &'static str> {
@@ -118,8 +133,8 @@ impl Settings {
             Ok(field)
         };
 
-        use InitialCondition::*;
-        match self.initial {
+        use InitialPattern::*;
+        match self.pattern {
             Rectangle {
                 size,
                 relative_noise,
@@ -187,7 +202,7 @@ impl Settings {
                 }
                 let mut field = filled(match background {
                     Background::Red => RED,
-                    Background::Blue => self.rates.blue_equilibrium()?,
+                    Background::Blue => model.rates.blue_equilibrium()?,
                 })?;
                 // Log-uniform areas and physical aspect ratios. Interpolate
                 // logs directly so even widely separated bounds are usable.
@@ -245,7 +260,7 @@ impl Settings {
                 Ok(field)
             }
             EquilibriumNoise { amplitude } => {
-                let blue = self.rates.blue_equilibrium()?;
+                let blue = model.rates.blue_equilibrium()?;
                 if !blue
                     .iter()
                     .all(|&v| amplitude >= 0.0 && amplitude <= v.min(1.0 - v))

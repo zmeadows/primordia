@@ -2,17 +2,22 @@ mod initial_conditions;
 mod model;
 mod presets;
 
-pub use initial_conditions::{Background, InitialCondition, RectangleSize};
-pub use model::{ASPECT_RATIOS, Diffusion, Grid, RESOLUTIONS, Rates};
+pub use initial_conditions::{
+    Background, InitialPattern, InitialState, PatternGenerator, RectangleSize,
+};
+pub use model::{ASPECT_RATIOS, Diffusion, Grid, Model, RESOLUTIONS, Rates};
 pub use presets::PRESETS;
 
 #[derive(Clone, Copy, Debug)]
-pub struct Settings {
-    pub grid: Grid,
-    pub rates: Rates,
-    pub diffusion: Diffusion,
-    pub initial: InitialCondition,
-    pub seed: u64,
+pub struct Configuration {
+    pub model: Model,
+    pub generator: PatternGenerator,
+}
+
+impl Configuration {
+    pub fn initial_state(self) -> InitialState<'static> {
+        InitialState::Generated(self.generator)
+    }
 }
 
 pub fn smoke_check() -> &'static str {
