@@ -1,12 +1,14 @@
 mod initial_conditions;
 mod model;
 mod presets;
+mod reference;
 
 pub use initial_conditions::{
     Background, InitialPattern, InitialState, PatternGenerator, RectangleSize,
 };
 pub use model::{ASPECT_RATIOS, Diffusion, Grid, Model, RESOLUTIONS, Rates};
 pub use presets::PRESETS;
+pub use reference::{NumericalError, ReferenceSim};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Configuration {
