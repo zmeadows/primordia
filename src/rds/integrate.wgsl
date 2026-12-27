@@ -29,8 +29,13 @@ fn laplacian(p: vec2u, size: vec2u, u: vec2f) -> vec2f {
 }
 
 fn increment(p: vec2u, size: vec2u, u: vec2f) -> vec2f {
-    let ab = u.x * u.y;
-    let reaction = vec2f(params.feed * (1.0 - u.x) - ab * u.y, (ab - params.loss) * u.y);
+    // Split the feed around A = 0.5 to retain small deviations near the blue
+    // equilibrium. Recover A's reaction from the total to avoid cancellation
+    // between the feed and AB².
+    let db = fma(u.x, u.y, -params.loss) * u.y;
+    let near = fma(-params.loss, u.y, 0.5 * params.feed);
+    let net = fma(params.feed, 0.5 - u.x, near);
+    let reaction = vec2f(net - db, db);
     return params.dt * (params.diffusion * laplacian(p, size, u) + reaction);
 }
 
