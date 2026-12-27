@@ -4,7 +4,7 @@ mod model;
 mod presets;
 mod reference;
 
-pub use gpu::{GpuCoefficients, GpuSim, GpuSolver, Readback, StepBatch, Submission};
+pub use gpu::{GpuCoefficients, GpuMethod, GpuSim, GpuSolver, Readback, StepBatch, Submission};
 pub use initial_conditions::{
     Background, InitialPattern, InitialState, PatternGenerator, RectangleSize,
 };

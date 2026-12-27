@@ -8,7 +8,15 @@ const TEXEL_BYTES: u32 = 8;
 const FORMAT: TextureFormat = TextureFormat::Rg32Float;
 const RECORD_BYTES: u32 = 32;
 
-/// Reusable Euler pipeline for a single device and its queue. Simulations
+/// Fixed at construction for numerical comparisons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpuMethod {
+    Euler,
+    Rk4,
+    Rk4Compensated,
+}
+
+/// Reusable integration pipelines for a single device and its queue. Simulations
 /// retain cheap handles to the solver resources they use.
 ///
 /// Serialize pipeline creation, submission and polling on the device. The
@@ -19,9 +27,17 @@ const RECORD_BYTES: u32 = 32;
 pub struct GpuSolver {
     device: Device,
     queue: Queue,
-    layout: BindGroupLayout,
+    euler_layout: BindGroupLayout,
     euler: ComputePipeline,
+    rk4: Option<Rk4Pipelines>,
     stride: u32,
+}
+
+#[derive(Clone)]
+struct Rk4Pipelines {
+    layout: BindGroupLayout,
+    stages: [ComputePipeline; 4],
+    compensated: Option<(BindGroupLayout, ComputePipeline)>,
 }
 
 /// Coefficients as used in shader arithmetic. Promote these directly for replay.
@@ -51,8 +67,9 @@ impl GpuCoefficients {
     }
 }
 
-/// A caller-selected sequence of steps. Both timesteps must be positive
-/// normal FP32 values after rounding, with the final step strictly shorter.
+/// A caller-selected sequence of complete integration steps. Both timesteps
+/// must be positive normal FP32 values after rounding, with the final step
+/// strictly shorter.
 #[derive(Clone, Copy, Debug)]
 pub struct StepBatch {
     pub full_steps: u32,
@@ -164,67 +181,106 @@ impl GpuSolver {
             ty,
             count: None,
         };
-        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("Euler"),
-            entries: &[
-                entry(
-                    0,
-                    BindingType::Texture {
-                        sample_type: TextureSampleType::Float { filterable: false },
-                        view_dimension: TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                ),
-                entry(
-                    1,
-                    BindingType::StorageTexture {
-                        access: StorageTextureAccess::WriteOnly,
-                        format: FORMAT,
-                        view_dimension: TextureViewDimension::D2,
-                    },
-                ),
-                entry(
-                    2,
-                    BindingType::Buffer {
-                        ty: BufferBindingType::Uniform,
-                        has_dynamic_offset: true,
-                        min_binding_size: BufferSize::new(record),
-                    },
-                ),
-            ],
-        });
-        let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-            label: Some("Euler"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
+        let sampled = BindingType::Texture {
+            sample_type: TextureSampleType::Float { filterable: false },
+            view_dimension: TextureViewDimension::D2,
+            multisampled: false,
+        };
+        let storage = BindingType::Buffer {
+            ty: BufferBindingType::Storage { read_only: false },
+            has_dynamic_offset: false,
+            min_binding_size: BufferSize::new(u64::from(TEXEL_BYTES)),
+        };
+        // Euler uses the first three bindings, RK4 adds U and the running
+        // sum. Only the compensated final stage binds the residual.
+        let entries = [
+            entry(0, sampled),
+            entry(
+                1,
+                BindingType::StorageTexture {
+                    access: StorageTextureAccess::WriteOnly,
+                    format: FORMAT,
+                    view_dimension: TextureViewDimension::D2,
+                },
+            ),
+            entry(
+                2,
+                BindingType::Buffer {
+                    ty: BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: BufferSize::new(record),
+                },
+            ),
+            entry(3, sampled),
+            entry(4, storage),
+            entry(5, storage),
+        ];
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Gray–Scott"),
-            source: ShaderSource::Wgsl(include_str!("euler.wgsl").into()),
+            source: ShaderSource::Wgsl(include_str!("integrate.wgsl").into()),
         });
-        let euler = device.create_compute_pipeline(&ComputePipelineDescriptor {
-            label: Some("Euler"),
-            layout: Some(&pipeline_layout),
-            module: &module,
-            entry_point: Some("euler"),
-            compilation_options: Default::default(),
-            cache: None,
+        let layouts = |name, entries| {
+            let label = Some(name);
+            let group =
+                device.create_bind_group_layout(&BindGroupLayoutDescriptor { label, entries });
+            let pipeline = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                label,
+                bind_group_layouts: &[Some(&group)],
+                immediate_size: 0,
+            });
+            (group, pipeline)
+        };
+        let pipeline = |layout: &PipelineLayout, name| {
+            device.create_compute_pipeline(&ComputePipelineDescriptor {
+                label: Some(name),
+                layout: Some(layout),
+                module: &module,
+                entry_point: Some(name),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let (euler_layout, euler_pipeline_layout) = layouts("Euler", &entries[..3]);
+        let euler = pipeline(&euler_pipeline_layout, "euler");
+        let supports_rk4 = |storage_buffers| {
+            let total_buffers = storage_buffers + 1; // Include the uniform record.
+            limits.max_bindings_per_bind_group >= 4 + storage_buffers
+                && limits.max_sampled_textures_per_shader_stage >= 2
+                && limits.max_storage_buffers_per_shader_stage >= storage_buffers
+                && limits.max_buffers_and_acceleration_structures_per_shader_stage >= total_buffers
+                && limits.max_storage_buffer_binding_size >= u64::from(TEXEL_BYTES)
+        };
+        let rk4 = supports_rk4(1).then(|| {
+            let (layout, common) = layouts("RK4", &entries[..5]);
+            let stages = ["rk4_stage1", "rk4_stage2", "rk4_stage3", "rk4_finish"]
+                .map(|name| pipeline(&common, name));
+            let compensated = supports_rk4(2).then(|| {
+                let (group, finish) = layouts("Compensated RK4", &entries);
+                (group, pipeline(&finish, "rk4_finish_compensated"))
+            });
+            Rk4Pipelines {
+                layout,
+                stages,
+                compensated,
+            }
         });
         check_creation(scopes).await?;
         Ok(Self {
             device: device.clone(),
             queue: queue.clone(),
-            layout,
+            euler_layout,
             euler,
+            rk4,
             stride,
         })
     }
 
-    /// Allocate two endpoints and submit the complete initial field.
+    /// Allocate the selected method's fields and submit the initial state.
     pub async fn create_sim(
         &self,
         model: Model,
         initial: InitialState<'_>,
+        method: GpuMethod,
     ) -> Result<GpuSim, String> {
         let grid = model.grid;
         grid.cells()?;
@@ -249,65 +305,163 @@ impl GpuSolver {
         if readback_bytes(size) > limits.max_buffer_size {
             return Err("padded readback exceeds the device buffer limit".into());
         }
+        // Each storage binding spans one headerless array<vec2f> at offset
+        // zero. Its byte size cannot exceed the padded readback size above.
+        let field_bytes = u64::from(size.width) * u64::from(size.height) * u64::from(TEXEL_BYTES);
+        let rk4 = if method == GpuMethod::Euler {
+            None
+        } else {
+            let pipelines = self
+                .rk4
+                .as_ref()
+                .ok_or("device limits do not support RK4 bindings")?;
+            if field_bytes > limits.max_storage_buffer_binding_size {
+                return Err("RK4 field exceeds the device storage binding limit".into());
+            }
+            let finish = if method == GpuMethod::Rk4Compensated {
+                Some(
+                    pipelines
+                        .compensated
+                        .as_ref()
+                        .ok_or("device limits do not support compensated RK4 bindings")?,
+                )
+            } else {
+                None
+            };
+            Some((pipelines, finish))
+        };
         let coefficients = GpuCoefficients::new(model)?;
         let bytes = encode_state(model, initial)?;
         let scopes = creation_scopes(&self.device);
-        let endpoints = [0, 1].map(|_| {
+        let texture = |label, copies| {
             self.device.create_texture(&TextureDescriptor {
-                label: Some("Gray–Scott endpoint"),
+                label: Some(label),
                 size,
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: TextureDimension::D2,
                 format: FORMAT,
-                usage: TextureUsages::TEXTURE_BINDING
-                    | TextureUsages::STORAGE_BINDING
-                    | TextureUsages::COPY_SRC
-                    | TextureUsages::COPY_DST,
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING | copies,
                 view_formats: &[],
             })
+        };
+        let endpoints = [0, 1].map(|_| {
+            texture(
+                "Gray–Scott endpoint",
+                TextureUsages::COPY_SRC | TextureUsages::COPY_DST,
+            )
         });
         let params = self.device.create_buffer(&BufferDescriptor {
-            label: Some("Euler parameters"),
+            label: Some("Gray–Scott parameters"),
             size: u64::from(self.stride) + u64::from(RECORD_BYTES),
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        // The reusable groups retain the views for both directions.
+        // Bind groups retain the scratch resources and views. Only the
+        // residual needs a separate handle for clearing on replacement.
         let views = endpoints
             .each_ref()
             .map(|t| t.create_view(&Default::default()));
-        let groups = [0, 1].map(|i| {
+        let common = |source, destination| {
+            [
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(source),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::TextureView(destination),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: &params,
+                        offset: 0,
+                        size: BufferSize::new(u64::from(RECORD_BYTES)),
+                    }),
+                },
+            ]
+        };
+        let group = |layout: &BindGroupLayout, entries: &[BindGroupEntry]| {
             self.device.create_bind_group(&BindGroupDescriptor {
-                label: Some("Euler"),
-                layout: &self.layout,
-                entries: &[
-                    BindGroupEntry {
-                        binding: 0,
-                        resource: BindingResource::TextureView(&views[i]),
-                    },
-                    BindGroupEntry {
-                        binding: 1,
-                        resource: BindingResource::TextureView(&views[1 - i]),
-                    },
-                    BindGroupEntry {
-                        binding: 2,
-                        resource: BindingResource::Buffer(BufferBinding {
-                            buffer: &params,
-                            offset: 0,
-                            size: BufferSize::new(u64::from(RECORD_BYTES)),
-                        }),
-                    },
-                ],
+                label: Some("Gray–Scott"),
+                layout,
+                entries,
             })
-        });
+        };
+        let (steps, compensation) = if let Some((pipelines, finish)) = rk4 {
+            let stage =
+                texture("RK4 stage", TextureUsages::empty()).create_view(&Default::default());
+            let buffer = |label, extra| {
+                self.device.create_buffer(&BufferDescriptor {
+                    label: Some(label),
+                    size: field_bytes,
+                    usage: BufferUsages::STORAGE | extra,
+                    mapped_at_creation: false,
+                })
+            };
+            let sum = buffer("RK4 sum", BufferUsages::empty());
+            let compensated = finish.map(|(layout, pipeline)| {
+                let residual = buffer("RK4 compensation", BufferUsages::COPY_DST);
+                (layout, pipeline, residual)
+            });
+            let steps = [0, 1].map(|i| {
+                let u = &views[i];
+                let next = &views[1 - i];
+                let entries = |source, destination| {
+                    let mut entries = Vec::with_capacity(6);
+                    entries.extend(common(source, destination));
+                    entries.push(BindGroupEntry {
+                        binding: 3,
+                        resource: BindingResource::TextureView(u),
+                    });
+                    entries.push(BindGroupEntry {
+                        binding: 4,
+                        resource: sum.as_entire_binding(),
+                    });
+                    entries
+                };
+                let [first, second, third, fourth] = &pipelines.stages;
+                // Stage 1 binds U as both read-only inputs. Stages 2 and 4
+                // share the same roles, with next reused after stage 3.
+                let first_group = group(&pipelines.layout, &entries(u, &stage));
+                let mut to_next = entries(&stage, next);
+                let second_group = group(&pipelines.layout, &to_next);
+                let third_group = group(&pipelines.layout, &entries(next, &stage));
+                let last = if let Some((layout, pipeline, buffer)) = &compensated {
+                    to_next.push(BindGroupEntry {
+                        binding: 5,
+                        resource: buffer.as_entire_binding(),
+                    });
+                    ((*pipeline).clone(), group(layout, &to_next))
+                } else {
+                    (fourth.clone(), second_group.clone())
+                };
+                vec![
+                    (first.clone(), first_group),
+                    (second.clone(), second_group),
+                    (third.clone(), third_group),
+                    last,
+                ]
+            });
+            (steps, compensated.map(|(_, _, buffer)| buffer))
+        } else {
+            let steps = [0, 1].map(|i| {
+                let bindings = group(&self.euler_layout, &common(&views[i], &views[1 - i]));
+                vec![(self.euler.clone(), bindings)]
+            });
+            (steps, None)
+        };
         let mut sim = GpuSim {
-            solver: self.clone(),
+            device: self.device.clone(),
+            queue: self.queue.clone(),
+            stride: self.stride,
             model,
             coefficients,
             endpoints,
             params,
-            groups,
+            steps,
+            compensation,
             current: 0,
         };
         sim.upload(bytes);
@@ -339,12 +493,16 @@ fn encode_state(model: Model, initial: InitialState<'_>) -> Result<Vec<u8>, &'st
 
 /// One independent trajectory. Only explicit snapshots move results to the CPU.
 pub struct GpuSim {
-    solver: GpuSolver,
+    device: Device,
+    queue: Queue,
+    stride: u32,
     model: Model,
     coefficients: GpuCoefficients,
     endpoints: [Texture; 2],
     params: Buffer,
-    groups: [BindGroup; 2],
+    // One complete step for each possible starting endpoint.
+    steps: [Vec<(ComputePipeline, BindGroup)>; 2],
+    compensation: Option<Buffer>,
     // Latest submitted endpoint. Completion belongs to each Submission.
     current: usize,
 }
@@ -359,7 +517,9 @@ impl GpuSim {
     }
 
     /// Validate before enqueuing a fresh trajectory. Prior submissions and
-    /// snapshots retain their own notifications and results.
+    /// snapshots retain their own notifications and results. Replacement
+    /// clears compensation, so concentrations alone cannot resume an exact
+    /// compensated trajectory.
     pub fn replace(&mut self, initial: InitialState<'_>) -> Result<(), &'static str> {
         let bytes = encode_state(self.model, initial)?;
         self.upload(bytes);
@@ -367,10 +527,9 @@ impl GpuSim {
     }
 
     fn upload(&mut self, bytes: Vec<u8>) {
-        // Always restart at endpoint zero. The next dispatch overwrites
-        // every cell of endpoint one before it can be sampled.
+        // Restart at endpoint zero. All scratch is overwritten before use.
         let first = &self.endpoints[0];
-        let queue = &self.solver.queue;
+        let queue = &self.queue;
         queue.write_texture(
             first.as_image_copy(),
             &bytes,
@@ -381,7 +540,12 @@ impl GpuSim {
             },
             first.size(),
         );
-        queue.submit([]);
+        let clear = self.compensation.as_ref().map(|buffer| {
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            encoder.clear_buffer(buffer, 0, None);
+            encoder.finish()
+        });
+        queue.submit(clear);
         self.current = 0;
     }
 
@@ -389,21 +553,22 @@ impl GpuSim {
     /// back results. The caller chooses batch size and outstanding depth.
     pub fn submit(&mut self, batch: StepBatch) -> Result<Submission, &'static str> {
         let (dt, last) = batch.timesteps()?;
-        let solver = &self.solver;
         let size = self.endpoints[0].size();
-        let mut encoder = solver.device.create_command_encoder(&Default::default());
+        let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut current = self.current;
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&solver.euler);
             let full = std::iter::repeat_n(0, batch.full_steps as usize);
-            for offset in full.chain(last.map(|_| solver.stride)) {
-                pass.set_bind_group(0, &self.groups[current], &[offset]);
-                pass.dispatch_workgroups(
-                    size.width.div_ceil(WORKGROUP),
-                    size.height.div_ceil(WORKGROUP),
-                    1,
-                );
+            for offset in full.chain(last.map(|_| self.stride)) {
+                for (pipeline, group) in &self.steps[current] {
+                    pass.set_pipeline(pipeline);
+                    pass.set_bind_group(0, group, &[offset]);
+                    pass.dispatch_workgroups(
+                        size.width.div_ceil(WORKGROUP),
+                        size.height.div_ceil(WORKGROUP),
+                        1,
+                    );
+                }
                 current = 1 - current;
             }
         }
@@ -415,20 +580,19 @@ impl GpuSim {
             let c = self.coefficients;
             let [a, b] = c.diffusion;
             let record = [a, b, c.f, c.loss, step, 0.0, 0.0, 0.0].map(f32::to_le_bytes);
-            solver
-                .queue
+            self.queue
                 .write_buffer(&self.params, offset, record.as_flattened());
         };
         if batch.full_steps != 0 {
             write(0, dt);
         }
         if let Some(step) = last {
-            write(u64::from(solver.stride), step);
+            write(u64::from(self.stride), step);
         }
         let done = Arc::new(AtomicBool::new(false));
         let flag = done.clone();
         encoder.on_submitted_work_done(move || flag.store(true, Ordering::Relaxed));
-        solver.queue.submit([encoder.finish()]);
+        self.queue.submit([encoder.finish()]);
         self.current = current;
         Ok(Submission {
             batch: StepBatch {
@@ -441,13 +605,14 @@ impl GpuSim {
     }
 
     /// Immediately submit a snapshot of the latest submitted endpoint.
-    /// Later work may reuse either texture without waiting for retrieval.
+    /// This reads only the stored concentrations and leaves compensation
+    /// intact. Later work may reuse either texture without waiting for retrieval.
     /// As with [Self::submit], the caller must check for device errors
     /// independently of the callback result.
     pub fn readback(&self) -> Readback {
         let texture = &self.endpoints[self.current];
         let size = texture.size();
-        let device = &self.solver.device;
+        let device = &self.device;
         let buffer = device.create_buffer(&BufferDescriptor {
             label: Some("Gray–Scott snapshot"),
             size: readback_bytes(size),
@@ -472,7 +637,7 @@ impl GpuSim {
             // The caller may have dropped an unwanted snapshot.
             let _ = sender.send(result);
         });
-        let _index = self.solver.queue.submit([encoder.finish()]);
+        let _index = self.queue.submit([encoder.finish()]);
         Readback {
             buffer: Some(buffer),
             size,
