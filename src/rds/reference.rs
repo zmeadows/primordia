@@ -1,4 +1,5 @@
 use super::{Grid, InitialState, Model};
+use std::borrow::Cow;
 
 /// Independent FP64 reference for the periodic, spatially discretized Gray–Scott system.
 ///
@@ -180,7 +181,7 @@ impl ReferenceSim {
     /// Copy or generate the initial state and allocate all integration storage.
     pub fn new(model: Model, initial: InitialState<'_>) -> Result<Self, &'static str> {
         let grid = model.grid;
-        grid.cells()?;
+        let len = Self::storage_len(grid)?;
         let [d_a, d_b] = model.diffusion.coefficients()?;
         let equations = Equations {
             d_a,
@@ -188,6 +189,38 @@ impl ReferenceSim {
             f: model.rates.f,
             loss: model.rates.loss()?,
         };
+        Self::initialize(grid, equations, len, initial.resolve(model)?)
+    }
+
+    /// Replay effective [D_A, D_B], feed and loss (= f+k) exactly as supplied.
+    /// Reconstructing s, r or k can change the coefficients through rounding.
+    /// The initial field follows [Self::read_state] order.
+    pub fn from_coefficients(
+        grid: Grid,
+        [d_a, d_b]: [f64; 2],
+        f: f64,
+        loss: f64,
+        initial: &[[f64; 2]],
+    ) -> Result<Self, &'static str> {
+        let len = Self::storage_len(grid)?;
+        if [d_a, d_b, f, loss]
+            .iter()
+            .any(|&v| v != 0.0 && (!v.is_normal() || v < 0.0))
+        {
+            return Err("effective coefficients must be zero or positive normal numbers");
+        }
+        if (d_a == 0.0) != (d_b == 0.0) {
+            return Err("diffusion coefficients must both vanish or both be positive");
+        }
+        if loss < f {
+            return Err("loss must be at least the feed rate");
+        }
+        let equations = Equations { d_a, d_b, f, loss };
+        Self::initialize(grid, equations, len, Cow::Borrowed(initial))
+    }
+
+    fn storage_len(grid: Grid) -> Result<usize, &'static str> {
+        grid.cells()?;
         // Grid::cells requires both axes >= 3 and their product to fit,
         // so adding two to either axis is safe.
         let len = (grid.width + 2)
@@ -195,21 +228,19 @@ impl ReferenceSim {
             .ok_or("halo grid too large")?;
         len.checked_mul(8 * size_of::<f64>())
             .ok_or("reference storage too large")?;
+        Ok(len)
+    }
 
-        let current = {
-            let generated;
-            let input = match initial {
-                InitialState::Generated(generator) => {
-                    generated = generator.generate(model)?;
-                    &generated[..]
-                }
-                InitialState::Explicit(input) => input,
-            };
-            validate_state(grid, input)?;
-            let mut field = Field::new(len)?;
-            field.load(grid, input);
-            field
-        };
+    fn initialize(
+        grid: Grid,
+        equations: Equations,
+        len: usize,
+        input: Cow<'_, [[f64; 2]]>,
+    ) -> Result<Self, &'static str> {
+        validate_state(grid, &input)?;
+        let mut current = Field::new(len)?;
+        current.load(grid, &input);
+        drop(input);
         Ok(Self {
             grid,
             equations,

@@ -1,4 +1,5 @@
 use super::Model;
+use std::borrow::Cow;
 
 const RED: [f64; 2] = [1.0, 0.0];
 const SEED: [f64; 2] = [0.5, 0.25];
@@ -63,6 +64,15 @@ pub enum InitialState<'a> {
     /// One finite [A, B] pair per grid cell, in row-major order with x varying
     /// fastest. Supplied concentrations may lie outside [0, 1].
     Explicit(&'a [[f64; 2]]),
+}
+
+impl<'a> InitialState<'a> {
+    pub(super) fn resolve(self, model: Model) -> Result<Cow<'a, [[f64; 2]]>, &'static str> {
+        match self {
+            Self::Generated(generator) => Ok(Cow::Owned(generator.generate(model)?)),
+            Self::Explicit(field) => Ok(Cow::Borrowed(field)),
+        }
+    }
 }
 
 // Integer samples are portable. The log2/exp2 used for random rectangle
