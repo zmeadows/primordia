@@ -19,10 +19,14 @@ build-web:
 check:
     cargo fmt --all --check
     cargo clippy --locked --all-targets -- -D warnings
+    cargo clippy --locked --test gpu -- -D warnings
     cargo clippy --locked --target wasm32-unknown-unknown --lib --bins -- -D warnings
 
 test:
     cargo test --locked
+
+test-gpu:
+    cargo test --locked --test gpu -- --nocapture --test-threads=1
 
 fmt:
     cargo fmt --all
