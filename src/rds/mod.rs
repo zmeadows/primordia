@@ -3,6 +3,8 @@ mod initial_conditions;
 mod model;
 mod presets;
 mod reference;
+mod schedule;
+mod trajectory;
 
 pub use gpu::{GpuCoefficients, GpuSim, GpuSolver, Readback, StepBatch, Submission};
 pub use initial_conditions::{
@@ -12,6 +14,8 @@ pub use initial_conditions::{
 pub use model::{ASPECT_RATIOS, Diffusion, Grid, Model, REFERENCE_SIDE, Rates};
 pub use presets::PRESETS;
 pub use reference::{NumericalError, ReferenceSim};
+pub use schedule::{FrameTimes, Target, Time};
+pub use trajectory::{Observation, Trajectory};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Configuration {
