@@ -114,28 +114,28 @@ const SPIRALS: Configuration = Configuration {
         width: 960,
         height: 960,
     },
-    ..configuration(XI, 0.014, 0.047, RED, rectangles(901, LARGE), 42)
+    ..configuration(XI, 0.014, 0.047, RED, rectangles(901, LARGE), 101)
 };
 
 /// Default configurations for the extended Pearson–Munafo classes.
 #[rustfmt::skip]
 pub const PRESETS: [(&str, Configuration); 18] = [
     ("α Wave Chaos",           configuration(PEARSON, 0.010, 0.047,  RED, SQUARE, 42)),
-    ("β Phase Turbulence",     configuration(PEARSON, 0.014, 0.039,  RED, rectangle(Length(0.5), 0.5), 42)),
-    ("γ Oscillating Stripes",  configuration(PEARSON, 0.026, 0.055,  RED, rectangle(Full, 0.04), 42)),
+    ("β Phase Turbulence",     configuration(PEARSON, 0.014, 0.039,  RED, rectangle(Length(0.5), 0.5), 5316679192483136058)),
+    ("γ Oscillating Stripes",  configuration(PEARSON, 0.026, 0.055,  RED, rectangle(Full, 0.04), 101)),
     ("δ Seeded Hexagons",     configuration(PEARSON, 0.042, 0.059,  RED, spots(24, 0.02, 0.02, STANDARD), 42)),
     ("δ Turing Instability",  configuration(MUNAFO,  0.060, 0.062,  TURING, Uniform, 42)),
     ("ε Chaotic Mitosis",     configuration(PEARSON, 0.018, 0.055,  RED, SQUARE, 42)),
     ("ζ Disturbed Lattice",   configuration(PEARSON, 0.022, 0.061,  RED, rectangles(125, 2.5), 3400891764867007593)),
-    ("η Spots and Worms",     configuration(PEARSON, 0.034, 0.063,  RED, spots(64, 0.02, 0.04, STANDARD), 42)),
+    ("η Spots and Worms",     configuration(PEARSON, 0.034, 0.063,  RED, spots(64, 0.02, 0.04, STANDARD), 239)),
     ("θ Connected Labyrinth", configuration(PEARSON, 0.030, 0.057,  RED, spots(16, 0.016, 0.024, STANDARD), 42)),
     ("ι Negative Spots",      configuration(IOTA,    0.046, 0.0594, RED, rectangles(205, MEDIUM), 6042252296929071427)),
     ("κ Coral Maze",          configuration(PEARSON, 0.050, 0.063,  RED, DISK, 42)),
     ("λ Stable Mitosis",      configuration(PEARSON, 0.034, 0.065,  RED, rectangle(Length(12.0/256.0), 8.0/256.0), 42)),
-    ("μ Growing Worms",       configuration(PEARSON, 0.046, 0.065,  RED, rectangle(Length(0.20), 0.04), 42)),
-    ("ν Inert Solitons",      configuration(MUNAFO,  0.040, 0.070,  RED, spots(32, 5.0/256.0, 7.0/256.0, STANDARD), 42)),
+    ("μ Growing Worms",       configuration(PEARSON, 0.046, 0.065,  RED, rectangle(Length(0.20), 0.04), 5038789484410478997)),
+    ("ν Inert Solitons",      configuration(MUNAFO,  0.040, 0.070,  RED, spots(32, 5.0/256.0, 7.0/256.0, STANDARD), 5316679192483136058)),
     ("ξ Spiral Waves",        SPIRALS),
     ("π Localized Structures",configuration(MUNAFO,  0.060, 0.0609, BLUE, OPEN_RING, 42)),
-    ("ρ Negative Bubbles",    configuration(MUNAFO,  0.090, 0.059,  BLUE, rectangles(64, SMALL), 42)),
-    ("σ Positive Bubbles",    configuration(MUNAFO,  0.090, 0.057,  RED, spots(16, 0.045, 0.045, BLUE), 42)),
+    ("ρ Negative Bubbles",    configuration(MUNAFO,  0.090, 0.059,  BLUE, rectangles(64, SMALL), 102275)),
+    ("σ Positive Bubbles",    configuration(MUNAFO,  0.090, 0.057,  RED, spots(16, 0.045, 0.045, BLUE), 507636)),
 ];
