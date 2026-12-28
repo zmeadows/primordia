@@ -65,3 +65,20 @@ Exporting k4 for inspection changed endpoint rounding, consistent with
 altered multiply-add contraction. After consequential shader, compiler,
 driver or backend changes, compare complete uninstrumented endpoints
 against the accepted solver on the same device and recheck weak growth.
+
+## Prescribed times
+
+Derive both caps from the rescaled FP64 model and narrow once to nearest
+FP32. Finish startup at or just beyond 25. Only the mandatory landing may
+need a one-spacing upward correction after earlier fractional steps.
+
+Keep requested targets separate from the sum of actual effective steps.
+Use the exact clock for feedback and queue prefixes so regrouping cannot
+change time. Add indexed offsets to the fixed origin there. Preserve
+compensation across fractional observations, even at the startup switch.
+
+At a homogeneous near-neutral oscillator perturbation around 10⁻⁶, steps
+at observation interval 0.1 through T = 4000 reversed the damping sign
+(−26.23 × 10⁻⁶ in FP64, +69.25 × 10⁻⁶ on GPU, 46.5% envelope error).
+All three schedules studied shared this single-step behavior. Shorter
+intervals do not reliably improve extremely weak signals.
