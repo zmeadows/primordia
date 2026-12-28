@@ -326,3 +326,6 @@ impl Plan {
         Some(batch)
     }
 }
+
+#[cfg(test)]
+mod tests;

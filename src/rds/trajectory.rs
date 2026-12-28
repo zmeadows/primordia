@@ -275,3 +275,96 @@ impl<T> Progress<T> {
         self.completed = age;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rds::PRESETS;
+
+    #[test]
+    fn partial_progress_and_completion_order() {
+        let limits = StepLimits::new(PRESETS[14].1.model().unwrap()).unwrap();
+        let error = Arc::new(OnceLock::new());
+        let mut state = Progress::new(limits, Time::ZERO, error.clone());
+        let target = |t| Target::At(Time::from_f64(t).unwrap());
+        assert!(state.begin(target(1e9)).is_err());
+        let end = state.begin(target(26.1)).unwrap();
+        let mut accepted = Vec::new();
+        let mut issue = |batch: StepBatch| {
+            accepted.push(batch);
+            Ok((batch, accepted.len()))
+        };
+        assert!(state.drive(&mut issue).unwrap().is_none());
+        let prefix = state.submitted();
+        assert!(prefix > Time::ZERO && prefix < end);
+        assert_eq!(state.completed, Time::ZERO);
+        assert!(state.drive(|_| Err("rejected suffix")).is_err());
+        assert_eq!(state.submitted(), prefix);
+        assert_eq!(state.last.requested(), Time::ZERO);
+        assert!(state.begin(Target::Repeat).is_err());
+
+        // Resume, then deliver the second callback before the first.
+        assert!(state.drive(&mut issue).unwrap().is_none());
+        let second = state.submitted();
+        assert_eq!(state.retire(|&i| i == 2).unwrap(), Time::ZERO);
+        assert_eq!(state.retire(|&i| i <= 2).unwrap(), second);
+        let observation = loop {
+            if let Some(o) = state.drive(&mut issue).unwrap() {
+                break o;
+            }
+            state.retire(|_| true).unwrap();
+        };
+        assert_eq!(observation.effective(), end);
+        assert_eq!(observation.requested(), Time::from_f64(26.1).unwrap());
+        assert_eq!(state.submitted(), end);
+        let mut expected = limits.plan(Time::ZERO, Time::ZERO, target(26.1)).unwrap();
+        for actual in accepted {
+            let batch = expected.take_batch(BATCH_STEPS).unwrap();
+            assert_eq!(
+                (actual.full_steps, actual.dt, actual.final_dt),
+                (batch.full_steps, batch.dt, batch.final_dt)
+            );
+        }
+        assert!(expected.is_empty());
+
+        state.begin(Target::Repeat).unwrap();
+        let repeat = state
+            .drive(|_| panic!("repeat submitted work"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(repeat.index(), observation.index() + 1);
+        assert_eq!(repeat.effective(), observation.effective());
+        assert!(!state.is_complete(&repeat).unwrap());
+        assert_eq!(state.retire(|_| true).unwrap(), end);
+        assert!(state.is_complete(&observation).unwrap() && state.is_complete(&repeat).unwrap());
+
+        state.begin(target(1000.0)).unwrap();
+        for _ in 0..QUEUE_DEPTH {
+            assert!(state.drive(|b| Ok((b, 0))).unwrap().is_none());
+        }
+        assert!(state.drive(|_| panic!("queue full")).unwrap().is_none());
+        let fresh = Time::from_f64(1.0).unwrap();
+        state.replace(fresh);
+        assert!(state.is_complete(&repeat).is_err());
+        assert_eq!(state.submitted(), fresh);
+        assert_eq!(state.retire(|_| true).unwrap(), fresh);
+        assert_eq!(state.last.index(), 0);
+        assert!(state.drive(|_| unreachable!()).is_err());
+
+        state.begin(target(1.1)).unwrap();
+        let o = state.drive(|b| Ok((b, 1))).unwrap().unwrap();
+        error.set("device lost".into()).unwrap();
+        assert!(state.retire(|_| true).is_err());
+        assert!(state.is_complete(&o).is_err());
+        assert_eq!(state.completed, fresh);
+
+        let mut bad = Progress::new(limits, fresh, Arc::default());
+        bad.begin(target(1.1)).unwrap();
+        let mismatch = bad.drive(|mut batch| {
+            batch.final_dt = None;
+            Ok((batch, ()))
+        });
+        assert!(mismatch.is_err());
+        assert!(bad.drive(|_| panic!("resumed invalid trajectory")).is_err());
+    }
+}
