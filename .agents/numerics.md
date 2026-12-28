@@ -12,6 +12,16 @@ drift experiment. Shortening steps for output can do the same.
 Summing neighbors before subtracting the center contribution can erase
 differences preserved by subtracting the center from each neighbor first.
 Diffusion amplifies this stencil error by the inverse square of grid spacing.
+Near the blue equilibrium, cancellation between feed and AB² can even
+reverse weak mode growth. Split feed about A = ½ and recover A's reaction
+from the net reaction minus B's.
+
+GPU RK4 carries the endpoint rounding error into the next increment.
+Direct `(t - u) - y` for `t = u + y` has behaved like zero on hardware.
+Recover the rounded movement via signed distance and check sub-ULP drift
+in both directions. Preserve carry across submissions and timestep changes,
+including shortened steps. Replacement clears it. Restoring concentrations
+alone cannot continue a trajectory exactly.
 
 For nontrivial homogeneous equilibria with positive feed,
 `A(1−A) = (f+k)²/f`. Near the fold, rounding `f+k` can change the sign
@@ -20,8 +30,10 @@ losing the entire feed term `f(1−A)` despite tiny relative error in A.
 
 ## Validation
 
-To isolate arithmetic error, replay the same steps and method in FP64
-from the frozen FP32 field and rounded coefficients. Compare that replay
+To isolate arithmetic error, replay the same method in FP64. Promote the
+uploaded FP32 pairs in logical order, both effective diffusion coefficients,
+feed, combined loss and each actual timestep directly. Reconstructing
+strength, ratio or kill can change the inputs. Compare that replay
 with a time-converged reference on the same grid to estimate temporal
 error. Self-convergence can show the expected order for the wrong equations.
 
@@ -38,3 +50,18 @@ Global RMS can hide a missed spot split. Tiny initial perturbations have
 caused as much late divergence as timestep changes in sensitive patterns.
 Track weak mode growth before saturation, front position over
 several passages and spot drift even when counts agree.
+
+## GPU requalification
+
+Run `just test-gpu` on native hardware. Distinct halo arithmetic can round
+differently at tile seams. A one-step test at 0.125 missed errors visible
+at 0.0732135. Check periodic translations bitwise within one compiled solver
+on one device. WGSL permits compiler variation across devices and builds.
+At axis length 27, some spare inputs need two wrap subtractions. They can
+lie outside every valid output's dependency region, so also check the
+coordinate bounds when changing tile geometry.
+
+Exporting k4 for inspection changed endpoint rounding, consistent with
+altered multiply-add contraction. After consequential shader, compiler,
+driver or backend changes, compare complete uninstrumented endpoints
+against the accepted solver on the same device and recheck weak growth.
