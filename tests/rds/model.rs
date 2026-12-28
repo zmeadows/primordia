@@ -1,5 +1,6 @@
 use primordia::rds::{
-    Diffusion, Grid, InitialPattern, Model, PRESETS, PatternGenerator, Rates, RectangleSize,
+    Concentration, Diffusion, Dimension, Grid, InitialPattern, Model, Noise, PRESETS,
+    PatternGenerator, Rates, Region,
 };
 
 #[test]
@@ -44,11 +45,12 @@ fn blue_equilibrium_selects_the_higher_b_branch_through_the_fold() {
 #[test]
 fn rectangle_noise_is_reproducible_and_relative_to_each_species() {
     let rectangle = |relative_noise| InitialPattern::Rectangle {
-        size: RectangleSize::Axes {
-            width: 1.0,
-            height: 1.0,
+        width: Dimension::Full,
+        height: Dimension::Full,
+        fill: Region {
+            concentration: Concentration::Custom([0.5, 0.25]),
+            noise: Noise::Relative(relative_noise),
         },
-        relative_noise,
     };
     let model = Model {
         grid: Grid {
@@ -59,6 +61,10 @@ fn rectangle_noise_is_reproducible_and_relative_to_each_species() {
         diffusion: Diffusion { r: 2.0, s: 1.0 },
     };
     let generator = PatternGenerator {
+        background: Region {
+            concentration: Concentration::Red,
+            noise: Noise::Relative(0.0),
+        },
         pattern: rectangle(0.01),
         seed: 42,
     };
@@ -90,11 +96,11 @@ fn every_preset_initializes_a_complete_valid_field() {
     for (name, config) in PRESETS {
         let field = config
             .generator
-            .generate(config.model)
+            .generate(config.model().unwrap())
             .unwrap_or_else(|error| panic!("{name}: {error}"));
         assert_eq!(
             field.len(),
-            config.model.grid.width * config.model.grid.height,
+            config.grid.width * config.grid.height,
             "{name}"
         );
         for (i, &[a, b]) in field.iter().enumerate() {

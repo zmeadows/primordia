@@ -24,7 +24,10 @@ pub const ASPECT_RATIOS: [(usize, usize); 12] = [
     (20, 9),
     (43, 18),
 ];
-pub const RESOLUTIONS: [usize; 8] = [32, 64, 128, 256, 512, 1024, 2048, 4096];
+
+pub const REFERENCE_SIDE: usize = 768;
+const MIN_CELLS: usize = 65_536;
+const MAX_SIDE: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Grid {
@@ -42,22 +45,34 @@ impl Grid {
             .ok_or("grid cell count overflows usize")
     }
 
-    /// Nearest valid multiple of a reduced ratio, rounding ties up.
-    pub fn for_target((w, h): (usize, usize), longest: usize) -> Result<Self, &'static str> {
-        let axis = w.max(h);
-        let short = w.min(h);
-        if short == 0 {
-            return Err("aspect ratio must have positive dimensions");
+    /// Nearest allowed multiple of a reduced aspect ratio by equivalent
+    /// square side. At the limits preserve the ratio and fit inside the policy.
+    pub fn for_target((w, h): (usize, usize), equivalent: usize) -> Result<Self, &'static str> {
+        if w.min(h) == 0 || w.max(h) > MAX_SIDE {
+            return Err("invalid aspect ratio");
         }
-        let nearest = longest / axis + usize::from(longest % axis >= axis.div_ceil(2));
-        let n = nearest.max(3usize.div_ceil(short));
-        n.checked_mul(axis).ok_or("grid dimension overflow")?;
-        let grid = Self {
+        if !(MIN_CELLS.isqrt()..=MAX_SIDE).contains(&equivalent) {
+            return Err("equivalent square side must be in 256..=4096");
+        }
+        let area = w * h;
+        let min = (MIN_CELLS.div_ceil(area) - 1).isqrt() + 1;
+        let max = MAX_SIDE / w.max(h);
+        if min > max {
+            return Err("no grid fits this aspect ratio");
+        }
+        let nearest = (equivalent as f64 / (area as f64).sqrt()).round() as usize;
+        let n = nearest.clamp(min, max);
+        Ok(Self {
             width: n * w,
             height: n * h,
-        };
-        grid.cells()?;
-        Ok(grid)
+        })
+    }
+
+    pub(super) fn validate_resolution(self) -> Result<(), &'static str> {
+        if self.cells()? < MIN_CELLS || self.width.max(self.height) > MAX_SIDE {
+            return Err("configuration needs at least 65536 cells and at most 4096 per axis");
+        }
+        Ok(())
     }
 
     pub fn transposed(self) -> Self {

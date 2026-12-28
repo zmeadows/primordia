@@ -6,19 +6,45 @@ mod reference;
 
 pub use gpu::{GpuCoefficients, GpuMethod, GpuSim, GpuSolver, Readback, StepBatch, Submission};
 pub use initial_conditions::{
-    Background, InitialPattern, InitialState, PatternGenerator, RectangleSize,
+    Concentration, Dimension, InitialPattern, InitialState, Noise, ObjectFill, PatternGenerator,
+    Region,
 };
-pub use model::{ASPECT_RATIOS, Diffusion, Grid, Model, RESOLUTIONS, Rates};
+pub use model::{ASPECT_RATIOS, Diffusion, Grid, Model, REFERENCE_SIDE, Rates};
 pub use presets::PRESETS;
 pub use reference::{NumericalError, ReferenceSim};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Configuration {
-    pub model: Model,
+    pub grid: Grid,
+    pub rates: Rates,
+    /// At REFERENCE_SIDE² when scaling is enabled, literal strength otherwise.
+    pub diffusion: Diffusion,
+    pub auto_scale: bool,
     pub generator: PatternGenerator,
 }
 
 impl Configuration {
+    /// Derive effective solver inputs without modifying the editable settings.
+    pub fn model(self) -> Result<Model, &'static str> {
+        self.grid.validate_resolution()?;
+        self.rates.loss()?;
+        let diffusion = if self.auto_scale {
+            let reference = Grid {
+                width: REFERENCE_SIDE,
+                height: REFERENCE_SIDE,
+            };
+            self.diffusion.rescaled(reference, self.grid)?
+        } else {
+            self.diffusion.coefficients()?;
+            self.diffusion
+        };
+        Ok(Model {
+            grid: self.grid,
+            rates: self.rates,
+            diffusion,
+        })
+    }
+
     pub fn initial_state(self) -> InitialState<'static> {
         InitialState::Generated(self.generator)
     }
