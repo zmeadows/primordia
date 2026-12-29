@@ -77,6 +77,50 @@ fn credit_controls_and_skipped_pause() {
 }
 
 #[test]
+fn aligned_presentation_grid() {
+    for (refresh, cap) in [(120, 60), (165, 90), (60, 30), (165, 60), (144, 60)] {
+        let play = Playback {
+            cap_hz: Some(f64::from(cap)),
+            ..Playback::default()
+        };
+        let hz = f64::from(refresh);
+        let mut s = Scheduler::default();
+        assert_eq!(s.begin(0.0, hz, play, || Ok(1.0)).unwrap(), None);
+        assert_eq!(s.deadline, 1.0 / f64::from(cap));
+
+        let mut active = 0;
+        for frame in 1..=600 * refresh {
+            let now = f64::from(frame) / hz;
+            if s.begin(now, hz, play, || Ok(1.0)).unwrap().is_some() {
+                active += 1;
+            }
+            assert!(
+                s.deadline > now,
+                "{refresh} Hz, cap {cap} Hz, frame {frame}, deadline {} <= {now}",
+                s.deadline
+            );
+        }
+        assert_eq!(active, 600 * cap, "{refresh} Hz, cap {cap} Hz");
+    }
+}
+
+#[test]
+fn presentation_grid_skips_missed_slots() {
+    let play = Playback {
+        cap_hz: Some(4.0),
+        ..Playback::default()
+    };
+    let mut s = Scheduler::default();
+    let mut service = |now| s.begin(now, 16.0, play, || Ok(1.0)).unwrap().is_some();
+    assert!(!service(0.0));
+    // Jump an hour plus one frame. The next slot stays on the quarter second.
+    assert!(service(3600.0625));
+    assert!(!service(3600.125));
+    assert!(!service(3600.1875));
+    assert!(service(3600.25));
+}
+
+#[test]
 fn presentation_grid_and_invalid_inputs() {
     // Sample between grid boundaries so this counts eligibility independently
     // of binary rounding of services exactly on a deadline.

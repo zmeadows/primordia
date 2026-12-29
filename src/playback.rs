@@ -76,9 +76,11 @@ impl Scheduler {
         if cap.is_some_and(|hz| hz < refresh_hz) && now < self.deadline {
             return Ok(None);
         }
-        // Skip missed slots. At a floating-point grid boundary the computed
-        // deadline can equal now, making the following frame eligible too.
-        self.deadline = ((now / period).floor() + 1.0) * period;
+        // Skip missed slots on the absolute grid. Division can round below
+        // an integer even when multiplying that index by the period gives now.
+        let n = (now / period).floor() + 1.0;
+        let next = n * period;
+        self.deadline = if next > now { next } else { (n + 1.0) * period };
         let Some((last, prior)) = self.previous.replace((now, play)) else {
             return Ok(None);
         };
