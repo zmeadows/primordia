@@ -15,7 +15,7 @@ pub use model::{ASPECT_RATIOS, Diffusion, Grid, Model, REFERENCE_SIDE, Rates};
 pub use presets::PRESETS;
 pub use reference::{NumericalError, ReferenceSim};
 pub use schedule::{FrameTimes, Target, Time};
-pub use trajectory::{Observation, Trajectory};
+pub use trajectory::{Observation, PlaybackStatus, Player, Trajectory};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Configuration {

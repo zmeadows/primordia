@@ -53,7 +53,7 @@ impl GpuCoefficients {
 /// A caller-selected sequence of complete integration steps. Both timesteps
 /// must be positive normal FP32 values after rounding, with the final step
 /// strictly shorter.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StepBatch {
     pub full_steps: u32,
     pub dt: f64,
@@ -367,6 +367,17 @@ pub struct GpuSim {
 }
 
 impl GpuSim {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn poll(&self, errors: &std::sync::OnceLock<String>) {
+        if let Err(error) = self.device.poll(PollType::Poll) {
+            errors.get_or_init(|| format!("GPU poll failed: {error}"));
+        }
+    }
+
+    pub(super) fn endpoint(&self) -> &Buffer {
+        &self.endpoints[self.current]
+    }
+
     pub fn model(&self) -> Model {
         self.model
     }

@@ -215,3 +215,41 @@ fn regrouping_counts_and_resolution() {
             .is_err()
     );
 }
+
+#[test]
+fn ordinary_batches_land_once_and_regroup_exactly() {
+    let h = limits(1.0, 0.25);
+    let start = time(0.00371);
+    let (_, landing) = h.finish_startup(start).unwrap();
+    let expected = landing
+        .checked_add(Time::duration(511, h.normal, None).unwrap())
+        .unwrap();
+    for size in [1, 17, 64] {
+        let mut age = start;
+        while age < STARTUP_END {
+            let batch = h.ordinary(age, size).unwrap();
+            assert_eq!(batch.dt, f64::from(h.startup));
+            age = age.advance(batch).unwrap();
+            if batch.final_dt.is_some() {
+                assert_eq!(age, landing);
+            }
+        }
+        assert_eq!(age, landing);
+        let mut left = 511;
+        while left > 0 {
+            let n = size.min(left);
+            let batch = h.ordinary(age, n).unwrap();
+            assert_eq!(
+                batch,
+                StepBatch {
+                    full_steps: n,
+                    dt: f64::from(h.normal),
+                    final_dt: None
+                }
+            );
+            age = age.advance(batch).unwrap();
+            left -= n;
+        }
+        assert_eq!(age, expected);
+    }
+}

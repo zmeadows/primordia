@@ -256,3 +256,63 @@ fn queued_trajectories() {
         assert!(early.try_read().is_err());
     });
 }
+
+#[test]
+fn interactive_completion_and_handoff() {
+    with_solver(|solver| {
+        let field = vec![[0.75, 0.0]; FEED.grid.cells().unwrap()];
+        let sim = simulation(solver, FEED, &field);
+        let start = Time::from_f64(25.0).unwrap();
+        let owner = Trajectory::new(sim, start, Default::default()).unwrap();
+        let stale = owner.observation().clone();
+        let mut player = Player::start(&mut Some(owner)).unwrap();
+        player.playback.requested = 0.75;
+        assert!(player.service(f64::NAN, 1.0).is_err());
+        assert_eq!(player.service(0.0, 1.0).unwrap().achieved, None);
+        assert_eq!(player.service(1.0, 1.0).unwrap().submitted, start);
+        let status = player.service(2.0, 1.0).unwrap();
+        let end = Time::from_f64(26.5).unwrap();
+        assert_eq!((status.completed, status.submitted), (start, end));
+        player.select_draw().unwrap();
+        assert!(player.service(2.0, 1.0).is_err());
+        assert!(
+            player
+                .replace(InitialState::Explicit(&field), start)
+                .is_err()
+        );
+        let mut slot = Some(player);
+        assert!(Player::take_drained(&mut slot).is_none());
+        let mut player = slot.unwrap();
+        player.finish_draw();
+        player.playback.paused = true;
+        let wall = Instant::now();
+        loop {
+            let status = player.service(2.0, 1.0).unwrap();
+            assert_eq!(status.achieved, None);
+            if !status.repaint {
+                break;
+            }
+            assert!(wall.elapsed() < TIMEOUT);
+            std::thread::yield_now();
+        }
+        assert!(player.service(1.0, 1.0).is_err());
+        let status = player.service(2.5, 1.0).unwrap();
+        assert_eq!((status.completed, status.achieved), (end, Some(3.0)));
+        let mut owner = Player::take_drained(&mut Some(player)).unwrap();
+        assert!(owner.is_complete(&stale).is_err());
+        assert_eq!(owner.observation().requested(), end);
+        owner.begin(Target::Repeat).unwrap();
+        let mut slot = Some(owner);
+        assert!(Player::start(&mut slot).is_none());
+        slot.as_mut().unwrap().abandon();
+        let mut player = Player::start(&mut slot).unwrap();
+        player
+            .replace(InitialState::Explicit(&field), Time::ZERO)
+            .unwrap();
+        let status = player.service(0.0, 60.0).unwrap();
+        assert_eq!(
+            (status.achieved, status.submitted, status.completed),
+            (None, Time::ZERO, Time::ZERO)
+        );
+    });
+}

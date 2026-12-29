@@ -1,4 +1,4 @@
-//! Prescribed simulation times. All differences, divisions and accumulated
+//! Exact simulation times. All differences, divisions and accumulated
 //! durations use the same lattice, even across a change in submission size.
 
 use super::{Model, StepBatch};
@@ -171,6 +171,24 @@ pub(super) struct StepLimits {
 }
 
 impl StepLimits {
+    // Stop at the switch even when the caller has room for more.
+    pub(super) fn ordinary(self, age: Time, limit: u32) -> Result<StepBatch, &'static str> {
+        let startup = age < STARTUP_END;
+        let mut batch = StepBatch {
+            full_steps: limit,
+            dt: f64::from(if startup { self.startup } else { self.normal }),
+            final_dt: None,
+        };
+        let end = age.advance(batch)?;
+        if startup && end >= STARTUP_END {
+            let (segment, _) = self.finish_startup(age)?;
+            // The proposed prefix reaches 25, so the landing fits in limit.
+            batch.full_steps = segment.full.try_into().unwrap();
+            batch.final_dt = segment.tail.map(f64::from);
+        }
+        Ok(batch)
+    }
+
     /// Use the rescaled FP64 model, then narrow each analytical cap once.
     pub fn new(model: Model) -> Result<Self, &'static str> {
         let [a, b] = model.diffusion.coefficients()?;
