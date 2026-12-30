@@ -2,10 +2,12 @@ mod field;
 mod gpu;
 mod initial_conditions;
 mod model;
+pub mod palettes;
 mod presets;
 mod reference;
 mod render;
 mod schedule;
+mod style;
 mod trajectory;
 
 pub use field::{Equilibrium, Field, FieldRange, Observable, Species, Transform};
@@ -17,8 +19,11 @@ pub use initial_conditions::{
 pub use model::{ASPECT_RATIOS, Diffusion, Grid, Model, REFERENCE_SIDE, Rates};
 pub use presets::PRESETS;
 pub use reference::{NumericalError, ReferenceSim};
-pub use render::Camera;
+pub use render::{Camera, Sampling};
 pub use schedule::{FrameTimes, Target, Time};
+pub use style::{
+    Background, Contours, Fill, Interpretation, Levels, Style, Visualization, visualizations,
+};
 pub use trajectory::{Observation, PlaybackStatus, Player, Trajectory};
 
 #[derive(Clone, Copy, Debug)]

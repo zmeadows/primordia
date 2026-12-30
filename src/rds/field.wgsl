@@ -1,4 +1,4 @@
-// Matches Coordinates::uniform. Axis indices include the sampling margins.
+// Matches Coordinates::uniforms. Axis indices include the sampling margins.
 struct FieldParams {
     grid: vec4u,       // width, height, pitch in pairs, first Y entry
     sampling: vec4u,   // samples per pixel (xy), margins (zw)
