@@ -20,7 +20,7 @@ impl Camera {
 
     /// One table per axis, including a margin in subpixel samples on both ends.
     /// Reuse while the grid, composition, output and sample pattern are unchanged.
-    #[expect(dead_code, reason = "awaiting the fused renderer")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "awaiting the fused renderer"))]
     fn coordinates(
         self,
         grid: Grid,
@@ -146,7 +146,10 @@ struct Coordinates {
     /// Half-open composition bounds in margin-inclusive axis indices.
     frame: [u32; 4],
     /// X then Y, each an array of { origin: i32, fraction: f32 }, stride 8.
-    #[expect(dead_code, reason = "uploaded by the future renderer")]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "uploaded by the future renderer")
+    )]
     bytes: Vec<u8>,
 }
 
@@ -170,7 +173,7 @@ fn narrow_offset(value: f64) -> Result<f32, &'static str> {
 type Uniform = [[[u8; 4]; 4]; 7];
 
 impl Coordinates {
-    #[expect(dead_code, reason = "awaiting the fused renderer")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "awaiting the fused renderer"))]
     fn uniform(&self, endpoint: &Endpoint<'_>, field: Field) -> Result<Uniform, &'static str> {
         use Observable::*;
 
@@ -252,3 +255,7 @@ impl Coordinates {
         .map(|row| row.map(u32::to_le_bytes)))
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "../../tests/gpu/field.rs"]
+mod tests;

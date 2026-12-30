@@ -16,8 +16,14 @@ Form the window width in FP64 before narrowing.
 
 In the raw cubic B-spline Hessian, ordinary first differences lost weak
 structure on the Step 7B.3 Vulkan crop. Restoring the sign to max minus
-min cut peak shape error from 1.69e-4 to 1.57e-7. Recheck the final
-shader since compiler arithmetic can depend on the surrounding code.
+min cut peak shape error from 1.69e-4 to 1.57e-7. The same fault stopped
+reproducing in 7C.2, but summing the neighbors before subtracting twice
+the center still broke the original pixel. Recheck the final shader since
+compiler arithmetic can depend on the surrounding code.
+
+Even direct FP64 basis sums fabricated tiny Hessians on affine patches
+and at inflections of straight steps. Resolve ambiguous reference zeros
+analytically or with exact arithmetic on the stored taps and fractions.
 
 Keep signed values independent of confidence, which can round to zero
 even for valid samples. Weighting the signal by confidence can move

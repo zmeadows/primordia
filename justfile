@@ -26,6 +26,7 @@ test:
     cargo test --locked
 
 test-gpu:
+    cargo test --locked --lib rds::render::tests -- --ignored --nocapture --test-threads=1
     cargo test --locked --test gpu -- --nocapture --test-threads=1
 
 fmt:
