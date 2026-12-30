@@ -1,4 +1,4 @@
-use super::{Grid, InitialState, Model};
+use super::{Grid, InitialState, Model, Rates};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use wgpu::*;
@@ -366,6 +366,18 @@ pub struct GpuSim {
     current: usize,
 }
 
+/// Read-only access to the latest submitted concentrations. Submit all reads
+/// on the simulation's queue before releasing the selection.
+pub struct Endpoint<'a> {
+    pub(super) cells: &'a Buffer,
+    pub(super) grid: Grid,
+    /// Row stride in FP32 [A, B] pairs, including padding.
+    pub(super) pitch: u32,
+    pub(super) coefficients: GpuCoefficients,
+    /// Canonical rates for equilibrium references.
+    pub(super) rates: Rates,
+}
+
 impl GpuSim {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn poll(&self, errors: &std::sync::OnceLock<String>) {
@@ -374,8 +386,14 @@ impl GpuSim {
         }
     }
 
-    pub(super) fn endpoint(&self) -> &Buffer {
-        &self.endpoints[self.current]
+    pub(super) fn endpoint(&self) -> Endpoint<'_> {
+        Endpoint {
+            cells: &self.endpoints[self.current],
+            grid: self.model.grid,
+            pitch: self.pitch as u32,
+            coefficients: self.coefficients,
+            rates: self.model.rates,
+        }
     }
 
     pub fn model(&self) -> Model {
@@ -472,7 +490,7 @@ impl GpuSim {
     /// As with [Self::submit], the caller must check for device errors
     /// independently of the callback result.
     pub fn readback(&self) -> Readback {
-        let endpoint = &self.endpoints[self.current];
+        let endpoint = self.endpoint().cells;
         let size = endpoint.size();
         let device = &self.device;
         let buffer = device.create_buffer(&BufferDescriptor {

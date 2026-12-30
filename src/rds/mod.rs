@@ -1,12 +1,15 @@
+mod field;
 mod gpu;
 mod initial_conditions;
 mod model;
 mod presets;
 mod reference;
+mod render;
 mod schedule;
 mod trajectory;
 
-pub use gpu::{GpuCoefficients, GpuSim, GpuSolver, Readback, StepBatch, Submission};
+pub use field::{Equilibrium, Field, FieldRange, Observable, Species, Transform};
+pub use gpu::{Endpoint, GpuCoefficients, GpuSim, GpuSolver, Readback, StepBatch, Submission};
 pub use initial_conditions::{
     Concentration, Dimension, InitialPattern, InitialState, Noise, ObjectFill, PatternGenerator,
     Region,
@@ -14,6 +17,7 @@ pub use initial_conditions::{
 pub use model::{ASPECT_RATIOS, Diffusion, Grid, Model, REFERENCE_SIDE, Rates};
 pub use presets::PRESETS;
 pub use reference::{NumericalError, ReferenceSim};
+pub use render::Camera;
 pub use schedule::{FrameTimes, Target, Time};
 pub use trajectory::{Observation, PlaybackStatus, Player, Trajectory};
 

@@ -258,6 +258,41 @@ fn queued_trajectories() {
 }
 
 #[test]
+fn observation_access_after_partial_advance() {
+    with_solver(|solver| {
+        let field = vec![[0.75, 0.0]; FEED.grid.cells().unwrap()];
+        let sim = simulation(solver, FEED, &field);
+        let time = |t| Time::from_f64(t).unwrap();
+        let mut owner = Trajectory::new(sim, time(24.75), Default::default()).unwrap();
+        owner.begin(Target::At(time(24.875))).unwrap();
+        let old = owner.drive().unwrap().unwrap();
+        assert_eq!(owner.observed().unwrap().0.index(), old.index());
+        owner.snapshot().unwrap().1.wait(TIMEOUT).unwrap();
+        owner.poll().unwrap();
+
+        // The startup landing at 25 splits this advance across submissions.
+        let target = Target::At(time(26.5));
+        owner.begin(target).unwrap();
+        assert!(owner.drive().unwrap().is_none());
+        assert!(owner.submitted() > old.effective());
+        assert!(owner.is_complete(&old).unwrap());
+        assert!(owner.observed().is_err());
+        assert!(owner.snapshot().is_err());
+        owner.abandon();
+        assert!(owner.observed().is_err() && owner.snapshot().is_err());
+
+        owner.begin(target).unwrap();
+        let new = owner.drive().unwrap().unwrap();
+        let (tag, mut copy) = owner.snapshot().unwrap();
+        assert_eq!(tag.index(), new.index());
+        copy.wait(TIMEOUT).unwrap();
+        owner.poll().unwrap();
+        assert!(owner.is_complete(&new).unwrap());
+        assert_eq!(owner.observed().unwrap().0.index(), new.index());
+    });
+}
+
+#[test]
 fn interactive_completion_and_handoff() {
     with_solver(|solver| {
         let field = vec![[0.75, 0.0]; FEED.grid.cells().unwrap()];

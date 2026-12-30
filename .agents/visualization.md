@@ -10,7 +10,14 @@ logarithms. Interpolating magnitudes fills in zeros between opposite signs.
 
 For small deviations from equilibrium, interpolate signed differences.
 Interpolating concentrations in FP32 first can round away the deviation
-before subtraction.
+before subtraction. For both equilibrium and window offsets, subtract
+the high part at each tap and the residual once after interpolation.
+Form the window width in FP64 before narrowing.
+
+In the raw cubic B-spline Hessian, ordinary first differences lost weak
+structure on the Step 7B.3 Vulkan crop. Restoring the sign to max minus
+min cut peak shape error from 1.69e-4 to 1.57e-7. Recheck the final
+shader since compiler arithmetic can depend on the surrounding code.
 
 Keep signed values independent of confidence, which can round to zero
 even for valid samples. Weighting the signal by confidence can move

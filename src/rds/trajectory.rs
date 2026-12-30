@@ -1,5 +1,5 @@
 use super::schedule::{Plan, StepLimits};
-use super::{GpuSim, InitialState, Readback, StepBatch, Submission, Target, Time};
+use super::{Endpoint, GpuSim, InitialState, Readback, StepBatch, Submission, Target, Time};
 use crate::playback::{BATCH_STEPS, HARD, Playback, QUEUE_DEPTH, Scheduler};
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -113,16 +113,24 @@ impl Trajectory {
         self.state.is_complete(observation)
     }
 
-    /// Immediately enqueue an optional concentration copy, tagged with its
-    /// source. This does not capture the compensation needed for continuation.
-    pub fn snapshot(&self) -> Result<(Observation, Readback), &'static str> {
+    /// Borrow the last fully submitted observation while its endpoint is current.
+    /// Queue ordering permits reads before completion. Even a completed
+    /// observation loses access once a subsequent advance submits a prefix.
+    pub fn observed(&self) -> Result<(&Observation, Endpoint<'_>), &'static str> {
         self.state.check()?;
         if self.submitted() != self.state.last.effective {
             return Err("partial progress has overwritten the observation");
         }
+        Ok((&self.state.last, self.sim.endpoint()))
+    }
+
+    /// Immediately enqueue an optional concentration copy, tagged with its
+    /// source. This does not capture the compensation needed for continuation.
+    pub fn snapshot(&self) -> Result<(Observation, Readback), &'static str> {
+        let (tag, _) = self.observed()?;
         let copy = self.sim.readback();
         self.state.check()?;
-        Ok((self.state.last.clone(), copy))
+        Ok((tag.clone(), copy))
     }
 
     /// Queue a fresh state, clearing compensation. Old tokens still count
@@ -334,10 +342,9 @@ impl Player {
     }
 
     /// Reserve the latest submitted field for read-only use on the same queue.
-    /// Rows of FP32 [A, B] pairs have a pitch of width rounded up to four cells.
     /// Extra UI passes may reuse this selection. Never reuse a retained binding
     /// for a later draw without selecting again.
-    pub fn select_draw(&mut self) -> Result<&wgpu::Buffer, &'static str> {
+    pub fn select_draw(&mut self) -> Result<Endpoint<'_>, &'static str> {
         self.owner.state.check()?;
         self.drawing = true;
         Ok(self.owner.sim.endpoint())
