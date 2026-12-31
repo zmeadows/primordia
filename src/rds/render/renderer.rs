@@ -1,4 +1,4 @@
-use super::{Camera, Coordinates, Sampling, StyleUniform, Uniform, stroke};
+use super::{Camera, Coordinates, Sampling, StyleUniform, Uniform};
 use crate::rds::{
     Endpoint, GpuSolver, Observation, Player, Trajectory, Visualization,
     gpu::{check_creation, creation_scopes},
@@ -10,10 +10,8 @@ use wgpu::*;
 const SHADER: &str = concat!(
     include_str!("../field.wgsl"),
     include_str!("../style.wgsl"),
-    include_str!("../contours.wgsl"),
     include_str!("output.wgsl"),
 );
-const PATTERN: &[u8; 256 * 8] = include_bytes!("../coverage.f32le");
 const FIELD_BYTES: u64 = size_of::<Uniform>() as u64;
 const STYLE_BYTES: u64 = size_of::<StyleUniform>() as u64;
 
@@ -45,9 +43,6 @@ struct Writer {
 /// Discard affected results on any device error, including errors reported
 /// after submission. A submission index does not imply completion or success.
 pub struct Renderer {
-    /// Optional rows per submission, a positive multiple of eight. All strips
-    /// are enqueued immediately. This does not bound outstanding work.
-    pub strip_rows: Option<u32>,
     device: Device,
     queue: Arc<Queue>,
     error: Arc<OnceLock<String>>,
@@ -58,7 +53,6 @@ pub struct Renderer {
     field: Buffer,
     style: Buffer,
     stops: Buffer,
-    pattern: Buffer,
     axes: Buffer,
     coordinates: Option<Coordinates>,
     // Only the last two source allocations, for alternating solver buffers.
@@ -78,10 +72,10 @@ impl Renderer {
         // Core WebGPU guarantees write-only storage for both formats.
         if limits.max_bind_groups < 2
             || limits.max_bind_groups_plus_vertex_buffers < 2
-            || limits.max_bindings_per_bind_group < 6
-            || limits.max_storage_buffers_per_shader_stage < 4
+            || limits.max_bindings_per_bind_group < 5
+            || limits.max_storage_buffers_per_shader_stage < 3
             || limits.max_uniform_buffers_per_shader_stage < 2
-            || limits.max_buffers_and_acceleration_structures_per_shader_stage < 6
+            || limits.max_buffers_and_acceleration_structures_per_shader_stage < 5
             || limits.max_storage_textures_per_shader_stage < 1
             || limits.max_uniform_buffer_binding_size < STYLE_BYTES
             || limits.max_storage_buffer_binding_size < palette_bytes
@@ -90,13 +84,9 @@ impl Renderer {
             return Err("device limits do not support scientific rendering bindings".into());
         }
 
-        // Allocate both axes once, even for resizes. At most four sites per
-        // pixel and two margins at the maximum fitted side and stroke width.
-        // Cap at the binding limit and check the actual request in coordinates.
-        let side = limits.max_texture_dimension_2d;
-        let n = Sampling::Four as u32;
-        let (_, margin) = super::support(super::MAX_THICKNESS, f64::from(side), n)?;
-        let capacity = (u64::from(n) * u64::from(side) + 2 * u64::from(margin)) * 2 * 8;
+        // Allocate both axes once, including for resizes. Each site takes
+        // eight bytes. Check the actual request in Camera::coordinates.
+        let capacity = 2 * u64::from(limits.max_texture_dimension_2d) * Sampling::Four as u64 * 8;
         let capacity = capacity
             .min(limits.max_buffer_size)
             .min(limits.max_storage_buffer_binding_size)
@@ -122,7 +112,6 @@ impl Renderer {
                 entry(2, BufferBindingType::Uniform, FIELD_BYTES),
                 entry(3, BufferBindingType::Uniform, STYLE_BYTES),
                 entry(4, storage, palette_bytes),
-                entry(5, storage, PATTERN.len() as u64),
             ],
         });
         let module = device.create_shader_module(ShaderModuleDescriptor {
@@ -171,7 +160,6 @@ impl Renderer {
         let field = buffer("Field", FIELD_BYTES, BufferUsages::UNIFORM);
         let style = buffer("Style", STYLE_BYTES, BufferUsages::UNIFORM);
         let stops = buffer("Linear palettes", palette_bytes, BufferUsages::STORAGE);
-        let pattern = buffer("Coverage", PATTERN.len() as u64, BufferUsages::STORAGE);
         let axes = buffer("Sample positions", capacity, BufferUsages::STORAGE);
         check_creation(scopes).await.inspect_err(|e| {
             error.get_or_init(|| e.clone());
@@ -179,12 +167,9 @@ impl Renderer {
         if let Some(message) = error.get() {
             return Err(message.clone());
         }
-        // These writes precede the first dispatch, even if another device
-        // user submits first. Neither buffer changes thereafter.
+        // The first submission on this queue orders the immutable palette upload.
         queue.write_buffer(&stops, 0, &catalog);
-        queue.write_buffer(&pattern, 0, PATTERN);
         Ok(Self {
-            strip_rows: None,
             device: device.clone(),
             queue: queue.clone(),
             error,
@@ -195,7 +180,6 @@ impl Renderer {
             field,
             style,
             stops,
-            pattern,
             axes,
             coordinates: None,
             bindings: [None, None],
@@ -302,7 +286,6 @@ impl Renderer {
 
     /// Submit a fresh selection without waiting. For a manual player selection
     /// the caller must still call Player::finish_draw, including on rejection.
-    /// Returns the last submission. Device failure can leave a partial image.
     pub fn submit(
         &mut self,
         endpoint: Endpoint<'_>,
@@ -317,30 +300,17 @@ impl Renderer {
         }
         let texture = output.view.texture();
         let pixels = [texture.width(), texture.height()];
-        let rows = match self.strip_rows {
-            None => pixels[1],
-            Some(n) if n != 0 && n.is_multiple_of(8) => n,
-            Some(_) => return Err("strip rows must be a positive multiple of eight"),
-        };
         let cached = self.coordinates.as_ref().filter(|c| {
             c.grid == endpoint.grid
                 && c.camera == camera
                 && c.pixels == pixels
                 && c.n == sampling as u32
-                && stroke(&view.style, c.short_side, c.n).is_ok_and(|(_, m)| m == c.margin)
         });
-        let (mut field, style) = if let Some(table) = cached {
+        let (field, style) = if let Some(table) = cached {
             table.uniforms(&endpoint, view)?
         } else {
             let bytes = self.coordinates.take().map(|c| c.bytes).unwrap_or_default();
-            let table = camera.coordinates(
-                endpoint.grid,
-                pixels,
-                sampling,
-                &view.style,
-                &self.limits,
-                bytes,
-            )?;
+            let table = camera.coordinates(endpoint.grid, pixels, sampling, &self.limits, bytes)?;
             let uniforms = table.uniforms(&endpoint, view)?;
             self.queue.write_buffer(&self.axes, 0, &table.bytes);
             self.coordinates = Some(table);
@@ -371,7 +341,6 @@ impl Renderer {
                     entry(2, &self.field),
                     entry(3, &self.style),
                     entry(4, &self.stops),
-                    entry(5, &self.pattern),
                 ],
             });
             self.bindings.swap(0, 1);
@@ -385,28 +354,18 @@ impl Renderer {
         };
         self.queue
             .write_buffer(&self.style, 0, style.as_flattened().as_flattened());
-        // Write the field record once per submission. The offset is in global pixels,
-        // so every strip reads the full tables across both boundaries.
-        let mut y = 0;
-        loop {
-            let height = rows.min(pixels[1] - y);
-            field[1][1] = y.to_le_bytes();
-            self.queue
-                .write_buffer(&self.field, 0, field.as_flattened().as_flattened());
-            let mut encoder = self.device.create_command_encoder(&Default::default());
-            {
-                let mut pass = encoder.begin_compute_pass(&Default::default());
-                pass.set_pipeline(&writer.pipeline);
-                pass.set_bind_group(0, inputs, &[]);
-                pass.set_bind_group(1, &output.binding, &[]);
-                pass.dispatch_workgroups(pixels[0].div_ceil(8), height.div_ceil(8), 1);
-            }
-            let index = self.queue.submit([encoder.finish()]);
-            self.check()?;
-            y += height;
-            if y == pixels[1] {
-                return Ok(index);
-            }
+        self.queue
+            .write_buffer(&self.field, 0, field.as_flattened().as_flattened());
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&writer.pipeline);
+            pass.set_bind_group(0, inputs, &[]);
+            pass.set_bind_group(1, &output.binding, &[]);
+            pass.dispatch_workgroups(pixels[0].div_ceil(8), pixels[1].div_ceil(8), 1);
         }
+        let index = self.queue.submit([encoder.finish()]);
+        self.check()?;
+        Ok(index)
     }
 }

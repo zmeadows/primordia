@@ -1,7 +1,6 @@
-// Matches Coordinates::uniforms. Axis indices include the sampling margins.
+// Matches Coordinates::uniforms.
 struct FieldParams {
     grid: vec4u,       // width, height, pitch in pairs, first Y entry
-    sampling: vec4u,   // sites per axis, first output row, margins (zw)
     frame: vec4u,      // first xy, exclusive end xy
     mode: vec4u,       // observable, species, transform, signed
     coeff: vec4f,      // diffusion A/B, feed, combined loss
@@ -195,7 +194,6 @@ fn geometry(d: Derivatives) -> Sample {
     return Sample(curvature, curvature, confidence(g), VALID);
 }
 
-// A neighbor outside the composition is still available inside the domain.
 fn sample_field(index: vec2u) -> Sample {
     let x = axes[index.x];
     let y = axes[field.grid.w + index.y];

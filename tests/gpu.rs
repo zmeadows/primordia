@@ -435,38 +435,3 @@ fn independent_resolved_endpoints() {
         assert!(read(&still) == retained);
     });
 }
-
-#[test]
-fn global_strip_coordinates() {
-    use wgpu::TextureFormat::*;
-    with_device(|device, queue| {
-        let solver = block_on(GpuSolver::new(device, queue)).unwrap();
-        let mut renderer = block_on(Renderer::new(&solver, Default::default())).unwrap();
-        let data: Vec<_> = (0..FEED.grid.cells().unwrap())
-            .map(|i| [0.5, ((i % 256 + i / 256) % 32) as f64 / 64.])
-            .collect();
-        let sim = simulation(&solver, FEED, &data);
-        let trajectory = Trajectory::new(sim, Time::ZERO, Default::default()).unwrap();
-        let mut view = Visualization::default();
-        view.style.contours = Some(Contours {
-            thickness: 8.,
-            ..Contours::default()
-        });
-        let camera = Camera {
-            center: [25., 15.],
-            extent: [65., 49.],
-        };
-        let size = [65, 49];
-        for format in [Rgba8Unorm, Rgba32Float] {
-            let mut draw = |rows| {
-                renderer.strip_rows = rows;
-                let mut image = block_on(renderer.output(size, format)).unwrap();
-                renderer
-                    .observed(&trajectory, camera, Sampling::Two, &view, &mut image)
-                    .unwrap();
-                device::pixels(device, queue, image.view().texture(), [0; 2], size)
-            };
-            assert!(draw(None) == draw(Some(16)));
-        }
-    });
-}

@@ -6,17 +6,15 @@ use super::{Equilibrium, Field, Observable::*, Species::*, palettes::*};
 pub enum Interpretation {
     Magnitude,
     Signed,
-    /// Show the active curvature or shape weight. Automatic lines still
-    /// trace signed observable levels. No second attenuation is applied.
+    /// Show the active curvature or shape weight without attenuating it again.
     Confidence,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fill {
     Continuous,
-    /// 2–65 includes a band for every interval between up to 64 lines.
+    /// 2–65 bands. An interior boundary belongs to the higher band.
     Bands(u32),
-    Uniform,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,42 +25,12 @@ pub enum Background {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Levels {
-    /// 1–64 interior thresholds, before expanding signed magnitudes.
-    Automatic(u32),
-    /// 1–64 distinct levels in the observable's original units.
-    Explicit(Vec<f64>),
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Contours {
-    pub levels: Levels,
-    /// Diameter in pixels when the short fitted side is 1080 pixels.
-    pub thickness: f64,
-    pub opacity: f64,
-    /// sRGB, each channel in [0,1].
-    pub color: [f64; 3],
-}
-
-impl Default for Contours {
-    fn default() -> Self {
-        Self {
-            levels: Levels::Automatic(8),
-            thickness: 1.0,
-            opacity: 1.0,
-            color: [0.12, 0.14, 0.16],
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct Style {
     pub interpretation: Interpretation,
     pub palette: Palette,
     pub reversed: bool,
     pub fill: Fill,
     pub background: Background,
-    pub contours: Option<Contours>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -81,7 +49,6 @@ impl Default for Visualization {
                 reversed: false,
                 fill: Fill::Continuous,
                 background: Background::Neutral,
-                contours: None,
             },
         }
     }
@@ -98,10 +65,8 @@ pub fn visualizations() -> [(&'static str, Visualization); 10] {
             ..Visualization::default().style
         },
     };
-    let mut ink = Visualization::default();
-    ink.style.fill = Fill::Uniform;
-    ink.style.background = Background::Custom([0.95, 0.93, 0.87]);
-    ink.style.contours = Some(Contours::default());
+    let mut bands = Visualization::default();
+    bands.style.fill = Fill::Bands(10);
 
     #[rustfmt::skip]
     let views = [
@@ -114,7 +79,7 @@ pub fn visualizations() -> [(&'static str, Visualization); 10] {
         ("Level-set curvature", preset(Curvature(B), ROMA, Signed)),
         ("Hessian shape index", preset(Shape(B), BALANCE, Signed)),
         ("Gradient magnitude", preset(Gradient(B), HALINE, Magnitude)),
-        ("Concentration contours", ink),
+        ("Concentration bands", bands),
     ];
     views
 }

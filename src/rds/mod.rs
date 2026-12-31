@@ -21,9 +21,7 @@ pub use presets::PRESETS;
 pub use reference::{NumericalError, ReferenceSim};
 pub use render::{Camera, Output, Renderer, Sampling};
 pub use schedule::{FrameTimes, Target, Time};
-pub use style::{
-    Background, Contours, Fill, Interpretation, Levels, Style, Visualization, visualizations,
-};
+pub use style::{Background, Fill, Interpretation, Style, Visualization, visualizations};
 pub use trajectory::{Observation, PlaybackStatus, Player, Trajectory};
 
 #[derive(Clone, Copy, Debug)]

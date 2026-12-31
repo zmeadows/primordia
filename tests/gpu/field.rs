@@ -1,6 +1,6 @@
 // Run in the library test target to use the private endpoint and host encoder.
 use super::*;
-use crate::rds::{Contours, Equilibrium, GpuSolver, InitialState, PRESETS};
+use crate::rds::{Equilibrium, GpuSolver, InitialState, PRESETS};
 use std::sync::mpsc;
 use wgpu::util::{BufferInitDescriptor, DeviceExt, DownloadBuffer};
 
@@ -116,14 +116,7 @@ fn sample(
             center: fraction.map(|t| 1.5 + t),
             extent: [1.; 2],
         }
-        .coordinates(
-            grid,
-            [1; 2],
-            Sampling::One,
-            &view.style,
-            &device.limits(),
-            Vec::new(),
-        )
+        .coordinates(grid, [1; 2], Sampling::One, &device.limits(), Vec::new())
         .unwrap();
         let bytes = probe(device, queue, &endpoint, &table, &view);
         let raw = f64::from(f32::from_le_bytes(bytes[..4].try_into().unwrap()));
@@ -178,54 +171,30 @@ fn blue_deviation() {
 }
 
 #[test]
-fn mathematical_levels() {
+fn mathematical_band_edges() {
     let mut field = Observable::Concentration(Species::B).defaults();
     field.range = FieldRange::Window {
         low: 0.25,
         high: 0.75,
     };
     field.transform = Transform::Square;
-    let cuts = thresholds(field, 0.5, false, &Levels::Automatic(3)).unwrap();
+    let cuts = band_edges(field, 0.5, false, 4).unwrap();
     assert_eq!(cuts[0], [0.5, 0.]);
     assert_eq!(cuts[1][0], (0.25 + 0.5 * 0.5f64.sqrt()) as f32);
-    let fixed = Levels::Explicit(vec![0.125, 0.0, -0.25]);
-    let want = [[-0.25, 0.], [0., 0.], [0.125, 0.]];
-    assert_eq!(thresholds(field, 0.5, false, &fixed).unwrap(), want);
 
     let rate = Observable::Rate(Species::B).defaults();
-    let levels = |spec| thresholds(rate, 0.01, true, &spec);
-    assert_eq!(levels(fixed).unwrap(), want);
-    let signed = levels(Levels::Automatic(3)).unwrap();
+    let signed = band_edges(rate, 0.01, true, 4).unwrap();
     let v = (1e-5 * (0.5 * 1000f64.asinh()).sinh()) as f32;
-    assert_eq!(signed, [[-v, 0.], [0., 0.], [v, 0.]]);
+    assert_eq!(signed[..3], [[-v, 0.], [0., 0.], [v, 0.]]);
     let shape = Observable::Shape(Species::B).defaults();
-    let spec = Levels::Automatic(3);
-    let mag = thresholds(shape, 1., false, &spec).unwrap();
-    assert_eq!(
-        mag,
-        [
-            [-0.75, 0.],
-            [-0.5, 0.],
-            [-0.25, 0.],
-            [0.25, 0.],
-            [0.5, 0.],
-            [0.75, 0.]
-        ]
-    );
+    let mag = band_edges(shape, 1., false, 4).unwrap();
+    assert_eq!(mag[..3], [[0.25, 0.], [0.5, 0.], [0.75, 0.]]);
     let midpoint = 1. + 2f64.powi(-24);
-    let collapsed = Levels::Explicit(vec![midpoint.next_down(), midpoint.next_up()]);
-    assert!(thresholds(field, 0.5, false, &collapsed).is_err());
-    for invalid in [
-        vec![],
-        vec![0., -0.],
-        vec![1., 1. + 1e-9],
-        vec![f64::NAN],
-        vec![1e-45],
-        vec![1e40],
-    ] {
-        assert!(levels(Levels::Explicit(invalid)).is_err());
-    }
-    assert!(levels(Levels::Automatic(65)).is_err());
+    let low = midpoint - 2f64.powi(-50);
+    let high = midpoint + 2f64.powi(-50);
+    field.range = FieldRange::Window { low, high };
+    field.transform = Transform::Linear;
+    assert!(band_edges(field, high - low, false, 4).is_err());
 }
 
 #[test]
@@ -256,7 +225,6 @@ fn scientific_shading() {
                 }
                 32..64 => f64::from(if x < 100 { hi.next_down() } else { hi }),
                 64..96 => f64::from(x - 100) / 8.,
-                96..144 => 0.25 + f64::from((x - 130) * (y - 120)) / 32768.,
                 144..180 => 0.25 + f64::from(i * i * i + 3 * i * i - 3 * j * j) / 32768.,
                 _ => 0.25,
             };
@@ -265,19 +233,18 @@ fn scientific_shading() {
         let sim =
             block_on(solver.create_sim(config.model().unwrap(), InitialState::Explicit(&data)))
                 .unwrap();
-        // A short row at unit scale, preserving the 1080-pixel thickness convention.
         let mut renderer = block_on(Renderer::new(&solver, Default::default())).unwrap();
         let mut image =
-            block_on(renderer.output([1080; 2], wgpu::TextureFormat::Rgba32Float)).unwrap();
+            block_on(renderer.output([32, 1], wgpu::TextureFormat::Rgba32Float)).unwrap();
         let mut row = |view: &Visualization, x: f64, y: f64, n| {
             let camera = Camera {
-                center: [x - 0.5, y - 0.5],
-                extent: [1080.; 2],
+                center: [x + 15.5, y],
+                extent: [32., 1.],
             };
             renderer
                 .submit(sim.endpoint(), camera, n, view, &mut image)
                 .unwrap();
-            let bytes = device::pixels(device, queue, image.view().texture(), [540; 2], [32, 1]);
+            let bytes = device::pixels(device, queue, image.view().texture(), [0; 2], [32, 1]);
             bytes
                 .as_chunks::<16>()
                 .0
@@ -305,16 +272,6 @@ fn scientific_shading() {
         assert_eq!(bands[0], [1.; 3]);
         assert!((bands[1][0] - 2. / 3.).abs() < 1e-6);
         assert_eq!(bands[4], [0.; 3]);
-        // Three automatic lines should hit the same ramp transitions.
-        view.style.contours = Some(Contours {
-            levels: Levels::Automatic(3),
-            color: [0.; 3],
-            ..Contours::default()
-        });
-        let aligned = row(&view, 100.5, 80.5, One);
-        assert_eq!(aligned[0], [1.; 3]);
-        assert_eq!(&aligned[1..4], &[[0.; 3]; 3]);
-        view.style.contours = None;
         view.style.reversed = false;
         view.style.palette = palettes::INFERNO;
         view.style.fill = Fill::Continuous;
@@ -323,74 +280,34 @@ fn scientific_shading() {
             assert!((ramp[i][0] - want).abs() < 2e-6, "{ramp:?}");
         }
 
-        view.style.background = Background::Custom([0.; 3]);
-        view.style.fill = Fill::Uniform;
-        let ink = |levels, thickness| {
-            Some(Contours {
-                levels: Levels::Explicit(levels),
-                thickness,
-                color: [1.; 3],
-                opacity: 1.,
-            })
-        };
-        // At this vertex the old two-cut chord covered just 30/256.
-        view.style.contours = ink(vec![0.25 + 0.0001 / 32768.], 0.5);
-        let saddle = row(&view, 130.5, 120.5, One);
-        assert!((saddle[0][0] - 0.75).abs() <= 4. / 256.);
-        // The blue level sits between adjacent FP32 values. Changing
-        // the window cannot move or erase this explicit crossing.
-        view.style.contours = ink(vec![blue], 0.5);
-        let narrow = FieldRange::Window {
+        // The blue threshold sits between adjacent FP32 values. Two of
+        // four centered horizontal samples lie on each side of the cut.
+        view.style.palette = palettes::GRAYSCALE;
+        view.style.fill = Fill::Bands(2);
+        view.field.range = FieldRange::Window {
             low: blue - 5e-10,
             high: blue + 5e-10,
         };
-        view.field.range = narrow;
-        let line = row(&view, 100., 48., Four);
-        assert!((line[0][0] - 0.5).abs() < 0.01);
-        view.field.range = FieldRange::Window {
-            low: 0.,
-            high: 0.01,
-        };
-        assert_eq!(line, row(&view, 100., 48., Four));
+        assert_eq!(row(&view, 100., 48., Four)[0], [0.5; 3]);
 
+        // Historical trace-free plateau. Phase-dependent rounding of
+        // the Hessian used to put a quarter of these sites below zero.
         view.field = Observable::Shape(Species::B).defaults();
         view.field.confidence_midpoint = None;
-        view.style.contours = ink(vec![-0.4, 0., 0.4], 4. / 3.);
-        // Historical probe at row 2, columns 96..127. At 4x the
-        // uncorrected constant Hessian filled the entire interior.
-        for n in [One, Four] {
-            let r = row(&view, 96.87, 10.64, n);
-            assert!(r[3..28].iter().all(|p| *p == [0.; 3]));
-            assert_eq!(r[1], [1.; 3]);
-            if n == One {
-                assert!((r[2][0] - 1. / 6.).abs() < 0.01);
-            }
-        }
-        // The same trace-free plateau belongs entirely to the upper band at zero.
-        let mut bands = Visualization {
-            field: view.field,
-            ..Visualization::default()
-        };
-        bands.style.palette = palettes::GRAYSCALE;
-        bands.style.interpretation = Interpretation::Signed;
-        bands.style.fill = Fill::Bands(2);
-        let r = row(&bands, 96.87, 10.64, Four);
+        view.style.interpretation = Interpretation::Signed;
+        view.style.background = Background::Custom([0.; 3]);
+        let r = row(&view, 96.87, 10.64, Four);
         assert_eq!(&r[3..28], &[[1.; 3]; 25]);
-
-        view.style.contours = ink(vec![0.], 1.);
-        assert_eq!(row(&view, 100., 48., One)[0], [0.; 3]); // 1-D step singularity
+        assert_eq!(row(&view, 100., 48., One)[0], [0.; 3]); // 1-D step inflection
         assert_eq!(row(&view, 100., 220., One)[0], [0.; 3]); // undefined
+
         // The cubic's trace crosses zero at i=0 with diagonal entries
-        // ±6/32768. Setting Q₀ to that curvedness halves the entire stroke.
+        // ±6/32768. Setting Q₀ to that curvedness halves the upper band.
         let full = row(&view, 112.5, 168.5, One);
         assert_eq!(full[0], [1.; 3]);
         view.field.confidence_midpoint = Some(6. / 32768. * (263. * 251.) / (768. * 768.));
         let half = row(&view, 112.5, 168.5, One);
         assert!((half[0][0] - 0.5).abs() < 1e-5);
         assert_eq!(half[1], [0.; 3]);
-        view.field = Observable::Concentration(Species::B).defaults();
-        view.style.contours = ink(vec![0.24, 0.25, 0.26], 1.5);
-        view.style.contours.as_mut().unwrap().opacity = 0.375;
-        assert_eq!(row(&view, 102.5, 80.5, Four)[0], [0.375; 3]);
     });
 }

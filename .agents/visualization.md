@@ -26,41 +26,28 @@ and at inflections of straight steps. Resolve ambiguous reference zeros
 analytically or with exact arithmetic on the stored taps and fractions.
 
 Keep signed values independent of confidence, which can round to zero
-even for valid samples. Weighting the signal by confidence can move
-contours. Interpolate palette colors, blend by confidence and average
-the resulting sample colors in linear light.
+even for valid samples. Interpolate palette colors, blend by confidence
+and average the resulting sample colors in linear light.
 
-## Contours
+## Band classification
 
-The nearest level in value can be absent locally while the other bounding
-level crosses the stroke footprint. On clipped plateaus, a flat gradient
-can hide a nearby edge and equality alone paints the entire interior.
-Interpolating across invalid samples can fabricate crossings.
+Invert the transform in FP64 on the canonical span and knee, respecting
+the linear limit of asinh. Use integer numerators for symmetric signed
+cuts and exact zero. Magnitude uses positive cuts on the absolute signal.
+Equality selects the higher band. Confidence bands classify the weight
+directly and skip attenuation.
 
-Use the same inverse thresholds for bands and automatic lines. Compare
-concentration against split levels relative to a tap. Subtracting the
-level from an already interpolated FP32 concentration lost crossings
-near equilibrium. Signed magnitudes have two raw roots per threshold.
+Compare concentration against split edges relative to the first tap.
+Subtracting an edge from the rounded interpolated value lost classifications
+in the 10⁻⁹ blue window. Use signed max-minus-min for both the tap offsets
+and the high-part subtraction. Check the effective high-plus-low values
+for collisions even across high-part rounding boundaries.
 
-Subdivide two-cut branches as well as four-cut saddles. At a vertex
-of `xy = 0.0001` the single chord missed most of a half-pixel stroke.
-Use complementary derivative ratios to bisect without computing the
-saddle position. The 1/128 pixel tolerance applies to the bilinear
-surrogate, with at most three bisections per path.
-
-Phase-dependent rounding can add ink or split a band on a polynomial
-saddle plateau. Use `shape_value` for both bands and contours. Magnitude
-bands take its absolute value. Recover a constant Hessian only when
-the second-difference coefficients agree within each family. Keep
-continuous shading on the original sample. Opposite shapes on a verified
-one-dimensional patch straddle a singularity. That guard applies only
-to contours. Recheck the historical phases after shader changes.
-
-Union coverage before applying opacity. The fixed 256 positions in
-`coverage.f32le` are little-endian XY pairs in 16×16 stratum order,
-independent of the centered 1×1, 2×2 or 4×4 mathematical sites.
-Keep the support margin beyond crops and use shortened boundary cells
-only at physical limits.
+Phase-dependent rounding can split a trace-free saddle plateau at zero.
+For shape bands, recover the constant Hessian only when the second
+differences agree exactly within each family. Apply magnitude afterwards.
+Keep continuous shading, validity and confidence on the original sample.
+Recheck the historical phases after shader changes.
 
 ## Resolved images
 
@@ -74,10 +61,10 @@ On the RTX 5070 Ti, direct stores biased near-half codes downward.
 Rounding to a code before storage removed almost all disagreements
 with independent sRGB conversion. Keep linear copies in RGBA32Float.
 
-Horizontal strips shorten individual passes when work spans rows.
-Submitting them all at once still queues the whole image. They cannot
-bound a single pixel’s work or guarantee responsiveness. The scan budget
-screens the entire request even when using strips.
+Each image uses one compute dispatch and one submission. Only grid,
+camera, physical output size and sampling affect the cached axis tables.
+Check the solver's shared queue identity before comparing endpoint buffer
+handles. Independent native instances can reuse handle IDs.
 
 ## Numeric input and export
 
