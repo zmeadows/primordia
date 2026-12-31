@@ -19,7 +19,7 @@ pub use initial_conditions::{
 pub use model::{ASPECT_RATIOS, Diffusion, Grid, Model, REFERENCE_SIDE, Rates};
 pub use presets::PRESETS;
 pub use reference::{NumericalError, ReferenceSim};
-pub use render::{Camera, Sampling};
+pub use render::{Camera, Output, Renderer, Sampling};
 pub use schedule::{FrameTimes, Target, Time};
 pub use style::{
     Background, Contours, Fill, Interpretation, Levels, Style, Visualization, visualizations,

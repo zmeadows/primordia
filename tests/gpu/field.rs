@@ -25,12 +25,11 @@ fn probe(
     endpoint: &Endpoint<'_>,
     table: &Coordinates,
     view: &Visualization,
-    shading: bool,
 ) -> Vec<u8> {
-    let (params, style) = table.uniforms(endpoint, view).unwrap();
+    let (params, _) = table.uniforms(endpoint, view).unwrap();
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: None,
-        source: wgpu::ShaderSource::Wgsl((if shading { RESOLVE } else { PROBE }).into()),
+        source: wgpu::ShaderSource::Wgsl(PROBE.into()),
     });
     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: None,
@@ -50,21 +49,8 @@ fn probe(
     use wgpu::BufferUsages as U;
     let axes = buffer(&table.bytes, U::STORAGE);
     let uniform = buffer(params.as_flattened().as_flattened(), U::UNIFORM);
-    let output = buffer(
-        &vec![0; if shading { 32 * 16 } else { 8 }],
-        U::STORAGE | U::COPY_SRC,
-    );
-
-    let mut inputs = vec![endpoint.cells.clone(), axes, uniform];
-    if shading {
-        inputs.push(buffer(style.as_flattened().as_flattened(), U::UNIFORM));
-        inputs.push(buffer(&palettes::linear_stops(), U::STORAGE));
-        inputs.push(buffer(
-            include_bytes!("../../src/rds/coverage.f32le"),
-            U::STORAGE,
-        ));
-    }
-    inputs.push(output.clone());
+    let output = buffer(&[0; 8], U::STORAGE | U::COPY_SRC);
+    let inputs = [endpoint.cells, &axes, &uniform, &output];
     let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout: &pipeline.get_bind_group_layout(0),
@@ -130,9 +116,16 @@ fn sample(
             center: fraction.map(|t| 1.5 + t),
             extent: [1.; 2],
         }
-        .coordinates(grid, [1; 2], Sampling::One, &view.style, &device.limits())
+        .coordinates(
+            grid,
+            [1; 2],
+            Sampling::One,
+            &view.style,
+            &device.limits(),
+            Vec::new(),
+        )
         .unwrap();
-        let bytes = probe(device, queue, &endpoint, &table, &view, false);
+        let bytes = probe(device, queue, &endpoint, &table, &view);
         let raw = f64::from(f32::from_le_bytes(bytes[..4].try_into().unwrap()));
         assert_eq!(&bytes[4..], &1f32.to_le_bytes());
         assert!(
@@ -183,18 +176,6 @@ fn blue_deviation() {
         2e-14,
     );
 }
-
-const RESOLVE: &str = concat!(
-    include_str!("../../src/rds/field.wgsl"),
-    include_str!("../../src/rds/style.wgsl"),
-    include_str!("../../src/rds/contours.wgsl"),
-    "
-    @group(0) @binding(6) var<storage, read_write> result: array<vec4f>;
-    @compute @workgroup_size(32)
-    fn probe(@builtin(global_invocation_id) id: vec3u) {
-        result[id.x] = vec4f(resolve_pixel(vec2u(540u + id.x, 540u)), 1);
-    }"
-);
 
 #[test]
 fn mathematical_levels() {
@@ -285,14 +266,18 @@ fn scientific_shading() {
             block_on(solver.create_sim(config.model().unwrap(), InitialState::Explicit(&data)))
                 .unwrap();
         // A short row at unit scale, preserving the 1080-pixel thickness convention.
-        let row = |view: &Visualization, x: f64, y: f64, n| {
-            let table = Camera {
+        let mut renderer = block_on(Renderer::new(&solver, Default::default())).unwrap();
+        let mut image =
+            block_on(renderer.output([1080; 2], wgpu::TextureFormat::Rgba32Float)).unwrap();
+        let mut row = |view: &Visualization, x: f64, y: f64, n| {
+            let camera = Camera {
                 center: [x - 0.5, y - 0.5],
                 extent: [1080.; 2],
-            }
-            .coordinates(grid, [1080; 2], n, &view.style, &device.limits())
-            .unwrap();
-            let bytes = probe(device, queue, &sim.endpoint(), &table, view, true);
+            };
+            renderer
+                .submit(sim.endpoint(), camera, n, view, &mut image)
+                .unwrap();
+            let bytes = device::pixels(device, queue, image.view().texture(), [540; 2], [32, 1]);
             bytes
                 .as_chunks::<16>()
                 .0

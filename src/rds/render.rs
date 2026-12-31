@@ -1,3 +1,6 @@
+mod renderer;
+pub use renderer::{Output, Renderer};
+
 use super::{
     Background, Endpoint, Field, FieldRange, Fill, Grid, Interpretation, Levels, Observable,
     REFERENCE_SIDE, Species, Style, Transform, Visualization, palettes,
@@ -10,16 +13,22 @@ pub enum Sampling {
     Four = 4,
 }
 
+const MAX_THICKNESS: f64 = 8.;
+
 // Return the physical diameter and the required margin in samples. Reserve
 // one extra entry at each end for the one-sided physical domain limits.
 fn stroke(style: &Style, short_side: f64, n: u32) -> Result<(f32, u32), &'static str> {
     let Some(lines) = &style.contours else {
         return Ok((0., 0));
     };
-    if !(0.25..=8.).contains(&lines.thickness) {
+    if !(0.25..=MAX_THICKNESS).contains(&lines.thickness) {
         return Err("reference stroke width must be in 0.25..=8 pixels");
     }
-    let diameter = (lines.thickness * short_side / 1080.) as f32;
+    support(lines.thickness, short_side, n)
+}
+
+fn support(thickness: f64, short_side: f64, n: u32) -> Result<(f32, u32), &'static str> {
+    let diameter = (thickness * short_side / 1080.) as f32;
     if !diameter.is_normal() {
         return Err("stroke width outside FP32 range");
     }
@@ -50,7 +59,6 @@ impl Camera {
 
     /// One table per axis, including a margin in subpixel samples on both ends.
     /// Reuse for the same grid, composition, output, density and support margin.
-    #[cfg_attr(not(test), expect(dead_code, reason = "awaiting the fused renderer"))]
     fn coordinates(
         self,
         grid: Grid,
@@ -58,6 +66,7 @@ impl Camera {
         sampling: Sampling,
         style: &Style,
         limits: &wgpu::Limits,
+        mut bytes: Vec<u8>,
     ) -> Result<Coordinates, &'static str> {
         grid.validate_resolution()?;
         if pixels
@@ -98,7 +107,7 @@ impl Camera {
         }
         let size = usize::try_from(size).map_err(|_| "coordinate tables exceed host size")?;
 
-        let mut bytes = Vec::new();
+        bytes.clear();
         bytes
             .try_reserve_exact(size)
             .map_err(|_| "cannot allocate coordinate tables")?;
@@ -180,6 +189,8 @@ impl Camera {
             }
         }
         Ok(Coordinates {
+            camera: self,
+            pixels,
             grid,
             n,
             short_side,
@@ -194,6 +205,8 @@ impl Camera {
 }
 
 struct Coordinates {
+    camera: Camera,
+    pixels: [u32; 2],
     grid: Grid,
     n: u32,
     margin: u32,
@@ -206,10 +219,6 @@ struct Coordinates {
     /// Half-open composition bounds in margin-inclusive axis indices.
     frame: [u32; 4],
     /// X then Y, each an array of { origin: i32, fraction: f32 }, stride 8.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "uploaded by the future renderer")
-    )]
     bytes: Vec<u8>,
 }
 
@@ -233,7 +242,6 @@ fn narrow_offset(value: f64) -> Result<f32, &'static str> {
 type Uniform = [[[u8; 4]; 4]; 7];
 
 impl Coordinates {
-    #[cfg_attr(not(test), expect(dead_code, reason = "awaiting the fused renderer"))]
     fn uniforms(
         &self,
         endpoint: &Endpoint<'_>,
@@ -405,6 +413,34 @@ fn color(rgb: [f64; 3]) -> Result<[f32; 3], &'static str> {
 }
 
 impl Coordinates {
+    // Bound the contour scan before submission. Count even partially active
+    // pixels, excluding both kinds of framing. Each cell searches the expanded
+    // level table and may then visit several crossings. This is an admission
+    // limit, not a prediction of GPU time or a guarantee against timeouts.
+    fn check_work(&self, roots: u32) -> Result<(), &'static str> {
+        let mut active = 1u64;
+        for a in 0..2 {
+            let first = self.frame[a].max(self.bounds[a]);
+            let end = self.frame[a + 2].min(self.bounds[a + 2]);
+            if first >= end {
+                return Ok(());
+            }
+            let start_pixel = (first - self.margin) / self.n;
+            let end_pixel = (end - self.margin).div_ceil(self.n);
+            active *= u64::from(end_pixel - start_pixel);
+        }
+        // At UHD and 4×4 the ordinary scan spans 13 cells per side,
+        // the widest measured crop spans 69. Eight magnitude levels can
+        // expand to 16 roots (five binary search iterations).
+        const BUDGET: u64 = 3840 * 2160 * 13 * 13 * 5;
+        let side = u64::from(self.n - 1 + 2 * (self.margin - 1));
+        let depth = u64::from(roots.ilog2() + 1);
+        if side > 69 || active > BUDGET / (side * side * depth) {
+            return Err("contour workload exceeds supported neighborhood or image budget");
+        }
+        Ok(())
+    }
+
     fn style_uniform(
         &self,
         view: &Visualization,
@@ -437,6 +473,9 @@ impl Coordinates {
             }
             if !(0.0..=1.0).contains(&lines.opacity) {
                 return Err("contour opacity must be in 0..=1");
+            }
+            if lines.opacity > 0. {
+                self.check_work(count)?;
             }
             let [r, g, b] = color(lines.color)?;
             rows[1] = [r, g, b, narrow_offset(lines.opacity)?].map(f32::to_bits);

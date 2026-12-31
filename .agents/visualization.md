@@ -62,6 +62,18 @@ independent of the centered 1×1, 2×2 or 4×4 mathematical sites.
 Keep the support margin beyond crops and use shortened boundary cells
 only at physical limits.
 
+## Resolved images
+
+Submit every endpoint read before releasing the player. Reuse the
+resolved texture only after its consumers have submitted their own reads
+or abandoned that version. A queued copy preserves an image. A view
+keeps the allocation alive and sees subsequent overwrites.
+
+Sample the explicitly encoded display codes through an unorm view.
+On the RTX 5070 Ti, direct stores biased near-half codes downward.
+Rounding to a code before storage removed almost all disagreements
+with independent sRGB conversion. Keep linear copies in RGBA32Float.
+
 ## Numeric input and export
 
 Full-string parsing cannot detect text already altered by an editor.

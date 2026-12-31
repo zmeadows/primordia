@@ -32,7 +32,6 @@ pub(super) fn linear(c: f64) -> f32 {
 }
 
 // One immutable storage buffer for all palettes. vec4f stride, RGB only.
-#[cfg_attr(not(test), expect(dead_code, reason = "awaiting the fused renderer"))]
 pub(super) fn linear_stops() -> Vec<u8> {
     let data = include_bytes!("../../assets/palettes/srgb.f32le");
     let mut bytes = Vec::with_capacity(data.len() / 12 * 16);

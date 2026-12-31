@@ -104,7 +104,7 @@ impl Submission {
 }
 
 // Pop all scopes synchronously before yielding to unrelated device users.
-fn creation_scopes(device: &Device) -> [ErrorScopeGuard; 3] {
+pub(super) fn creation_scopes(device: &Device) -> [ErrorScopeGuard; 3] {
     [
         ErrorFilter::Internal,
         ErrorFilter::OutOfMemory,
@@ -113,7 +113,7 @@ fn creation_scopes(device: &Device) -> [ErrorScopeGuard; 3] {
     .map(|filter| device.push_error_scope(filter))
 }
 
-async fn check_creation(
+pub(super) async fn check_creation(
     [internal, memory, validation]: [ErrorScopeGuard; 3],
 ) -> Result<(), String> {
     let validation = validation.pop();
@@ -128,6 +128,10 @@ async fn check_creation(
 }
 
 impl GpuSolver {
+    pub(super) fn handles(&self) -> (&Device, &Queue) {
+        (&self.device, &self.queue)
+    }
+
     pub async fn new(device: &Device, queue: &Queue) -> Result<Self, String> {
         let limits = device.limits();
         // Two workgroup planes of 32 × 32 vec2f and four sites per invocation.
@@ -370,6 +374,7 @@ pub struct GpuSim {
 /// on the simulation's queue before releasing the selection.
 pub struct Endpoint<'a> {
     pub(super) cells: &'a Buffer,
+    pub(super) queue: &'a Queue,
     pub(super) grid: Grid,
     /// Row stride in FP32 [A, B] pairs, including padding.
     pub(super) pitch: u32,
@@ -389,6 +394,7 @@ impl GpuSim {
     pub(super) fn endpoint(&self) -> Endpoint<'_> {
         Endpoint {
             cells: &self.endpoints[self.current],
+            queue: &self.queue,
             grid: self.model.grid,
             pitch: self.pitch as u32,
             coefficients: self.coefficients,

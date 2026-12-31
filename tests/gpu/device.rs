@@ -54,3 +54,54 @@ pub(super) fn with_device(test: impl FnOnce(&wgpu::Device, &wgpu::Queue)) {
         panic!("device lost {error:?}");
     }
 }
+
+pub(super) fn pixels(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    [x, y]: [u32; 2],
+    [width, height]: [u32; 2],
+) -> Vec<u8> {
+    use wgpu::*;
+    let row = width * texture.format().block_copy_size(None).unwrap();
+    let pitch = row.next_multiple_of(COPY_BYTES_PER_ROW_ALIGNMENT);
+    let buffer = device.create_buffer(&BufferDescriptor {
+        label: None,
+        size: u64::from(pitch) * u64::from(height),
+        usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let mut source = texture.as_image_copy();
+    source.origin = Origin3d { x, y, z: 0 };
+    encoder.copy_texture_to_buffer(
+        source,
+        TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: TexelCopyBufferLayout {
+                bytes_per_row: Some(pitch),
+                ..Default::default()
+            },
+        },
+        Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    let (tx, rx) = mpsc::channel();
+    encoder.map_buffer_on_submit(&buffer, MapMode::Read, .., move |r| tx.send(r).unwrap());
+    let index = queue.submit([encoder.finish()]);
+    device
+        .poll(PollType::Wait {
+            submission_index: Some(index),
+            timeout: Some(TIMEOUT),
+        })
+        .unwrap();
+    rx.try_recv().unwrap().unwrap();
+    let data = buffer.get_mapped_range(..).unwrap();
+    data.chunks_exact(pitch as usize)
+        .flat_map(|line| &line[..row as usize])
+        .copied()
+        .collect()
+}

@@ -306,3 +306,132 @@ fn interactive_completion_and_handoff() {
         );
     });
 }
+
+#[test]
+fn resolved_formats_and_resize() {
+    use wgpu::TextureFormat::*;
+    with_device(|device, queue| {
+        let solver = block_on(GpuSolver::new(device, queue)).unwrap();
+        let health = std::sync::Arc::new(std::sync::OnceLock::new());
+        let mut renderer = block_on(Renderer::new(&solver, health.clone())).unwrap();
+        let mut data = vec![[0.; 2]; FEED.grid.cells().unwrap()];
+        let values = [0., 0.003, 0.0032, 0.018, 0.125, 0.5, 0.75, 1., 0.25];
+        for (x, v) in values.into_iter().enumerate() {
+            data[x][0] = v;
+            data[256 + x][0] = 1. - v;
+        }
+        let sim = simulation(&solver, FEED, &data);
+        let trajectory = Trajectory::new(sim, Time::ZERO, health).unwrap();
+        let (_, mut view) = visualizations()[1].clone();
+        view.style.palette = palettes::GRAYSCALE;
+        for (size, format) in [([9, 2], Rgba32Float), ([9, 3], Rgba8Unorm)] {
+            let extent = size.map(f64::from);
+            let camera = Camera {
+                center: extent.map(|x| x * 0.5),
+                extent,
+            };
+            let mut out = block_on(renderer.output(size, format)).unwrap();
+            renderer
+                .observed(&trajectory, camera, Sampling::One, &view, &mut out)
+                .unwrap();
+            let bytes = device::pixels(device, queue, out.view().texture(), [0; 2], size);
+            for y in 0..size[1] as usize {
+                for x in 0..9 {
+                    let i = y * 9 + x;
+                    let v = data[y * 256 + x][0];
+                    if format == Rgba32Float {
+                        let pixel = bytes.as_chunks::<16>().0[i];
+                        let rgba = pixel
+                            .as_chunks::<4>()
+                            .0
+                            .first_chunk::<4>()
+                            .unwrap()
+                            .map(f32::from_le_bytes);
+                        for c in &rgba[..3] {
+                            assert!((*c - v as f32).abs() < 2e-6);
+                        }
+                        assert_eq!(rgba[3], 1.);
+                    } else {
+                        let code = if v <= 0.0031308 {
+                            12.92 * v
+                        } else {
+                            1.055 * v.powf(1. / 2.4) - 0.055
+                        };
+                        let rgba = bytes.as_chunks::<4>().0[i];
+                        for c in &rgba[..3] {
+                            assert!(c.abs_diff((255. * code).round() as u8) <= 1);
+                        }
+                        assert_eq!(rgba[3], 255);
+                    }
+                }
+            }
+        }
+        for size in [[0, 1], [1, u32::MAX]] {
+            assert!(block_on(renderer.output(size, Rgba8Unorm)).is_err());
+        }
+        assert!(block_on(renderer.output([1; 2], Rgba8UnormSrgb)).is_err());
+    });
+}
+
+#[test]
+fn independent_resolved_endpoints() {
+    with_device(|device, queue| {
+        let solver = block_on(GpuSolver::new(device, queue)).unwrap();
+        let health = std::sync::Arc::new(std::sync::OnceLock::new());
+        let mut renderer = block_on(Renderer::new(&solver, health.clone())).unwrap();
+        let start = Time::from_f64(25.).unwrap();
+        let data = vec![[0.25, 0.]; FEED.grid.cells().unwrap()];
+        let fresh =
+            || Trajectory::new(simulation(&solver, FEED, &data), start, health.clone()).unwrap();
+        let mut player = Player::start(&mut Some(fresh())).unwrap();
+        player.playback.maximum = true;
+        player.service(0., 60.).unwrap();
+        let age = player.service(1., 60.).unwrap().submitted;
+        assert!(age > start);
+        let mut prescribed = fresh();
+        prescribed.begin(Target::At(age)).unwrap();
+        let tag = prescribed.drive().unwrap().unwrap();
+        let camera = Camera::full(FEED.grid);
+        let size = [31, 25];
+        let image = || block_on(renderer.output(size, wgpu::TextureFormat::Rgba32Float)).unwrap();
+        let (mut preview, mut still) = (image(), image());
+        let (_, mut view) = visualizations()[1].clone();
+        view.style.palette = palettes::GRAYSCALE;
+        let bad = Camera {
+            extent: [0.; 2],
+            ..camera
+        };
+        assert!(
+            renderer
+                .draw(&mut player, bad, Sampling::Two, &view, &mut preview)
+                .is_err()
+        );
+        player.playback.paused = true;
+        assert_eq!(player.service(1., 60.).unwrap().submitted, age);
+        player.playback.paused = false;
+        renderer
+            .draw(&mut player, camera, Sampling::Two, &view, &mut preview)
+            .unwrap();
+        let (rendered, _) = renderer
+            .observed(&prescribed, camera, Sampling::Two, &view, &mut still)
+            .unwrap();
+        assert_eq!(rendered.effective(), tag.effective());
+        // Force reuse of both endpoint buffers before reading either image.
+        for tick in [2., 3., 4.] {
+            player.service(tick, 60.).unwrap();
+        }
+        player
+            .replace(InitialState::Explicit(&data), start)
+            .unwrap();
+        let read = |out: &Output| device::pixels(device, queue, out.view().texture(), [0; 2], size);
+        let retained = read(&preview);
+        assert!(retained == read(&still));
+        let center = retained.as_chunks::<16>().0[12 * 31 + 15];
+        assert!(f32::from_le_bytes(*center.first_chunk().unwrap()) > 0.25);
+        renderer
+            .draw(&mut player, camera, Sampling::Two, &view, &mut preview)
+            .unwrap();
+        assert!(read(&preview) != retained);
+        assert!(read(&still) == retained);
+    });
+}

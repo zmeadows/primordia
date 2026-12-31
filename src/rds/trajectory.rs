@@ -334,7 +334,7 @@ impl Player {
         Some(owner)
     }
 
-    fn check_draw(&self) -> Result<(), &'static str> {
+    pub(super) fn check_draw(&self) -> Result<(), &'static str> {
         if self.drawing {
             return Err("submit or cancel the selected draw first");
         }
