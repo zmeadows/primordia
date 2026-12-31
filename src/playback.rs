@@ -135,7 +135,7 @@ struct Allowance {
     grow: bool,
     spare: bool,
     blocked: bool,
-    missing: bool,
+    skip_pressure_cut: bool,
 }
 
 impl Allowance {
@@ -154,7 +154,9 @@ impl Allowance {
         self.grow |= grow;
         self.spare |= !limited;
         self.blocked |= limited && issued < self.budget();
-        self.missing |= issued == 0;
+        // A blank can reflect delayed notifications. A full refill from
+        // empty also weakens the case for a pressure cut in this block.
+        self.skip_pressure_cut |= issued == 0 || (waiting == 0 && grow);
         if self.samples == BLOCK {
             let mean = self.span / f64::from(BLOCK);
             self.base = self.base.min(mean).max(1.);
@@ -162,7 +164,10 @@ impl Allowance {
             if ratio > STRETCH && !self.spare {
                 self.slow_blocks += 1;
                 if self.slow_blocks >= CONFIRM {
-                    self.settled |= self.budget() > 1;
+                    // No further discovery is needed at the hard limit or when
+                    // a confirmed cut cancels a full discovery gain.
+                    let budget = self.budget();
+                    self.settled |= budget == HARD || (budget > 1 && ratio >= START);
                     self.steps = (x / ratio).max(1.);
                 }
                 if self.slow_blocks == REBASE {
@@ -171,7 +176,7 @@ impl Allowance {
                 }
             } else {
                 self.slow_blocks = 0;
-                if self.blocked && !self.missing {
+                if self.blocked && !self.skip_pressure_cut {
                     self.steps = (x / RUNG).max(1.);
                     self.settled = true;
                 } else if self.grow {
@@ -183,7 +188,7 @@ impl Allowance {
             self.grow = false;
             self.spare = false;
             self.blocked = false;
-            self.missing = false;
+            self.skip_pressure_cut = false;
         }
         if !self.settled && grow && multiple <= STRETCH * self.base.max(1.) {
             self.steps = (x * START).min(f64::from(HARD));
