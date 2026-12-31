@@ -6,7 +6,8 @@
     <title>Primordia</title>
     <link data-trunk rel="rust" data-bin="primordia">
     <style>
-        html, body { height: 100%; margin: 0; }
+        /* eframe's hidden IME input can retain its last position after a resize. */
+        html, body { height: 100%; margin: 0; overflow: clip; }
         canvas { display: block; width: 100%; height: 100%; }
         #startup-status:empty { display: none; }
         #startup-status:not(:empty) {
