@@ -73,11 +73,18 @@ platforms. The painters look up native texture bindings afterwards.
 Logic-only calls skip that hook and keep the previous UI timestamp.
 On Wayland a missed redraw can trigger this path without an occlusion
 flag. A short browser hide and restore can skip application calls entirely.
+After device loss, eframe still passes the current meshes to
+egui-wgpu to stage. On native Vulkan this panicked before shutdown.
 
 On the HP X34, startup jitter caused a fixed sample of Chromium frame
-times to reject a stable 165 Hz clock. Let the sample window move while
-unloaded. For pixel checks verify canvas backing dimensions too. A CDP
-scale override changed screenshot dimensions without matching the canvas.
+times to reject a stable 165 Hz clock. Clearing samples on Play can leave
+the entire run at fallback. Keep startup sampling bounded and treat a
+cadence measured during playback as provisional until idle.
+
+For pixel checks follow the texture registered with egui. A scale change
+can produce a superseded allocation while the previous binding stays
+current. Verify canvas backing dimensions too. A CDP scale override
+changed screenshot dimensions without matching the canvas.
 
 ## Numeric input and export
 
