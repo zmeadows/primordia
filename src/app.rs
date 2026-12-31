@@ -150,13 +150,14 @@ struct Display {
     previous: Option<f64>,
     regular_frames: u8,
     rate: Option<f64>,
+    provisional: Option<f64>,
     scale: Option<f32>,
     samples: Vec<f64>,
 }
 
 impl Display {
     fn hz(&self) -> f64 {
-        self.rate.unwrap_or(60.)
+        self.rate.or(self.provisional).unwrap_or(60.)
     }
 
     fn interrupt(&mut self) {
@@ -185,23 +186,33 @@ impl Display {
         if scale != self.scale {
             self.scale = scale;
             self.rate = None;
+            self.provisional = None;
+            self.samples.clear();
         }
         if let Some(hz) = metadata.filter(|hz| hz.is_finite() && *hz > 0.) {
             self.rate = Some(f64::from(hz));
         }
-        // Estimate once from unloaded visible frames. Never follow playback load.
-        if !idle || interrupted || self.rate.is_some() {
+        // Keep the bounded startup sample even if Play arrives immediately.
+        // Freeze it during playback and check again once unloaded. A stable
+        // callback cadence under load can be a divisor of the display rate.
+        let sampling = self.rate.is_none() && (idle || self.provisional.is_none());
+        if interrupted || !sampling {
             self.samples.clear();
         }
-        if idle && self.rate.is_none() {
+        if sampling {
             self.samples.push(now);
             // Startup can be noisy even with a static preview. Allow the
             // window to move past those frames, then freeze the estimate.
-            if let Some(rate) = self.estimate() {
-                self.rate = Some(rate);
-            } else if self.samples.len() >= 80 || now - self.samples[0] >= 1.25 {
-                self.rate = Some(60.);
-            } else {
+            let estimate = self.estimate();
+            if estimate.is_some() || self.samples.len() >= 80 || now - self.samples[0] >= 1.25 {
+                let rate = estimate.unwrap_or(60.);
+                if idle {
+                    self.rate = Some(rate);
+                } else {
+                    self.provisional = Some(rate);
+                }
+                self.samples.clear();
+            } else if idle {
                 ctx.request_repaint();
             }
         }
