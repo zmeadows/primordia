@@ -1,3 +1,5 @@
+mod controls;
+
 use eframe::{egui, egui_wgpu::RenderState};
 use primordia::{Playback, rds::*};
 use std::pin::Pin;
@@ -7,6 +9,8 @@ use std::sync::{
 };
 use std::task::{Context, Poll, Waker};
 use wgpu::{FilterMode, TextureFormat};
+
+const PRESET: (&str, Configuration) = PRESETS[7];
 
 type Creation<T> = Pin<Box<dyn Future<Output = Result<T, String>>>>;
 
@@ -79,7 +83,7 @@ pub(super) struct GrayScott {
 
 impl GrayScott {
     pub(super) fn new(gpu: &RenderState, error: Arc<OnceLock<String>>) -> Self {
-        let config = PRESETS[7].1; // η, 768²
+        let config = PRESET.1; // η, 768²
         let mut view = visualizations()[5].1.clone(); // Activity, Batlow
         view.style.fill = Fill::Bands(9);
         let device = gpu.device.clone();
@@ -139,103 +143,6 @@ impl GrayScott {
         self.idle() && matches!(self.preview.submitted, Some((Time::ZERO, _)))
     }
 
-    pub(super) fn controls(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(10.);
-        ui.heading("Gray–Scott");
-        ui.label("η  Spots and Worms");
-        ui.add_space(12.);
-        match &self.resources {
-            Resources::Failed(reason) => {
-                ui.colored_label(ui.visuals().error_fg_color, "Restart Primordia");
-                ui.label(reason);
-                return;
-            }
-            Resources::Creating(_) => {
-                ui.label("Preparing simulation…");
-            }
-            Resources::Ready(_) => {
-                let state = if self.playback.paused {
-                    "Paused"
-                } else {
-                    "Running"
-                };
-                let time = self
-                    .preview
-                    .submitted
-                    .as_ref()
-                    .map_or(0., |(age, _)| age.as_f64());
-                ui.monospace(format!("{state}   T = {time:.2}"));
-            }
-        }
-        // Accumulate clicks across passes. Every pass sees the same toggle values.
-        let can_configure = self.can_configure();
-        let actions = &mut self.actions;
-        ui.add_enabled_ui(matches!(self.resources, Resources::Ready(_)), |ui| {
-            ui.horizontal(|ui| {
-                let text = if self.playback.paused {
-                    "Play"
-                } else {
-                    "Pause"
-                };
-                actions.toggle |= ui.add_sized([82., 28.], egui::Button::new(text)).clicked();
-                actions.reset |= ui
-                    .add_sized([82., 28.], egui::Button::new("Reset"))
-                    .clicked();
-            });
-            ui.horizontal(|ui| {
-                actions.new_seed |= ui.button("New Seed").clicked();
-                ui.label(self.config.generator.seed.to_string());
-            });
-        });
-        ui.add_space(8.);
-        ui.separator();
-        ui.label("Speed (units/s)");
-        ui.add(
-            egui::DragValue::new(&mut self.playback.requested)
-                .speed(5.)
-                .range(1.0..=1_000_000.)
-                .max_decimals(1)
-                .update_while_editing(false)
-                .custom_parser(|s| {
-                    s.parse::<f64>()
-                        .ok()
-                        .filter(|v| (1.0..=1_000_000.).contains(v))
-                }),
-        );
-        let mut maximum = self.playback.maximum;
-        if ui.checkbox(&mut maximum, "Maximum speed").changed() {
-            actions.maximum = Some(maximum);
-        }
-        ui.add_space(8.);
-        ui.separator();
-        ui.label("Activity · Batlow");
-        let mut reversed = self.view.style.reversed;
-        if ui.checkbox(&mut reversed, "Reverse palette").changed() {
-            actions.reversed = Some(reversed);
-        }
-        ui.add_space(8.);
-        ui.separator();
-        ui.label("Grid");
-        ui.add_enabled_ui(can_configure, |ui| {
-            ui.horizontal(|ui| {
-                for side in [512, 768, 1024] {
-                    let selected = self.config.grid.width == side;
-                    if ui.selectable_label(selected, format!("{side}²")).clicked() && !selected {
-                        actions.configure = Some(Configuration {
-                            grid: Grid {
-                                width: side,
-                                height: side,
-                            },
-                            ..self.config
-                        });
-                    }
-                }
-            });
-        })
-        .response
-        .on_disabled_hover_text("Reset to change the grid.");
-    }
-
     pub(super) fn viewport(&mut self, ui: &mut egui::Ui) {
         let area = ui.available_rect_before_wrap();
         let scale = ui.ctx().pixels_per_point();
@@ -245,8 +152,10 @@ impl GrayScott {
         let cells = egui::vec2(grid.width as f32, grid.height as f32);
         let size = (cells * (available / cells).min_elem().max(0.)).round();
         self.preview.pixels = [size.x as u32, size.y as u32];
-        if self.has_area()
-            && self.preview.submitted.is_some()
+        if !self.has_area() {
+            return;
+        }
+        if self.preview.submitted.is_some()
             && !self.actions.reset
             && !self.actions.new_seed
             && self.actions.configure.is_none()
@@ -258,6 +167,16 @@ impl GrayScott {
             let rect = egui::Rect::from_min_size((min / scale).to_pos2(), size / scale);
             let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.));
             ui.painter().image(*id, rect, uv, egui::Color32::WHITE);
+        } else if let Resources::Failed(reason) = &self.resources {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    "Simulation stopped. Restart Primordia.",
+                );
+                ui.label(reason);
+            });
+        } else {
+            ui.centered_and_justified(|ui| ui.weak("Preparing simulation…"));
         }
     }
 

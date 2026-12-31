@@ -13,3 +13,8 @@ loader and compatible driver, plus the runtime libraries for Wayland or X11.
   hardware WebGPU enabled. Deployed builds need HTTPS.
 
 See `just --list` for the build, formatting, and cleanup recipes.
+
+With no control focused, **Space** plays or pauses and **Tab** hides or
+restores the interface. **Shift+Tab** starts keyboard traversal. **F11**
+toggles native fullscreen. **Escape** dismisses an editor or menu first,
+then restores the interface, then leaves native fullscreen.

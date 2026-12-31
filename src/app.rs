@@ -1,4 +1,6 @@
+mod layout;
 mod rds;
+mod theme;
 
 use eframe::{egui, egui_wgpu::RenderState};
 use std::sync::{
@@ -12,6 +14,7 @@ struct App {
     device_lost: Arc<AtomicBool>,
     ctx: Arc<egui::Context>,
     mode: rds::GrayScott,
+    layout: layout::Layout,
     display: Display,
     now: f64,
     #[cfg(target_arch = "wasm32")]
@@ -51,6 +54,7 @@ pub fn create(
         .on_uncaptured_error(Arc::new(move |e: wgpu::Error| report(e.to_string())));
 
     Ok(Box::new(App {
+        layout: layout::Layout::new(&ctx),
         mode: rds::GrayScott::new(&gpu, error.clone()),
         #[cfg(target_arch = "wasm32")]
         visibility: Visibility::install(&ctx)?,
@@ -70,9 +74,11 @@ impl Drop for App {
 }
 
 impl eframe::App for App {
-    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         // Both integrations supply monotonic seconds, even for logic-only calls.
         self.now = input.time.expect("eframe frame clock");
+        self.layout.keyboard_owned =
+            ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx);
     }
 
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
@@ -86,15 +92,7 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        let panel = if ui.available_width() < 480. && ui.available_height() > 600. {
-            egui::Panel::top("compact").exact_size(360.)
-        } else {
-            egui::Panel::left("controls").exact_size(204.)
-        };
-        panel.resizable(false).show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| self.mode.controls(ui));
-        });
-        egui::CentralPanel::no_frame().show(ui, |ui| self.mode.viewport(ui));
+        self.layout.show(ui, &mut self.mode);
     }
 
     fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
