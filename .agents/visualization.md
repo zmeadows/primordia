@@ -66,6 +66,19 @@ camera, physical output size and sampling affect the cached axis tables.
 Check the solver's shared queue identity before comparing endpoint buffer
 handles. Independent native instances can reuse handle IDs.
 
+## Interactive presentation
+
+In eframe 0.38 the root output hook follows all UI passes on both
+platforms. The painters look up native texture bindings afterwards.
+Logic-only calls skip that hook and keep the previous UI timestamp.
+On Wayland a missed redraw can trigger this path without an occlusion
+flag. A short browser hide and restore can skip application calls entirely.
+
+On the HP X34, startup jitter caused a fixed sample of Chromium frame
+times to reject a stable 165 Hz clock. Let the sample window move while
+unloaded. For pixel checks verify canvas backing dimensions too. A CDP
+scale override changed screenshot dimensions without matching the canvas.
+
 ## Numeric input and export
 
 Full-string parsing cannot detect text already altered by an editor.

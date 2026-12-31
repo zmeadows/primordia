@@ -2,7 +2,7 @@
 //! dA/dt = D_A Laplacian(A) - A B² + f(1-A)
 //! dB/dt = D_B Laplacian(B) + A B² - (f+k)B
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Model {
     pub grid: Grid,
     pub rates: Rates,
@@ -83,7 +83,7 @@ impl Grid {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Diffusion {
     pub r: f64,
     pub s: f64,
@@ -117,7 +117,7 @@ impl Diffusion {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rates {
     pub f: f64,
     pub k: f64,

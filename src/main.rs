@@ -1,17 +1,14 @@
-use primordia::SmokeApp;
+mod app;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
-        viewport: eframe::egui::ViewportBuilder::default().with_inner_size([400.0, 240.0]),
+        dithering: false,
+        viewport: eframe::egui::ViewportBuilder::default().with_inner_size([1280.0, 800.0]),
         ..Default::default()
     };
-    eframe::run_native(
-        "Primordia",
-        options,
-        Box::new(|_| Ok(Box::new(SmokeApp::default()))),
-    )
+    eframe::run_native("Primordia", options, Box::new(app::create))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -34,18 +31,15 @@ fn main() {
 
     let options = eframe::WebOptions {
         renderer: eframe::Renderer::Wgpu,
+        dithering: false,
         ..Default::default()
     };
     wasm_bindgen_futures::spawn_local(async move {
         let result = eframe::WebRunner::new()
-            .start(
-                canvas,
-                options,
-                Box::new(|_| Ok(Box::new(SmokeApp::default()))),
-            )
+            .start(canvas, options, Box::new(app::create))
             .await;
         match result {
-            Ok(()) => status.remove(),
+            Ok(()) => status.set_text_content(None),
             Err(error) => {
                 status
                     .set_text_content(Some("Primordia could not start. See the browser console."));
