@@ -48,11 +48,13 @@ Use complementary derivative ratios to bisect without computing the
 saddle position. The 1/128 pixel tolerance applies to the bilinear
 surrogate, with at most three bisections per path.
 
-For shape contours, phase-dependent rounding alone can put ink inside
-a polynomial saddle plateau. Recover a constant Hessian only when the
-second-difference coefficients agree. Opposite shapes on a verified
-one-dimensional patch straddle a singularity. Keep both guards local
-to contours and recheck the historical phases after shader changes.
+Phase-dependent rounding can add ink or split a band on a polynomial
+saddle plateau. Use `shape_value` for both bands and contours. Magnitude
+bands take its absolute value. Recover a constant Hessian only when
+the second-difference coefficients agree within each family. Keep
+continuous shading on the original sample. Opposite shapes on a verified
+one-dimensional patch straddle a singularity. That guard applies only
+to contours. Recheck the historical phases after shader changes.
 
 Union coverage before applying opacity. The fixed 256 positions in
 `coverage.f32le` are little-endian XY pairs in 16×16 stratum order,

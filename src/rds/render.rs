@@ -446,7 +446,7 @@ impl Coordinates {
             Fill::Uniform => 1,
             Fill::Bands(n @ 2..=65) => {
                 // Confidence bands classify weight directly. Magnitude
-                // bands compare abs(raw) once against each positive edge.
+                // bands use the absolute comparison value and positive edges.
                 if !diagnostic {
                     let edges = thresholds(field, span, signed, &Levels::Automatic(n - 1))?;
                     // For expanded roots the last n-1 are the positive half.

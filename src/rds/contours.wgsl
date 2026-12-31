@@ -1,6 +1,6 @@
 // A phase-dependent rounding of spline weights can turn a constant
-// trace-free saddle into alternating zero and nonzero shape. Only for
-// contour comparison, recover the constant Hessian when *all* pure and
+// trace-free saddle into alternating zero and nonzero shape. For band
+// and contour comparisons, recover the constant Hessian when all pure and
 // mixed second-difference coefficients agree within each family.
 fn shape_value(g: vec2u, raw: f32) -> f32 {
     let p = vec2i(axes[g.x].origin, axes[field.grid.w + g.y].origin) - 1;

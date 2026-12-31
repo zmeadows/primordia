@@ -381,6 +381,17 @@ fn scientific_shading() {
                 assert!((r[2][0] - 1. / 6.).abs() < 0.01);
             }
         }
+        // The same trace-free plateau belongs entirely to the upper band at zero.
+        let mut bands = Visualization {
+            field: view.field,
+            ..Visualization::default()
+        };
+        bands.style.palette = palettes::GRAYSCALE;
+        bands.style.interpretation = Interpretation::Signed;
+        bands.style.fill = Fill::Bands(2);
+        let r = row(&bands, 96.87, 10.64, Four);
+        assert_eq!(&r[3..28], &[[1.; 3]; 25]);
+
         view.style.contours = ink(vec![0.], 1.);
         assert_eq!(row(&view, 100., 48., One)[0], [0.; 3]); // 1-D step singularity
         assert_eq!(row(&view, 100., 220., One)[0], [0.; 3]); // undefined

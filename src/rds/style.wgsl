@@ -34,7 +34,10 @@ fn band(g: vec2u, s: Sample, count: u32) -> f32 {
         let k = concentration_knot(g);
         a = k.anchor;
         d = k.offset;
-    } else if field.mode.w != 0u && style.mode.z != SIGNED {
+    } else if field.mode.x == SHAPE {
+        a = shape_value(g, s.raw);
+    }
+    if field.mode.w != 0u && style.mode.z != SIGNED {
         a = abs(a);
     }
 
