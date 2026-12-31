@@ -148,6 +148,7 @@ impl App {
 #[derive(Default)]
 struct Display {
     previous: Option<f64>,
+    regular_frames: u8,
     rate: Option<f64>,
     scale: Option<f32>,
     samples: Vec<f64>,
@@ -160,6 +161,7 @@ impl Display {
 
     fn interrupt(&mut self) {
         self.previous = None;
+        self.regular_frames = 0;
         self.samples.clear();
     }
 
@@ -168,8 +170,18 @@ impl Display {
             let v = i.viewport();
             (v.monitor_refresh_rate, v.native_pixels_per_point)
         });
-        let previous = self.previous.replace(now);
-        let interrupted = previous.is_none_or(|t| now - t > 0.25);
+        // An isolated missed redraw can mean suspension without a visibility
+        // event. Repeated slow frames are overload. After a pause the player
+        // needs one service to anchor and another to admit work before we
+        // can safely infer another interruption from timing alone.
+        let interrupted = match self.previous.replace(now) {
+            None => true,
+            Some(last) if now - last > 0.25 => std::mem::take(&mut self.regular_frames) >= 2,
+            Some(_) => {
+                self.regular_frames = self.regular_frames.saturating_add(1);
+                false
+            }
+        };
         if scale != self.scale {
             self.scale = scale;
             self.rate = None;
