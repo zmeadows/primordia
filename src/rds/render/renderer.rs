@@ -21,7 +21,7 @@ const STYLE_BYTES: u64 = size_of::<StyleUniform>() as u64;
 /// queue (or abandon them) before rendering into this allocation again.
 /// Cloned views keep the allocation alive but see subsequent overwrites.
 pub struct Output {
-    device: Device,
+    queue: Arc<Queue>,
     view: TextureView,
     binding: BindGroup,
 }
@@ -39,7 +39,8 @@ struct Writer {
     pipeline: ComputePipeline,
 }
 
-/// Offscreen rendering on the solver's device. Serialize creation, submission
+/// Use endpoints and images from this solver or its clones, even when
+/// multiple solvers share a device. Serialize creation, submission
 /// and polling as for [GpuSolver]. Use the same error cell as [Trajectory].
 /// Discard affected results on any device error, including errors reported
 /// after submission. A submission index does not imply completion or success.
@@ -48,7 +49,7 @@ pub struct Renderer {
     /// are enqueued immediately. This does not bound outstanding work.
     pub strip_rows: Option<u32>,
     device: Device,
-    queue: Queue,
+    queue: Arc<Queue>,
     error: Arc<OnceLock<String>>,
     limits: Limits,
     display: Writer,
@@ -255,7 +256,7 @@ impl Renderer {
         })?;
         self.check()?;
         Ok(Output {
-            device: self.device.clone(),
+            queue: self.queue.clone(),
             view,
             binding,
         })
@@ -311,8 +312,8 @@ impl Renderer {
         output: &mut Output,
     ) -> Result<SubmissionIndex, &'static str> {
         self.check()?;
-        if endpoint.queue != &self.queue || output.device != self.device {
-            return Err("endpoint, renderer and output must share a GPU device and queue");
+        if !Arc::ptr_eq(endpoint.queue, &self.queue) || !Arc::ptr_eq(&output.queue, &self.queue) {
+            return Err("endpoint, renderer and output must share a solver");
         }
         let texture = output.view.texture();
         let pixels = [texture.width(), texture.height()];

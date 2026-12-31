@@ -17,7 +17,7 @@ const RECORD_BYTES: u32 = 32;
 #[derive(Clone)]
 pub struct GpuSolver {
     device: Device,
-    queue: Queue,
+    queue: Arc<Queue>,
     layout: BindGroupLayout,
     pipelines: [ComputePipeline; 2],
     uniform_stride: u32,
@@ -128,7 +128,7 @@ pub(super) async fn check_creation(
 }
 
 impl GpuSolver {
-    pub(super) fn handles(&self) -> (&Device, &Queue) {
+    pub(super) fn handles(&self) -> (&Device, &Arc<Queue>) {
         (&self.device, &self.queue)
     }
 
@@ -215,7 +215,9 @@ impl GpuSolver {
         check_creation(scopes).await?;
         Ok(Self {
             device: device.clone(),
-            queue: queue.clone(),
+            // Native wgpu handle IDs can coincide across independent Instances.
+            // Share one identity across the solver, its clones and their resources.
+            queue: Arc::new(queue.clone()),
             layout,
             pipelines,
             uniform_stride,
@@ -356,7 +358,7 @@ fn encode_state(
 /// One independent trajectory. Only explicit snapshots move results to the CPU.
 pub struct GpuSim {
     device: Device,
-    queue: Queue,
+    queue: Arc<Queue>,
     uniform_stride: u32,
     model: Model,
     coefficients: GpuCoefficients,
@@ -374,7 +376,7 @@ pub struct GpuSim {
 /// on the simulation's queue before releasing the selection.
 pub struct Endpoint<'a> {
     pub(super) cells: &'a Buffer,
-    pub(super) queue: &'a Queue,
+    pub(super) queue: &'a Arc<Queue>,
     pub(super) grid: Grid,
     /// Row stride in FP32 [A, B] pairs, including padding.
     pub(super) pitch: u32,
