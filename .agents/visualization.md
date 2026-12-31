@@ -74,6 +74,11 @@ On the RTX 5070 Ti, direct stores biased near-half codes downward.
 Rounding to a code before storage removed almost all disagreements
 with independent sRGB conversion. Keep linear copies in RGBA32Float.
 
+Horizontal strips shorten individual passes when work spans rows.
+Submitting them all at once still queues the whole image. They cannot
+bound a single pixel’s work or guarantee responsiveness. The scan budget
+screens the entire request even when using strips.
+
 ## Numeric input and export
 
 Full-string parsing cannot detect text already altered by an editor.

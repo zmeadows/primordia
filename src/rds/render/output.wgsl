@@ -9,14 +9,16 @@ fn srgb(rgb: vec3f) -> vec3f {
 
 @compute @workgroup_size(8, 8)
 fn write_display(@builtin(global_invocation_id) id: vec3u) {
-    if any(id.xy >= textureDimensions(display)) { return; }
+    let pixel = id.xy + vec2u(0, field.sampling.y);
+    if any(pixel >= textureDimensions(display)) { return; }
     // Direct unorm storage biased near-half codes downward on NVIDIA.
-    let codes = round(255.0 * srgb(resolve_pixel(id.xy)));
-    textureStore(display, id.xy, vec4f(codes / 255.0, 1));
+    let codes = round(255.0 * srgb(resolve_pixel(pixel)));
+    textureStore(display, pixel, vec4f(codes / 255.0, 1));
 }
 
 @compute @workgroup_size(8, 8)
 fn write_linear(@builtin(global_invocation_id) id: vec3u) {
-    if any(id.xy >= textureDimensions(linear)) { return; }
-    textureStore(linear, id.xy, vec4f(resolve_pixel(id.xy), 1));
+    let pixel = id.xy + vec2u(0, field.sampling.y);
+    if any(pixel >= textureDimensions(linear)) { return; }
+    textureStore(linear, pixel, vec4f(resolve_pixel(pixel), 1));
 }

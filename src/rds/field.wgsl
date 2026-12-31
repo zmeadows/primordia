@@ -1,7 +1,7 @@
 // Matches Coordinates::uniforms. Axis indices include the sampling margins.
 struct FieldParams {
     grid: vec4u,       // width, height, pitch in pairs, first Y entry
-    sampling: vec4u,   // samples per pixel (xy), margins (zw)
+    sampling: vec4u,   // sites per axis, first output row, margins (zw)
     frame: vec4u,      // first xy, exclusive end xy
     mode: vec4u,       // observable, species, transform, signed
     coeff: vec4f,      // diffusion A/B, feed, combined loss

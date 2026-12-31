@@ -44,6 +44,9 @@ struct Writer {
 /// Discard affected results on any device error, including errors reported
 /// after submission. A submission index does not imply completion or success.
 pub struct Renderer {
+    /// Optional rows per submission, a positive multiple of eight. All strips
+    /// are enqueued immediately. This does not bound outstanding work.
+    pub strip_rows: Option<u32>,
     device: Device,
     queue: Queue,
     error: Arc<OnceLock<String>>,
@@ -180,6 +183,7 @@ impl Renderer {
         queue.write_buffer(&stops, 0, &catalog);
         queue.write_buffer(&pattern, 0, PATTERN);
         Ok(Self {
+            strip_rows: None,
             device: device.clone(),
             queue: queue.clone(),
             error,
@@ -297,6 +301,7 @@ impl Renderer {
 
     /// Submit a fresh selection without waiting. For a manual player selection
     /// the caller must still call Player::finish_draw, including on rejection.
+    /// Returns the last submission. Device failure can leave a partial image.
     pub fn submit(
         &mut self,
         endpoint: Endpoint<'_>,
@@ -311,6 +316,11 @@ impl Renderer {
         }
         let texture = output.view.texture();
         let pixels = [texture.width(), texture.height()];
+        let rows = match self.strip_rows {
+            None => pixels[1],
+            Some(n) if n != 0 && n.is_multiple_of(8) => n,
+            Some(_) => return Err("strip rows must be a positive multiple of eight"),
+        };
         let cached = self.coordinates.as_ref().filter(|c| {
             c.grid == endpoint.grid
                 && c.camera == camera
@@ -318,7 +328,7 @@ impl Renderer {
                 && c.n == sampling as u32
                 && stroke(&view.style, c.short_side, c.n).is_ok_and(|(_, m)| m == c.margin)
         });
-        let (field, style) = if let Some(table) = cached {
+        let (mut field, style) = if let Some(table) = cached {
             table.uniforms(&endpoint, view)?
         } else {
             let bytes = self.coordinates.take().map(|c| c.bytes).unwrap_or_default();
@@ -372,20 +382,30 @@ impl Renderer {
             TextureFormat::Rgba32Float => &self.linear,
             _ => unreachable!("validated output format"),
         };
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&writer.pipeline);
-            pass.set_bind_group(0, inputs, &[]);
-            pass.set_bind_group(1, &output.binding, &[]);
-            pass.dispatch_workgroups(pixels[0].div_ceil(8), pixels[1].div_ceil(8), 1);
-        }
-        self.queue
-            .write_buffer(&self.field, 0, field.as_flattened().as_flattened());
         self.queue
             .write_buffer(&self.style, 0, style.as_flattened().as_flattened());
-        let index = self.queue.submit([encoder.finish()]);
-        self.check()?;
-        Ok(index)
+        // Write the field record once per submission. The offset is in global pixels,
+        // so every strip reads the full tables across both boundaries.
+        let mut y = 0;
+        loop {
+            let height = rows.min(pixels[1] - y);
+            field[1][1] = y.to_le_bytes();
+            self.queue
+                .write_buffer(&self.field, 0, field.as_flattened().as_flattened());
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&writer.pipeline);
+                pass.set_bind_group(0, inputs, &[]);
+                pass.set_bind_group(1, &output.binding, &[]);
+                pass.dispatch_workgroups(pixels[0].div_ceil(8), height.div_ceil(8), 1);
+            }
+            let index = self.queue.submit([encoder.finish()]);
+            self.check()?;
+            y += height;
+            if y == pixels[1] {
+                return Ok(index);
+            }
+        }
     }
 }

@@ -313,7 +313,7 @@ impl Coordinates {
         let [a, b] = c.diffusion;
         let params = [
             [width as u32, height as u32, endpoint.pitch, self.lengths[0]],
-            [self.n, self.n, self.margin, self.margin],
+            [self.n, 0, self.margin, self.margin],
             self.frame,
             [
                 kind,
