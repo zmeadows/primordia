@@ -1,11 +1,15 @@
 mod rds;
 
 use eframe::{egui, egui_wgpu::RenderState};
-use std::sync::{Arc, OnceLock};
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 
 struct App {
     gpu: RenderState,
     error: Arc<OnceLock<String>>,
+    device_lost: Arc<AtomicBool>,
     ctx: Arc<egui::Context>,
     mode: rds::GrayScott,
     display: Display,
@@ -36,9 +40,12 @@ pub fn create(
             }
         }
     };
-    let lost = report.clone();
+    let device_lost = Arc::<AtomicBool>::default();
+    let lost = device_lost.clone();
+    let report_loss = report.clone();
     gpu.device.set_device_lost_callback(move |reason, message| {
-        lost(format!("GPU device lost ({reason:?}): {message}"));
+        lost.store(true, Ordering::Relaxed);
+        report_loss(format!("GPU device lost ({reason:?}): {message}"));
     });
     gpu.device
         .on_uncaptured_error(Arc::new(move |e: wgpu::Error| report(e.to_string())));
@@ -50,6 +57,7 @@ pub fn create(
         gpu,
         ctx,
         error,
+        device_lost,
         display: Display::default(),
         now: 0.,
     }))
@@ -89,7 +97,7 @@ impl eframe::App for App {
         egui::CentralPanel::no_frame().show(ui, |ui| self.mode.viewport(ui));
     }
 
-    fn output_hook(&mut self, ctx: &egui::Context, _: &mut egui::FullOutput) {
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
         // Once per run_ui, after the final layout pass and before texture lookup.
         #[cfg(target_arch = "wasm32")]
         if self.visibility.changed.replace(false) {
@@ -97,6 +105,14 @@ impl eframe::App for App {
         }
         if ctx.input(|i| i.viewport().visible() != Some(false)) {
             self.advance(self.mode.has_area());
+        }
+        // egui-wgpu stages this frame's meshes after the hook, even during
+        // shutdown. Staging on a lost device can panic before the window closes.
+        if self.device_lost.load(Ordering::Relaxed) {
+            output.shapes.clear();
+            output.textures_delta.clear();
+            #[cfg(not(target_arch = "wasm32"))]
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 }
