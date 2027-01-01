@@ -86,6 +86,13 @@ can produce a superseded allocation while the previous binding stays
 current. Verify canvas backing dimensions too. A CDP scale override
 changed screenshot dimensions without matching the canvas.
 
+The preview uses only the top-left active rectangle of the registered
+texture. Compare that rectangle before overlay compositing. A full queue
+can leave the previous camera displayed, while a successful draw can
+replace both the image and its UVs in the same output hook. Match the
+submitted geometry at hook exit. At 1:1, check an integer crop of a
+full-domain, grid-resolution replay independently of the viewport camera.
+
 ## Numeric input and export
 
 Full-string parsing cannot detect text already altered by an editor.

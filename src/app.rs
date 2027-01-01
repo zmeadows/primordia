@@ -103,6 +103,7 @@ impl eframe::App for App {
         }
         if ctx.input(|i| i.viewport().visible() != Some(false)) {
             self.advance(self.mode.has_area());
+            self.mode.paint(output);
         }
         // egui-wgpu stages this frame's meshes after the hook, even during
         // shutdown. Staging on a lost device can panic before the window closes.

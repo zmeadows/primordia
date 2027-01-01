@@ -6,6 +6,8 @@ use eframe::egui::{self, Align, Button, Frame, Key, Margin, Panel, Popup, Stroke
 
 const TOOLBAR: f32 = 42.;
 const STRIP: f32 = 26.;
+const THEME: f32 = 1560.;
+const NAVIGATION: f32 = 1080.;
 const FULL: f32 = 1280.;
 const COMPACT: f32 = 900.;
 const REGENERATE: f32 = 610.;
@@ -155,7 +157,13 @@ impl Layout {
                 else {
                     return true;
                 };
-                if modifiers.any() || *repeat {
+                if modifiers.any() {
+                    return true;
+                }
+                if mode.navigation_key(*key, *repeat) {
+                    return false;
+                }
+                if *repeat {
                     return true;
                 }
                 match key {
@@ -249,7 +257,7 @@ impl Layout {
                 ui.horizontal_centered(|ui| {
                     let spacing = ((width - FULL) * 0.05).clamp(4., 8.);
                     ui.spacing_mut().item_spacing.x = spacing;
-                    let gap = ((width - FULL) * 0.16).clamp(6., 190.);
+                    let gap = ((width - 1360.) * 0.095).clamp(6., 156.);
                     let divider = |ui: &mut Ui| {
                         ui.add(egui::Separator::default().spacing(gap).shrink(10.));
                     };
@@ -273,9 +281,13 @@ impl Layout {
                         divider(ui);
                         mode.speed(ui, colors);
                     }
+                    if width >= NAVIGATION {
+                        divider(ui);
+                        mode.navigation_controls(ui);
+                    }
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         self.more(ui, mode, width, colors);
-                        if width >= FULL {
+                        if width >= THEME {
                             egui::ComboBox::from_id_salt("theme")
                                 .selected_text(self.theme.name())
                                 .width(184.)
@@ -316,7 +328,11 @@ impl Layout {
                             ui.horizontal(|ui| mode.speed(ui, colors));
                             ui.separator();
                         }
-                        if width < FULL {
+                        if width < NAVIGATION {
+                            ui.horizontal(|ui| mode.navigation_controls(ui));
+                            ui.separator();
+                        }
+                        if width < THEME {
                             self.themes(ui);
                             ui.separator();
                         }

@@ -18,3 +18,7 @@ With no control focused, **Space** plays or pauses and **Tab** hides or
 restores the interface. **Shift+Tab** starts keyboard traversal. **F11**
 toggles native fullscreen. **Escape** dismisses an editor or menu first,
 then restores the interface, then leaves native fullscreen.
+
+Scroll or pinch to zoom and drag to pan. **F** or a double-click fits the
+domain. **1** sets one physical pixel per cell. Arrow keys pan by 40 pixels.
+**G** toggles the grid, visible from eight pixels per cell.

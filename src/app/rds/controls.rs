@@ -20,7 +20,7 @@ impl GrayScott {
             .preview
             .submitted
             .as_ref()
-            .map_or(0., |(age, _)| age.as_f64());
+            .map_or(0., |s| s.age.as_f64());
         ui.allocate_ui_with_layout(
             vec2(104., CONTROL),
             Layout::right_to_left(Align::Center),
@@ -153,7 +153,11 @@ impl GrayScott {
                 }
             });
         });
-        let advanced = matches!(self.preview.submitted, Some((t, _)) if t != Time::ZERO);
+        let advanced = self
+            .preview
+            .submitted
+            .as_ref()
+            .is_some_and(|s| s.age != Time::ZERO);
         if !self.failed() && (!self.playback.paused || advanced) {
             ui.weak("Reset to change the grid.");
         }

@@ -1,4 +1,5 @@
 mod controls;
+mod viewport;
 
 use eframe::{egui, egui_wgpu::RenderState};
 use primordia::{Playback, rds::*};
@@ -51,13 +52,18 @@ impl Simulation {
     }
 }
 
+struct Submitted {
+    age: Time,
+    view: Visualization,
+    image: viewport::Image,
+}
+
 #[derive(Default)]
 struct Preview {
-    pixels: [u32; 2],
     last_size: [u32; 2],
     output: Option<(Output, egui::TextureId)>,
     // Cleared on every generation change, even when reusing the allocation.
-    submitted: Option<(Time, Visualization)>,
+    submitted: Option<Submitted>,
     pending: Arc<AtomicUsize>,
     deadline: f64,
 }
@@ -79,6 +85,7 @@ pub(super) struct GrayScott {
     actions: Actions,
     resources: Resources,
     preview: Preview,
+    viewport: viewport::Viewport,
 }
 
 impl GrayScott {
@@ -103,6 +110,7 @@ impl GrayScott {
             actions: Actions::default(),
             resources,
             preview: Preview::default(),
+            viewport: viewport::Viewport::default(),
         }
     }
 
@@ -135,53 +143,21 @@ impl GrayScott {
                 .preview
                 .submitted
                 .as_ref()
-                .is_some_and(|(age, _)| *age == status.submitted)
+                .is_some_and(|s| s.age == status.submitted)
             && self.preview.pending.load(Ordering::Relaxed) == 0
     }
 
     fn can_configure(&self) -> bool {
-        self.idle() && matches!(self.preview.submitted, Some((Time::ZERO, _)))
-    }
-
-    pub(super) fn viewport(&mut self, ui: &mut egui::Ui) {
-        let area = ui.available_rect_before_wrap();
-        let scale = ui.ctx().pixels_per_point();
-        let origin = (area.min.to_vec2() * scale).ceil();
-        let available = (area.max.to_vec2() * scale).floor() - origin;
-        let grid = self.config.grid;
-        let cells = egui::vec2(grid.width as f32, grid.height as f32);
-        let size = (cells * (available / cells).min_elem().max(0.)).round();
-        self.preview.pixels = [size.x as u32, size.y as u32];
-        if !self.has_area() {
-            return;
-        }
-        if self.preview.submitted.is_some()
-            && !self.actions.reset
-            && !self.actions.new_seed
-            && self.actions.configure.is_none()
-            && let Some((_, id)) = &self.preview.output
-        {
-            // Bindings are looked up after output_hook. During allocation the
-            // previous image stays fitted to the new viewport.
-            let min = origin + ((available - size) * 0.5).floor();
-            let rect = egui::Rect::from_min_size((min / scale).to_pos2(), size / scale);
-            let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.));
-            ui.painter().image(*id, rect, uv, egui::Color32::WHITE);
-        } else if let Resources::Failed(reason) = &self.resources {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.colored_label(
-                    ui.visuals().error_fg_color,
-                    "Simulation stopped. Restart Primordia.",
-                );
-                ui.label(reason);
-            });
-        } else {
-            ui.centered_and_justified(|ui| ui.weak("Preparing simulation…"));
-        }
+        self.idle()
+            && self
+                .preview
+                .submitted
+                .as_ref()
+                .is_some_and(|s| s.age == Time::ZERO)
     }
 
     pub(super) fn has_area(&self) -> bool {
-        !self.preview.pixels.contains(&0)
+        !self.viewport.size.contains(&0)
     }
 
     pub(super) fn frame(
@@ -227,8 +203,15 @@ impl GrayScott {
                     error.clone(),
                 )));
             }
+            if self.config.grid != config.grid {
+                self.viewport.fit();
+            }
             self.config = config;
             self.preview.submitted = None;
+        }
+
+        if visible {
+            self.viewport.constrain(self.config.grid);
         }
 
         // Poll at most once per frame. Pending work requests another frame,
@@ -264,7 +247,9 @@ impl GrayScott {
         if pending >= 2 {
             return Ok(true);
         }
-        let size = preview.pixels;
+        // Reserve viewport capacity independently of zoom. Only the
+        // visible image is dispatched and sampled.
+        let size = self.viewport.size;
         let previous = std::mem::replace(&mut preview.last_size, size);
         let resize = preview
             .output
@@ -307,25 +292,31 @@ impl GrayScott {
             preview.output = Some((output, id));
         }
 
+        let image = self.viewport.image(self.config.grid);
         let edit = resize
             || preview
                 .submitted
                 .as_ref()
-                .is_none_or(|(_, view)| view != &self.view);
+                .is_none_or(|s| s.view != self.view || s.image != image);
         let changed = preview
             .submitted
             .as_ref()
-            .is_none_or(|(age, _)| *age != status.submitted);
+            .is_none_or(|s| s.age != status.submitted);
         if edit || changed && (sim.player.playback.paused || now >= preview.deadline) {
             let (output, _) = preview.output.as_mut().expect("allocated preview");
+            output.set_render_size(image.pixels)?;
             sim.renderer.as_mut().expect("allocation finished").draw(
                 &mut sim.player,
-                Camera::full(self.config.grid),
+                image.camera,
                 Sampling::One,
                 &self.view,
                 output,
             )?;
-            preview.submitted = Some((status.submitted, self.view.clone()));
+            preview.submitted = Some(Submitted {
+                age: status.submitted,
+                view: self.view.clone(),
+                image,
+            });
             let pending = preview.pending.clone();
             pending.fetch_add(1, Ordering::Relaxed);
             gpu.queue.on_submitted_work_done(move || {
