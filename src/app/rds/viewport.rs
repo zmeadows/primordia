@@ -236,7 +236,7 @@ impl GrayScott {
             Key::ArrowRight => self.viewport.pan([-40., 0.]),
             Key::ArrowUp => self.viewport.pan([0., 40.]),
             Key::ArrowDown => self.viewport.pan([0., -40.]),
-            Key::F if !repeat => self.viewport.fit(),
+            Key::Period if !repeat => self.viewport.fit(),
             Key::Num1 if !repeat => self.viewport.actual_size(self.config.grid),
             Key::G if !repeat => self.viewport.grid ^= true,
             _ => return false,
@@ -248,7 +248,7 @@ impl GrayScott {
         let viewport = &mut self.viewport;
         if ui
             .selectable_label(matches!(viewport.navigation, Navigation::Fit), "Fit")
-            .on_hover_text("Fit the simulation  [F] • Double-click")
+            .on_hover_text("Fit the simulation  [.] • Double-click")
             .clicked()
         {
             viewport.fit();

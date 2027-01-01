@@ -173,7 +173,7 @@ impl Layout {
                     #[cfg(not(target_arch = "wasm32"))]
                     Key::Escape if on => fullscreen = Some(false),
                     #[cfg(not(target_arch = "wasm32"))]
-                    Key::F11 => fullscreen = Some(!on),
+                    Key::F | Key::F11 => fullscreen = Some(!on),
                     _ => return true,
                 }
                 false
@@ -341,7 +341,7 @@ impl Layout {
                             ui.close();
                         }
                         #[cfg(not(target_arch = "wasm32"))]
-                        if ui.button("Fullscreen    [F11]").clicked() {
+                        if ui.button("Fullscreen    [F or F11]").clicked() {
                             let on = ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
                             ui.ctx()
                                 .send_viewport_cmd(egui::ViewportCommand::Fullscreen(!on));
