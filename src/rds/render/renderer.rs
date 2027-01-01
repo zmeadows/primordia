@@ -22,6 +22,7 @@ pub struct Output {
     queue: Arc<Queue>,
     view: TextureView,
     binding: BindGroup,
+    pixels: [u32; 2],
 }
 
 impl Output {
@@ -29,6 +30,17 @@ impl Output {
     /// Treat both as read-only and leave destruction to the last handle.
     pub fn view(&self) -> &TextureView {
         &self.view
+    }
+
+    /// Render into the top-left rectangle of a reusable allocation. Initially
+    /// the entire texture is active. Contents outside the rectangle are unspecified.
+    pub fn set_render_size(&mut self, pixels: [u32; 2]) -> Result<(), &'static str> {
+        let texture = self.view.texture();
+        if pixels.contains(&0) || pixels[0] > texture.width() || pixels[1] > texture.height() {
+            return Err("render size outside output allocation");
+        }
+        self.pixels = pixels;
+        Ok(())
     }
 }
 
@@ -243,6 +255,7 @@ impl Renderer {
             queue: self.queue.clone(),
             view,
             binding,
+            pixels: [width, height],
         })
     }
 
@@ -299,7 +312,7 @@ impl Renderer {
             return Err("endpoint, renderer and output must share a solver");
         }
         let texture = output.view.texture();
-        let pixels = [texture.width(), texture.height()];
+        let pixels = output.pixels;
         let cached = self.coordinates.as_ref().filter(|c| {
             c.grid == endpoint.grid
                 && c.camera == camera
@@ -362,6 +375,8 @@ impl Renderer {
             pass.set_pipeline(&writer.pipeline);
             pass.set_bind_group(0, inputs, &[]);
             pass.set_bind_group(1, &output.binding, &[]);
+            // In a partial last group resolve_pixel rejects sites outside
+            // the active frame before reading either coordinate table.
             pass.dispatch_workgroups(pixels[0].div_ceil(8), pixels[1].div_ceil(8), 1);
         }
         let index = self.queue.submit([encoder.finish()]);
